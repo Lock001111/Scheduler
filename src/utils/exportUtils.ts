@@ -108,7 +108,7 @@ export async function exportScheduleToExcel(
     cRow = hasSub ? 6 : 5;
 
     metas.forEach((m, si) => {
-      const bgH = si % 2 === 0 ? 'FFFFFFFF' : 'FFEFF6FF';
+      const bgH = si % 2 === 0 ? 'FFFBFCFE' : 'FFEFF4FA';
       const r = ws.getRow(cRow);
       const c1 = r.getCell(1);
       c1.value = m.label;

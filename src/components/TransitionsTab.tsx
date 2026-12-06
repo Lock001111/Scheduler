@@ -267,18 +267,18 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({ state, onNotify 
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-lg border border-slate-200">
-          <table className="w-full border-collapse text-xs bg-white">
+        <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
+          <table className="w-full border-collapse text-xs bg-[#fbfcfe]">
             <thead>
-              <tr className="bg-blue-950 text-white">
-                <th className="border border-slate-700 px-3 py-2.5 text-center">Minggu</th>
-                <th className="border border-slate-700 px-3 py-2.5 text-left">Teknisi</th>
-                <th className="border border-slate-700 px-3 py-2.5 text-left">Shift Minggu Lalu</th>
-                <th className="border border-slate-700 px-3 py-2.5 text-center w-8"></th>
-                <th className="border border-slate-700 px-3 py-2.5 text-left">Shift Minggu Ini</th>
-                <th className="border border-slate-700 px-3 py-2.5 text-left">Lokasi Bagian</th>
-                <th className="border border-slate-700 px-3 py-2.5 text-center">Status Pergeseran</th>
-                <th className="border border-slate-700 px-3 py-2.5 text-left">Keterangan</th>
+              <tr className="bg-slate-800 text-slate-50">
+                <th className="border border-slate-300/40 px-2.5 py-2.5 text-center">Minggu</th>
+                <th className="border border-slate-300/40 px-2.5 py-2.5 text-left">Teknisi</th>
+                <th className="border border-slate-300/40 px-2.5 py-2.5 text-left">Shift Minggu Lalu</th>
+                <th className="border border-slate-300/40 px-2 py-2.5 text-center w-7"></th>
+                <th className="border border-slate-300/40 px-2.5 py-2.5 text-left">Shift Minggu Ini</th>
+                <th className="border border-slate-300/40 px-2.5 py-2.5 text-left">Lokasi Bagian</th>
+                <th className="border border-slate-300/40 px-2.5 py-2.5 text-center">Status Pergeseran</th>
+                <th className="border border-slate-300/40 px-2.5 py-2.5 text-left">Keterangan</th>
               </tr>
             </thead>
             <tbody>
@@ -289,8 +289,8 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({ state, onNotify 
                   </td>
                 </tr>
               ) : (
-                filteredRows.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-50">
+                filteredRows.map((r, rIdx) => (
+                  <tr key={r.id} className={rIdx % 2 === 0 ? 'bg-[#fbfcfe] hover:bg-slate-100/70' : 'bg-[#eff4fa] hover:bg-slate-100/70'}>
                     <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
                       <div className="font-bold font-mono-data text-blue-900">
                         W#{r.weekNumber}/{r.year}

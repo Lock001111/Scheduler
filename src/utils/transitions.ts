@@ -118,7 +118,10 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
         if (prevSh && currSh) {
           if (prevSh.id === currSh.id) {
             category = 'same';
-            categoryLabel = 'Shift Tetap';
+            categoryLabel =
+              prevInfo.location !== '-' && currInfo.location !== '-' && prevInfo.location !== currInfo.location
+                ? 'Rotasi Bagian (Shift Tetap)'
+                : 'Shift Tetap';
           } else {
             const bPrev = getShiftOrderBucket(prevSh.shiftGroup || prevSh.name);
             const bCurr = getShiftOrderBucket(currSh.shiftGroup || currSh.name);

@@ -29,7 +29,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
 }) => {
   if (!schedule) {
     return (
-      <div className="rounded-lg border border-slate-200 p-8 text-center text-sm text-slate-500">
+      <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-8 text-center text-sm text-slate-500">
         Belum ada jadwal tersimpan pada minggu ini. Centang jam kerja di atas lalu klik Generate &amp; Simpan Jadwal.
       </div>
     );
@@ -48,15 +48,22 @@ export const OutputTable: React.FC<OutputTableProps> = ({
     }
 
     const hasSub = nonM.length > 0;
+    const totalDataCols = bData.reduce((sum, b) => sum + (b.isMergedBuilding ? 1 : b.deptBlocks.length), 0);
 
     return (
-      <div className="overflow-x-auto rounded-lg border border-slate-200">
-        <table className="w-full border-collapse text-sm bg-white">
+      <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
+        <table className="w-full border-collapse lg:table-fixed text-xs sm:text-[13px] bg-[#f9fbfd]">
+          <colgroup>
+            <col className="w-[155px] xl:w-[175px]" />
+            {Array.from({ length: totalDataCols }).map((_, idx) => (
+              <col key={idx} />
+            ))}
+          </colgroup>
           <thead>
             <tr>
               <th
                 rowSpan={hasSub ? 2 : 1}
-                className="border border-slate-700 bg-blue-950 px-3 py-2.5 text-left text-xs font-semibold text-white min-w-[195px]"
+                className="border border-slate-300/40 bg-slate-800 px-2.5 py-2.5 text-left text-xs font-semibold text-slate-50"
               >
                 Jam Kerja Aktif
               </th>
@@ -65,7 +72,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                   <th
                     key={b.building}
                     rowSpan={hasSub ? 2 : 1}
-                    className="border border-slate-700 bg-slate-900 px-3 py-2.5 text-center text-xs font-semibold text-white min-w-[160px]"
+                    className="border border-slate-300/40 bg-slate-700 px-2.5 py-2.5 text-center text-xs font-semibold text-slate-50"
                   >
                     {b.building}
                   </th>
@@ -73,7 +80,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                   <th
                     key={b.building}
                     colSpan={b.deptBlocks.length}
-                    className="border border-slate-700 bg-slate-900 px-3 py-2 text-center text-xs font-semibold text-white"
+                    className="border border-slate-300/40 bg-slate-700 px-2.5 py-2 text-center text-xs font-semibold text-slate-50"
                   >
                     {b.building}
                   </th>
@@ -85,13 +92,17 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                 {nonM.map((d) => (
                   <th
                     key={d.id}
-                    className={`border border-blue-900 px-3 py-2 text-center text-xs font-semibold text-white min-w-[140px] ${
-                      d.priorityTier === 'critical' ? 'bg-amber-700' : 'bg-blue-900'
+                    className={`border border-slate-300/40 px-2 py-2 text-center text-[11px] font-semibold leading-tight break-words ${
+                      d.priorityTier === 'critical'
+                        ? 'bg-amber-800/90 text-amber-50'
+                        : d.priorityTier === 'priority'
+                          ? 'bg-slate-600 text-slate-50'
+                          : 'bg-slate-600/90 text-slate-100'
                     }`}
                   >
                     <div>{d.name}</div>
                     {(d.priorityTier === 'critical' || d.isFixedNoRotation) && (
-                      <div className="mt-0.5 text-[10px] font-medium opacity-90">
+                      <div className="mt-0.5 text-[10px] font-medium text-amber-100/90">
                         {d.priorityTier === 'critical' ? 'Prioritas Kritis' : ''}
                         {d.priorityTier === 'critical' && d.isFixedNoRotation ? ' · ' : ''}
                         {d.isFixedNoRotation ? 'Fix Non-Rotasi' : ''}
@@ -104,19 +115,19 @@ export const OutputTable: React.FC<OutputTableProps> = ({
           </thead>
           <tbody>
             {metas.map((m, i) => {
-              const bandClass = i % 2 === 0 ? 'bg-white' : 'bg-blue-50/40';
+              const bandClass = i % 2 === 0 ? 'bg-[#fbfcfe]' : 'bg-[#eff4fa]';
               const runs = buildMatrixRowRuns(schedule, m, bData, eff, state);
               const shiftId = m.key.startsWith('sh:') ? m.key.slice(3) : null;
 
               return (
                 <tr key={m.key} className={bandClass}>
-                  <td className="border border-slate-200 px-3 py-2.5 whitespace-nowrap">
+                  <td className="border border-slate-200/90 px-2 py-2 align-middle">
                     <span
-                      className="inline-block rounded-md px-2.5 py-1 text-xs font-bold font-mono-data"
+                      className="inline-block rounded-md px-2 py-1 text-[11px] font-bold font-mono-data leading-tight"
                       style={{
-                        backgroundColor: `${m.color}18`,
+                        backgroundColor: `${m.color}14`,
                         color: m.color,
-                        border: `1px solid ${m.color}40`,
+                        border: `1px solid ${m.color}38`,
                       }}
                     >
                       {m.label}
@@ -128,7 +139,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         <td
                           key={rIdx}
                           colSpan={run.span}
-                          className="border border-slate-200 bg-slate-50 px-3 py-2.5 text-center text-slate-400"
+                          className="border border-slate-200/90 bg-slate-100/75 px-2 py-2 text-center text-slate-400"
                         >
                           —
                         </td>
@@ -143,16 +154,16 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         <td
                           key={rIdx}
                           colSpan={run.span}
-                          className={`group relative border border-slate-200 px-3 py-2.5 text-center text-xs italic ${
-                            isCritical ? 'bg-red-50 text-red-700 font-semibold' : 'text-slate-500'
+                          className={`group relative border border-slate-200/90 px-2 py-2 text-center text-[11px] italic ${
+                            isCritical ? 'bg-rose-50/85 text-rose-700 font-semibold' : 'text-slate-500'
                           }`}
                         >
-                          <span>{isCritical ? '(Kosong — Prioritas Kritis)' : '(Kosong)'}</span>
+                          <span>{isCritical ? '(Kosong — Prioritas)' : '(Kosong)'}</span>
                           {canQuickEdit && onQuickEditSlot && shiftId && primaryDept && (
                             <button
                               type="button"
                               onClick={() => onQuickEditSlot(primaryDept.id, shiftId, deptLabel, m.label)}
-                              className="no-export ml-1.5 inline-flex items-center rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                              className="no-export ml-1 inline-flex items-center rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
                               title="Edit slot ini"
                             >
                               <Pencil className="h-3 w-3" />
@@ -172,32 +183,34 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                       techFilterUid && !visibleAsgs.length
                         ? 'opacity-30'
                         : hasSw
-                        ? 'bg-amber-50'
-                        : hasSp
-                        ? 'bg-teal-50'
-                        : hasBk
-                        ? 'bg-sky-50'
-                        : hasFx
-                        ? 'bg-violet-50'
-                        : '';
+                          ? 'bg-amber-50/85'
+                          : hasSp
+                            ? 'bg-teal-50/80'
+                            : hasBk
+                              ? 'bg-sky-50/80'
+                              : hasFx
+                                ? 'bg-violet-50/80'
+                                : '';
 
                     return (
                       <td
                         key={rIdx}
                         colSpan={run.span}
-                        className={`group relative border border-slate-200 px-3 py-2 align-middle min-w-[140px] ${cellBg}`}
+                        className={`group relative border border-slate-200/90 px-2 py-2 align-middle break-words ${cellBg}`}
                       >
-                        <div className="space-y-1.5">
+                        <div className="space-y-1">
                           {visibleAsgs.map((a) => {
                             const info = formatAssignmentTags(a, primaryDept?.id || '', schedule, state, run.span);
                             return (
-                              <div key={a.slotId} className="text-xs leading-snug">
-                                <div className="font-bold text-slate-900">
+                              <div key={a.slotId} className="text-[11px] xl:text-xs leading-snug">
+                                <div className="font-semibold text-slate-800">
                                   {info.prefix}
                                   {info.techName}
                                 </div>
                                 {info.tags.length > 0 && (
-                                  <div className="text-[11px] font-medium text-slate-600">{info.tags.join(' · ')}</div>
+                                  <div className="text-[10px] xl:text-[11px] font-medium text-slate-600">
+                                    {info.tags.join(' · ')}
+                                  </div>
                                 )}
                               </div>
                             );
@@ -228,20 +241,27 @@ export const OutputTable: React.FC<OutputTableProps> = ({
   if (outputMode === 'shift') {
     const groups = buildModeShiftStructure(schedule, state);
     return (
-      <div className="overflow-x-auto rounded-lg border border-slate-200">
-        <table className="w-full border-collapse text-sm bg-white">
+      <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
+        <table className="w-full border-collapse lg:table-fixed text-xs sm:text-[13px] bg-[#f9fbfd]">
+          <colgroup>
+            <col className="w-[180px]" />
+            <col className="w-[130px]" />
+            <col className="w-[210px]" />
+            <col className="w-[200px]" />
+            <col />
+          </colgroup>
           <thead>
-            <tr className="bg-blue-950 text-white text-xs">
-              <th className="border border-slate-700 px-3 py-2.5 text-left">Jam Kerja Aktif</th>
-              <th className="border border-slate-700 px-3 py-2.5 text-left">Lokasi Gedung</th>
-              <th className="border border-slate-700 px-3 py-2.5 text-left">Bagian Produksi</th>
-              <th className="border border-slate-700 px-3 py-2.5 text-left">Nama Teknisi</th>
-              <th className="border border-slate-700 px-3 py-2.5 text-left">Keterangan</th>
+            <tr className="bg-slate-800 text-slate-50 text-xs">
+              <th className="border border-slate-300/40 px-3 py-2.5 text-left">Jam Kerja Aktif</th>
+              <th className="border border-slate-300/40 px-3 py-2.5 text-left">Lokasi Gedung</th>
+              <th className="border border-slate-300/40 px-3 py-2.5 text-left">Bagian Produksi</th>
+              <th className="border border-slate-300/40 px-3 py-2.5 text-left">Nama Teknisi</th>
+              <th className="border border-slate-300/40 px-3 py-2.5 text-left">Keterangan</th>
             </tr>
           </thead>
           <tbody>
             {groups.map((sg, si) => {
-              const band = si % 2 === 0 ? 'bg-white' : 'bg-blue-50/35';
+              const band = si % 2 === 0 ? 'bg-[#fbfcfe]' : 'bg-[#eff4fa]';
               let firstS = true;
               return sg.buildingBlocks.map((bb) => {
                 let firstB = true;
@@ -254,16 +274,16 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                     const row = (
                       <tr
                         key={`${sg.shiftMeta.key}-${bb.building}-${db.dept.id}-${idx}`}
-                        className={`${band} ${info?.isSwapped ? 'bg-amber-50' : ''} ${dim ? 'opacity-30' : ''}`}
+                        className={`${band} ${info?.isSwapped ? 'bg-amber-50/85' : ''} ${dim ? 'opacity-30' : ''}`}
                       >
                         {firstS && (
-                          <td rowSpan={sg.rowSpan} className="border border-slate-200 px-3 py-2.5 whitespace-nowrap">
+                          <td rowSpan={sg.rowSpan} className="border border-slate-200/90 px-2.5 py-2">
                             <span
-                              className="inline-block rounded-md px-2.5 py-1 text-xs font-bold font-mono-data"
+                              className="inline-block rounded-md px-2 py-1 text-[11px] font-bold font-mono-data leading-tight"
                               style={{
-                                backgroundColor: `${sg.shiftMeta.color}18`,
+                                backgroundColor: `${sg.shiftMeta.color}14`,
                                 color: sg.shiftMeta.color,
-                                border: `1px solid ${sg.shiftMeta.color}40`,
+                                border: `1px solid ${sg.shiftMeta.color}38`,
                               }}
                             >
                               {sg.shiftMeta.label}
@@ -271,19 +291,19 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                           </td>
                         )}
                         {firstB && (
-                          <td rowSpan={bb.rowSpan} className="border border-slate-200 px-3 py-2.5 font-bold text-slate-900">
+                          <td rowSpan={bb.rowSpan} className="border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800">
                             {bb.building}
                           </td>
                         )}
                         {firstD && (
-                          <td rowSpan={db.rowSpan} className="border border-slate-200 px-3 py-2.5 font-semibold text-blue-950">
+                          <td rowSpan={db.rowSpan} className="border border-slate-200/90 px-2.5 py-2 font-semibold text-slate-800">
                             {db.dept.name}
                           </td>
                         )}
-                        <td className="border border-slate-200 px-3 py-2.5 font-bold text-slate-900">
+                        <td className="border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800">
                           {info ? `${info.prefix}${info.techName}` : <span className="italic text-slate-400">Belum ada teknisi</span>}
                         </td>
-                        <td className="border border-slate-200 px-3 py-2.5 text-xs text-slate-600">
+                        <td className="border border-slate-200/90 px-2.5 py-2 text-xs text-slate-600">
                           {info && info.tags.length ? info.tags.join(' · ') : '-'}
                         </td>
                       </tr>
@@ -305,15 +325,22 @@ export const OutputTable: React.FC<OutputTableProps> = ({
   // Dept mode
   const bGroups = buildModeDeptStructure(schedule, state);
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200">
-      <table className="w-full border-collapse text-sm bg-white">
+    <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
+      <table className="w-full border-collapse lg:table-fixed text-xs sm:text-[13px] bg-[#f9fbfd]">
+        <colgroup>
+          <col className="w-[130px]" />
+          <col className="w-[210px]" />
+          <col className="w-[180px]" />
+          <col className="w-[200px]" />
+          <col />
+        </colgroup>
         <thead>
-          <tr className="bg-blue-950 text-white text-xs">
-            <th className="border border-slate-700 px-3 py-2.5 text-left">Lokasi Gedung</th>
-            <th className="border border-slate-700 px-3 py-2.5 text-left">Bagian Produksi</th>
-            <th className="border border-slate-700 px-3 py-2.5 text-left">Jam Kerja Aktif</th>
-            <th className="border border-slate-700 px-3 py-2.5 text-left">Nama Teknisi</th>
-            <th className="border border-slate-700 px-3 py-2.5 text-left">Keterangan</th>
+          <tr className="bg-slate-800 text-slate-50 text-xs">
+            <th className="border border-slate-300/40 px-3 py-2.5 text-left">Lokasi Gedung</th>
+            <th className="border border-slate-300/40 px-3 py-2.5 text-left">Bagian Produksi</th>
+            <th className="border border-slate-300/40 px-3 py-2.5 text-left">Jam Kerja Aktif</th>
+            <th className="border border-slate-300/40 px-3 py-2.5 text-left">Nama Teknisi</th>
+            <th className="border border-slate-300/40 px-3 py-2.5 text-left">Keterangan</th>
           </tr>
         </thead>
         <tbody>
@@ -321,7 +348,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
             let firstB = true;
             return bg.deptBlocks.map((db, dIdx) => {
               let firstD = true;
-              const band = dIdx % 2 === 0 ? 'bg-white' : 'bg-blue-50/35';
+              const band = dIdx % 2 === 0 ? 'bg-[#fbfcfe]' : 'bg-[#eff4fa]';
               return db.shiftBlocks.map((sb) => {
                 const rc = Math.max(1, sb.assigned.length);
                 const rows = sb.assigned.length ? sb.assigned : [null];
@@ -331,15 +358,15 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                   const row = (
                     <tr
                       key={`${bg.building}-${db.dept.id}-${sb.key}-${aIdx}`}
-                      className={`${band} ${info?.isSwapped ? 'bg-amber-50' : ''} ${dim ? 'opacity-30' : ''}`}
+                      className={`${band} ${info?.isSwapped ? 'bg-amber-50/85' : ''} ${dim ? 'opacity-30' : ''}`}
                     >
                       {firstB && (
-                        <td rowSpan={bg.totalRowsInBuilding} className="border border-slate-200 px-3 py-2.5 font-bold text-slate-900">
+                        <td rowSpan={bg.totalRowsInBuilding} className="border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800">
                           {bg.building}
                         </td>
                       )}
                       {firstD && (
-                        <td rowSpan={db.totalRowsInDept} className="border border-slate-200 px-3 py-2.5 font-semibold text-blue-950">
+                        <td rowSpan={db.totalRowsInDept} className="border border-slate-200/90 px-2.5 py-2 font-semibold text-slate-800">
                           {db.dept.isMergedPlaceholder ? 'Semua Bagian (Gabungan)' : db.dept.name}
                           {db.dept.priorityTier === 'critical' && (
                             <span className="ml-1.5 text-[11px] font-semibold text-amber-700">· Prioritas Kritis</span>
@@ -347,23 +374,23 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         </td>
                       )}
                       {aIdx === 0 && (
-                        <td rowSpan={rc} className="border border-slate-200 px-3 py-2.5 whitespace-nowrap">
+                        <td rowSpan={rc} className="border border-slate-200/90 px-2.5 py-2">
                           <span
-                            className="inline-block rounded-md px-2.5 py-1 text-xs font-bold font-mono-data"
+                            className="inline-block rounded-md px-2 py-1 text-[11px] font-bold font-mono-data leading-tight"
                             style={{
-                              backgroundColor: `${sb.color}18`,
+                              backgroundColor: `${sb.color}14`,
                               color: sb.color,
-                              border: `1px solid ${sb.color}40`,
+                              border: `1px solid ${sb.color}38`,
                             }}
                           >
                             {sb.label}
                           </span>
                         </td>
                       )}
-                      <td className="border border-slate-200 px-3 py-2.5 font-bold text-slate-900">
+                      <td className="border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800">
                         {info ? `${info.prefix}${info.techName}` : <span className="italic text-slate-400">Belum ada teknisi</span>}
                       </td>
-                      <td className="border border-slate-200 px-3 py-2.5 text-xs text-slate-600">
+                      <td className="border border-slate-200/90 px-2.5 py-2 text-xs text-slate-600">
                         {info && info.tags.length ? info.tags.join(' · ') : '-'}
                       </td>
                     </tr>

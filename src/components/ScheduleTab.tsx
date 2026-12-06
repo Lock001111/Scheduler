@@ -1097,11 +1097,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         )}
 
         {/* Exportable Printable Banner + Table */}
-        <div ref={exportAreaRef} className="rounded-lg border border-slate-200 bg-white p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-blue-950 pb-3 mb-3">
+        <div ref={exportAreaRef} className="rounded-lg border border-slate-200 bg-[#f8fafd] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-slate-800 pb-3 mb-3">
             <div>
-              <h3 className="text-lg font-extrabold text-blue-950">JADWAL SHIFT TEKNISI PRODUKSI</h3>
-              <div className="mt-1 inline-block rounded-md border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-bold text-slate-800">
+              <h3 className="text-lg font-extrabold text-slate-900">JADWAL SHIFT TEKNISI PRODUKSI</h3>
+              <div className="mt-1 inline-block rounded-md border border-slate-200 bg-[#eef3fa] px-3 py-1 text-xs font-bold text-slate-800">
                 {activeSchedule
                   ? formatSchedulePeriodText(activeSchedule, state)
                   : `W#${dashboard.weekNumber}/${dashboard.year} — Belum ada jadwal tersimpan`}
@@ -1113,12 +1113,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   type="button"
                   disabled={activeHistIdx <= 0}
                   onClick={() => activeHistIdx > 0 && onSelectSchedule(sortedHistoryAsc[activeHistIdx - 1])}
-                  className="no-export rounded-md border border-slate-300 bg-slate-50 p-1 text-blue-950 hover:bg-blue-800 hover:text-white disabled:opacity-30"
+                  className="no-export rounded-md border border-slate-300 bg-white p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
                   title="Jadwal Tersimpan Sebelumnya"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
-                <span className="rounded-md bg-blue-50 border border-blue-200 px-3 py-1 text-xs font-bold font-mono-data text-blue-900">
+                <span className="rounded-md bg-[#eef3fa] border border-slate-200 px-3 py-1 text-xs font-bold font-mono-data text-slate-800">
                   Week #{activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber} (
                   {activeSchedule ? activeSchedule.year : dashboard.year})
                 </span>
@@ -1130,7 +1130,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     activeHistIdx < sortedHistoryAsc.length - 1 &&
                     onSelectSchedule(sortedHistoryAsc[activeHistIdx + 1])
                   }
-                  className="no-export rounded-md border border-slate-300 bg-slate-50 p-1 text-blue-950 hover:bg-blue-800 hover:text-white disabled:opacity-30"
+                  className="no-export rounded-md border border-slate-300 bg-white p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
                   title="Jadwal Tersimpan Berikutnya"
                 >
                   <ChevronRight className="h-4 w-4" />
