@@ -149,7 +149,7 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
       }
 
       const activeLogical = currAsgs[0]?.logicalShiftGroup;
-      if (activeLogical && currInfo.firstShiftId) {
+      if (activeLogical && activeLogical !== 'nonshift' && currInfo.firstShiftId) {
         const currShObj = state.shifts.find((s) => s.id === currInfo.firstShiftId);
         const physGrp = (currShObj?.shiftGroup || currShObj?.name || '').toLowerCase().replace(/\s+/g, '');
         if (physGrp !== activeLogical) {

@@ -349,7 +349,7 @@ export function formatAssignmentTags(
   if (asg.replacingForName) tags.push(`Pengganti ${asg.replacingForName}`);
   if (asg.isBackup && spanCount === 1) tags.push(asg.backupMode === 'move' ? 'Alih Tugas' : 'Backup');
   if (asg.isCrossBuilding && !isSwapped && !asg.isSpecial) tags.push(`Lintas (${tech?.homeBuilding || '-'})`);
-  if (asg.logicalShiftGroup) {
+  if (asg.logicalShiftGroup && asg.logicalShiftGroup !== 'nonshift') {
     const shObj = asg.shiftId ? state.shifts.find((s) => s.id === asg.shiftId) : null;
     const actualGrp = (shObj?.shiftGroup || shObj?.name || '').toLowerCase().replace(/\s+/g, '');
     if (actualGrp !== asg.logicalShiftGroup) {
