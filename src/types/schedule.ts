@@ -99,6 +99,7 @@ export interface ScheduleAssignment {
   buildingName?: string;
   replacingForName?: string;
   shortRestWarning?: string;
+  logicalShiftGroup?: 'shift1' | 'shift2' | 'shift3';
 }
 
 export interface EffectiveAssignment extends ScheduleAssignment {

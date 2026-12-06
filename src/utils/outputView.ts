@@ -349,6 +349,14 @@ export function formatAssignmentTags(
   if (asg.replacingForName) tags.push(`Pengganti ${asg.replacingForName}`);
   if (asg.isBackup && spanCount === 1) tags.push(asg.backupMode === 'move' ? 'Alih Tugas' : 'Backup');
   if (asg.isCrossBuilding && !isSwapped && !asg.isSpecial) tags.push(`Lintas (${tech?.homeBuilding || '-'})`);
+  if (asg.logicalShiftGroup) {
+    const shObj = asg.shiftId ? state.shifts.find((s) => s.id === asg.shiftId) : null;
+    const actualGrp = (shObj?.shiftGroup || shObj?.name || '').toLowerCase().replace(/\s+/g, '');
+    if (actualGrp !== asg.logicalShiftGroup) {
+      const labelNum = asg.logicalShiftGroup.replace('shift', 'Shift ');
+      tags.push(`Posisi Rotasi: ${labelNum}`);
+    }
+  }
   if (asg.shortRestWarning) tags.push(asg.shortRestWarning);
   if (isSwapped) {
     const partner = state.technicians.find((t) => t.uid === asg.swappedTakenFromUid);

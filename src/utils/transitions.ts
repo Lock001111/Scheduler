@@ -115,25 +115,29 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
       } else {
         const prevSh = prevInfo.firstShiftId ? state.shifts.find((s) => s.id === prevInfo.firstShiftId) : null;
         const currSh = currInfo.firstShiftId ? state.shifts.find((s) => s.id === currInfo.firstShiftId) : null;
+        const prevLogical = prevAsgs[0]?.logicalShiftGroup;
+        const currLogical = currAsgs[0]?.logicalShiftGroup;
+        const bucketFromLogical = (g?: string) => (g === 'shift1' ? 1 : g === 'shift2' ? 2 : g === 'shift3' ? 3 : 0);
+
         if (prevSh && currSh) {
-          if (prevSh.id === currSh.id) {
+          const bPrev = bucketFromLogical(prevLogical) || getShiftOrderBucket(prevSh.shiftGroup || prevSh.name);
+          const bCurr = bucketFromLogical(currLogical) || getShiftOrderBucket(currSh.shiftGroup || currSh.name);
+
+          if (prevSh.id === currSh.id && bPrev === bCurr) {
             category = 'same';
             categoryLabel =
               prevInfo.location !== '-' && currInfo.location !== '-' && prevInfo.location !== currInfo.location
                 ? 'Rotasi Bagian (Shift Tetap)'
                 : 'Shift Tetap';
+          } else if (bPrev > 0 && bCurr > 0 && bPrev !== bCurr) {
+            const fwd = (bPrev % 3) + 1 === bCurr;
+            category = fwd ? 'forward' : 'backward';
+            categoryLabel = fwd ? 'Rotasi Maju' : 'Rotasi Mundur';
           } else {
-            const bPrev = getShiftOrderBucket(prevSh.shiftGroup || prevSh.name);
-            const bCurr = getShiftOrderBucket(currSh.shiftGroup || currSh.name);
-            if (bPrev > 0 && bCurr > 0) {
-              const fwd = (bPrev % 3) + 1 === bCurr;
-              category = fwd ? 'forward' : 'backward';
-              categoryLabel = fwd ? 'Rotasi Maju' : 'Rotasi Mundur';
-            } else {
-              category = state.rotationDirection === 'backward' ? 'backward' : 'forward';
-              categoryLabel = state.rotationDirection === 'backward' ? 'Rotasi Mundur' : 'Rotasi Maju';
-            }
+            category = state.rotationDirection === 'backward' ? 'backward' : 'forward';
+            categoryLabel = state.rotationDirection === 'backward' ? 'Rotasi Mundur' : 'Rotasi Maju';
           }
+
           if (isShift3Obj(prevSh) && isShift1Obj(currSh)) {
             const rest = computeRestHoursBetweenShifts(prevSh.end, currSh.start);
             if (rest !== null && rest < 8) {
@@ -141,6 +145,15 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
               noteParts.push(`Peringatan istirahat singkat (${rest} jam)`);
             }
           }
+        }
+      }
+
+      const activeLogical = currAsgs[0]?.logicalShiftGroup;
+      if (activeLogical && currInfo.firstShiftId) {
+        const currShObj = state.shifts.find((s) => s.id === currInfo.firstShiftId);
+        const physGrp = (currShObj?.shiftGroup || currShObj?.name || '').toLowerCase().replace(/\s+/g, '');
+        if (physGrp !== activeLogical) {
+          noteParts.push(`Posisi rotasi dipertahankan sebagai ${activeLogical.replace('shift', 'Shift ')}`);
         }
       }
 
