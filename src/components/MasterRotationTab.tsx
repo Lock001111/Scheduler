@@ -12,7 +12,18 @@ import type {
   TechRole,
 } from '../types/schedule';
 import { uid } from '../utils/dates';
-import { formatCompactShiftLabel, getBuildingGroups, getDepartmentsGroupedOrder, getDeptTechPlacementsSorted, isDeptActive } from '../utils/scheduler';
+import {
+  formatCompactShiftLabel,
+  getBuildingGroups,
+  getDepartmentsGroupedOrder,
+  getDeptTechPlacementsSorted,
+  getEffectiveAssignments,
+  isDeptActive,
+  isNonShiftObj,
+  isShift1Obj,
+  isShift2Obj,
+  isShift3Obj,
+} from '../utils/scheduler';
 import { Modal } from './Modal';
 
 interface MasterRotationTabProps {
@@ -54,9 +65,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
   const [dActive, setDActive] = useState(true);
   const [dFixed, setDFixed] = useState(false);
   const [dTier, setDTier] = useState<PriorityTier>('normal');
-  const [dUseMM, setDUseMM] = useState(false);
-  const [dMin, setDMin] = useState('');
-  const [dMax, setDMax] = useState('');
+  const [dIndependent, setDIndependent] = useState(false);
 
   // Shift modal
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
@@ -226,9 +235,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
       setDActive(dept.isActive !== false);
       setDFixed(Boolean(dept.isFixedNoRotation));
       setDTier(dept.priorityTier || 'normal');
-      setDUseMM(Boolean(dept.useCustomMinMax));
-      setDMin(dept.minTech === null || dept.minTech === undefined ? '' : String(dept.minTech));
-      setDMax(dept.maxTech === null || dept.maxTech === undefined ? '' : String(dept.maxTech));
+      setDIndependent(Boolean(dept.isIndependentTech));
     } else {
       setDBldg(buildings[0] || 'Gedung A');
       setDName('');
@@ -236,9 +243,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
       setDActive(true);
       setDFixed(false);
       setDTier('normal');
-      setDUseMM(false);
-      setDMin('');
-      setDMax('');
+      setDIndependent(false);
     }
     setDeptModalOpen(true);
   };
@@ -252,9 +257,6 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
     const nextBs = { ...state.buildingSettings };
     if (!nextBs[bName]) nextBs[bName] = { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null };
 
-    const minVal = dMin === '' ? null : Math.max(0, parseInt(dMin, 10) || 0);
-    const maxVal = dMax === '' ? null : Math.max(1, parseInt(dMax, 10) || 1);
-
     if (editDept) {
       const nextDepts = state.departments.map((d) =>
         d.id === editDept.id
@@ -266,9 +268,10 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
               isActive: dActive,
               isFixedNoRotation: dFixed,
               priorityTier: dTier,
-              useCustomMinMax: dUseMM,
-              minTech: minVal,
-              maxTech: maxVal,
+              useCustomMinMax: false,
+              minTech: null,
+              maxTech: null,
+              isIndependentTech: dIndependent,
             }
           : d
       );
@@ -286,9 +289,10 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
           isActive: dActive,
           isFixedNoRotation: dFixed,
           priorityTier: dTier,
-          useCustomMinMax: dUseMM,
-          minTech: minVal,
-          maxTech: maxVal,
+          useCustomMinMax: false,
+          minTech: null,
+          maxTech: null,
+          isIndependentTech: dIndependent,
         },
       ];
       onSaveState({
@@ -388,180 +392,354 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
       </div>
 
       {/* 1. ROTATION TAB */}
-      {subTab === 'rotation' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Skala Prioritas, Arah &amp; Urutan Rotasi Teknisi</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Rotasi mengikuti shift minggu sebelumnya (kontinyu lintas tahun). Teknisi/Leader Flexible hanya mengisi kekosongan atau backup.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={state.rotationDirection}
-                onChange={(e) => {
-                  onSaveState({ ...state, rotationDirection: e.target.value as RotationDirection });
-                  onNotify(`Arah rotasi diubah ke ${e.target.value === 'forward' ? 'Maju' : 'Mundur'}.`, 'success');
-                }}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
-              >
-                <option value="forward">Arah Rotasi: Maju (Shift 1 → 2 → 3)</option>
-                <option value="backward">Arah Rotasi: Mundur (Shift 3 → 2 → 1)</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => setAllLocks(true)}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Kunci Semua
-              </button>
-              <button
-                type="button"
-                onClick={() => setAllLocks(false)}
-                className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900"
-              >
-                Buka Semua
-              </button>
-            </div>
-          </div>
+      {subTab === 'rotation' && (() => {
+        const sortedHist = [...state.history].sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber);
+        const refSchedule =
+          (state.activeScheduleId && state.history.find((h) => h.id === state.activeScheduleId)) ||
+          sortedHist[0] ||
+          null;
+        const refEff = refSchedule ? getEffectiveAssignments(refSchedule) : [];
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {getDepartmentsGroupedOrder(state, false).map((dept) => {
-              const items = getDeptTechPlacementsSorted(dept.id, state);
-              const locked = state.deptLocks[dept.id] !== false;
-              const inactive = !isDeptActive(dept, state);
+        const formatVirtualName = (v?: string) => {
+          if (v === 'shift3') return 'Shift 3';
+          if (v === 'shift2') return 'Shift 2';
+          if (v === 'shift1') return 'Shift 1';
+          if (v === 'nonshift') return 'Non-Shift';
+          return '-';
+        };
 
-              return (
-                <div
-                  key={dept.id}
-                  className={`rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3 ${
-                    inactive ? 'opacity-60' : ''
-                  }`}
+        const predictNextVirtual = (v?: string) => {
+          if (!v || v === '-') return '-';
+          if (state.rotationDirection === 'backward') {
+            if (v === 'shift3') return 'Shift 2';
+            if (v === 'shift2') return 'Shift 1';
+            if (v === 'shift1') return 'Shift 3 / Non-Shift';
+            if (v === 'nonshift') return 'Shift 3 / Non-Shift';
+          } else {
+            if (v === 'shift1') return 'Shift 2';
+            if (v === 'shift2') return 'Shift 3';
+            if (v === 'shift3') return 'Shift 1 / Non-Shift';
+            if (v === 'nonshift') return 'Shift 1 / Shift 3';
+          }
+          return '-';
+        };
+
+        const getTechWeekStatus = (techUid: string) => {
+          if (!refSchedule) {
+            return { actual: 'Belum ada jadwal', virtual: '-', nextVirtual: '-', deptsText: '-', diverged: false };
+          }
+          const sp = (refSchedule.specialAssignments || []).find((sa) => sa.techUid === techUid);
+          if (sp?.kind === 'leave') {
+            return {
+              actual: `Cuti / Izin (${sp.leaveReason || 'Off'})`,
+              virtual: '-',
+              nextVirtual: '-',
+              deptsText: '-',
+              diverged: false,
+            };
+          }
+          const asgs = refEff.filter((a) => a.techUid === techUid);
+          if (!asgs.length) {
+            return { actual: 'Stand-by / Kosong', virtual: '-', nextVirtual: '-', deptsText: '-', diverged: false };
+          }
+          const shLabels = [
+            ...new Set(
+              asgs.map((a) => {
+                if (!a.shiftId) return a.manualShiftLabel || 'Khusus';
+                const sh = state.shifts.find((s) => s.id === a.shiftId);
+                return sh?.shiftGroup || sh?.name || '-';
+              })
+            ),
+          ];
+          const primarySh = asgs[0].shiftId ? state.shifts.find((s) => s.id === asgs[0].shiftId) : null;
+          const inferredLogical =
+            asgs[0].logicalShiftGroup ||
+            (isShift3Obj(primarySh)
+              ? 'shift3'
+              : isShift2Obj(primarySh)
+              ? 'shift2'
+              : isShift1Obj(primarySh)
+              ? 'shift1'
+              : isNonShiftObj(primarySh)
+              ? 'nonshift'
+              : undefined);
+          const actualGrpNorm = (primarySh?.shiftGroup || primarySh?.name || '').toLowerCase().replace(/\s+/g, '');
+          const diverged = Boolean(inferredLogical && actualGrpNorm && inferredLogical !== actualGrpNorm);
+          const deptNames = [
+            ...new Set(
+              asgs.map((a) => {
+                if (a.isMergedBuildingSlot) return `${a.buildingName} (Gabungan)`;
+                return state.departments.find((d) => d.id === a.deptId)?.name || '-';
+              })
+            ),
+          ];
+          return {
+            actual: shLabels.join(', '),
+            virtual: formatVirtualName(inferredLogical),
+            nextVirtual: predictNextVirtual(inferredLogical),
+            deptsText: deptNames.join(', '),
+            diverged,
+          };
+        };
+
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Skala Prioritas, Arah &amp; Urutan Rotasi Teknisi</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Rotasi mengikuti posisi rotasi virtual minggu sebelumnya (kontinyu lintas tahun). Teknisi/Leader Flexible hanya mengisi kekosongan atau backup.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={state.rotationDirection}
+                  onChange={(e) => {
+                    onSaveState({ ...state, rotationDirection: e.target.value as RotationDirection });
+                    onNotify(`Arah rotasi diubah ke ${e.target.value === 'forward' ? 'Maju' : 'Mundur'}.`, 'success');
+                  }}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
                 >
-                  <div className="flex items-start justify-between gap-2 border-b border-dashed border-slate-300 pb-2.5">
-                    <div>
-                      <div className="text-[11px] font-bold text-slate-500">
-                        {dept.building}
-                        {dept.priorityTier === 'critical' && (
-                          <span className="ml-1.5 text-amber-700">· Prioritas Kritis</span>
-                        )}
-                        {dept.isFixedNoRotation && <span className="ml-1.5 text-violet-700">· Fix Non-Rotasi</span>}
-                      </div>
-                      <h3 className="text-sm font-bold text-blue-950">{dept.name}</h3>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleDeptLock(dept.id)}
-                      className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                        locked
-                          ? 'border-slate-300 bg-white text-slate-700'
-                          : 'border-amber-300 bg-amber-100 text-amber-900'
-                      }`}
-                      title={locked ? 'Buka kunci urutan' : 'Kunci urutan'}
-                    >
-                      {locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
+                  <option value="forward">Arah Rotasi: Maju (Shift 1 → 2 → 3)</option>
+                  <option value="backward">Arah Rotasi: Mundur (Shift 3 → 2 → 1)</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setAllLocks(true)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Kunci Semua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllLocks(false)}
+                  className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900"
+                >
+                  Buka Semua
+                </button>
+              </div>
+            </div>
 
-                  <div className="space-y-1.5">
-                    {items.length === 0 ? (
-                      <p className="text-xs text-slate-500 italic">
-                        Belum ada teknisi reguler/fix terdaftar pada bagian ini.
-                      </p>
-                    ) : (
-                      items.map((it, idx) => {
-                        const prev = idx > 0 ? items[idx - 1] : null;
-                        const next = idx < items.length - 1 ? items[idx + 1] : null;
-                        const canUp =
-                          !locked &&
-                          !it.isFixed &&
-                          Boolean(prev) &&
-                          prev!.isCrossBuilding === it.isCrossBuilding &&
-                          prev!.effectivePriority === it.effectivePriority &&
-                          !prev!.isFixed;
-                        const canDn =
-                          !locked &&
-                          !it.isFixed &&
-                          Boolean(next) &&
-                          next!.isCrossBuilding === it.isCrossBuilding &&
-                          next!.effectivePriority === it.effectivePriority &&
-                          !next!.isFixed;
+            {/* Virtual Rotation Monitor Table */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-blue-950">
+                    Posisi Rotasi Virtual Teknisi{' '}
+                    {refSchedule ? `(Acuan: Minggu #${refSchedule.weekNumber}/${refSchedule.year})` : '(Belum ada histori jadwal)'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Menampilkan shift aktual di lapangan dan posisi rotasi virtual yang disimpan sistem untuk pergeseran minggu berikutnya.
+                  </p>
+                </div>
+                <span className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                  Mode: {state.rotationDirection === 'backward' ? 'Mundur (3 → 2 → 1)' : 'Maju (1 → 2 → 3)'}
+                </span>
+              </div>
 
+              <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-900 text-white">
+                      <th className="border border-slate-700 px-3 py-2 text-left">Gedung</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Teknisi</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Bagian Ditangani</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Shift Aktual</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Posisi Rotasi Virtual</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Arah Minggu Depan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {state.technicians
+                      .filter((t) => t.isActive !== false)
+                      .sort((a, b) => a.homeBuilding.localeCompare(b.homeBuilding) || a.empId.localeCompare(b.empId))
+                      .map((t) => {
+                        const st = getTechWeekStatus(t.uid);
                         return (
-                          <div
-                            key={it.tech.uid}
-                            className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
-                              it.isCrossBuilding ? 'border-dashed border-slate-300 bg-slate-50' : 'border-slate-200 bg-white'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-[11px] font-bold text-white font-mono-data ${
-                                  it.isCrossBuilding ? 'bg-slate-500' : 'bg-blue-950'
-                                }`}
-                              >
-                                {idx + 1}
-                              </span>
-                              <div className="min-w-0">
-                                <div className="font-bold text-slate-900 truncate">{it.tech.name}</div>
-                                <div className="text-[11px] text-slate-500">
-                                  {it.tech.specialty} · {it.tech.level}
-                                  {it.isCrossBuilding ? ` · Lintas (${it.tech.homeBuilding})` : ''}
+                          <tr key={t.uid} className="hover:bg-slate-50">
+                            <td className="border border-slate-200 px-3 py-1.5 font-semibold text-slate-700">
+                              {t.homeBuilding === 'ALL' ? 'Semua Gedung' : t.homeBuilding}
+                            </td>
+                            <td className="border border-slate-200 px-3 py-1.5">
+                              <span className="font-bold text-slate-900">{t.name}</span>{' '}
+                              <span className="font-mono-data text-[10px] text-slate-400">({t.empId})</span>
+                            </td>
+                            <td className="border border-slate-200 px-3 py-1.5 text-slate-700">{st.deptsText}</td>
+                            <td className="border border-slate-200 px-3 py-1.5 font-semibold text-blue-950">{st.actual}</td>
+                            <td className="border border-slate-200 px-3 py-1.5">
+                              {st.virtual === '-' ? (
+                                <span className="text-slate-400">-</span>
+                              ) : (
+                                <span
+                                  className={`inline-block rounded px-2 py-0.5 text-[11px] font-bold ${
+                                    st.diverged
+                                      ? 'border border-amber-300 bg-amber-50 text-amber-900'
+                                      : 'border border-slate-200 bg-slate-100 text-slate-800'
+                                  }`}
+                                >
+                                  {st.virtual}
+                                  {st.diverged ? ' (Virtual)' : ''}
+                                </span>
+                              )}
+                            </td>
+                            <td className="border border-slate-200 px-3 py-1.5 text-slate-600 font-medium">
+                              {st.nextVirtual}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {getDepartmentsGroupedOrder(state, false).map((dept) => {
+                const items = getDeptTechPlacementsSorted(dept.id, state);
+                const locked = state.deptLocks[dept.id] !== false;
+                const inactive = !isDeptActive(dept, state);
+
+                return (
+                  <div
+                    key={dept.id}
+                    className={`rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3 ${
+                      inactive ? 'opacity-60' : ''
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2 border-b border-dashed border-slate-300 pb-2.5">
+                      <div>
+                        <div className="text-[11px] font-bold text-slate-500">
+                          {dept.building}
+                          {dept.priorityTier === 'critical' && (
+                            <span className="ml-1.5 text-amber-700">· Prioritas Kritis</span>
+                          )}
+                          {dept.isIndependentTech && (
+                            <span className="ml-1.5 text-blue-700">· Independen</span>
+                          )}
+                          {dept.isFixedNoRotation && <span className="ml-1.5 text-violet-700">· Fix Non-Rotasi</span>}
+                        </div>
+                        <h3 className="text-sm font-bold text-blue-950">{dept.name}</h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleDeptLock(dept.id)}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                          locked
+                            ? 'border-slate-300 bg-white text-slate-700'
+                            : 'border-amber-300 bg-amber-100 text-amber-900'
+                        }`}
+                        title={locked ? 'Buka kunci urutan' : 'Kunci urutan'}
+                      >
+                        {locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {items.length === 0 ? (
+                        <p className="text-xs text-slate-500 italic">
+                          Belum ada teknisi reguler/fix terdaftar pada bagian ini.
+                        </p>
+                      ) : (
+                        items.map((it, idx) => {
+                          const prev = idx > 0 ? items[idx - 1] : null;
+                          const next = idx < items.length - 1 ? items[idx + 1] : null;
+                          const canUp =
+                            !locked &&
+                            !it.isFixed &&
+                            Boolean(prev) &&
+                            prev!.isCrossBuilding === it.isCrossBuilding &&
+                            prev!.effectivePriority === it.effectivePriority &&
+                            !prev!.isFixed;
+                          const canDn =
+                            !locked &&
+                            !it.isFixed &&
+                            Boolean(next) &&
+                            next!.isCrossBuilding === it.isCrossBuilding &&
+                            next!.effectivePriority === it.effectivePriority &&
+                            !next!.isFixed;
+                          const st = getTechWeekStatus(it.tech.uid);
+
+                          return (
+                            <div
+                              key={it.tech.uid}
+                              className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                                it.isCrossBuilding ? 'border-dashed border-slate-300 bg-slate-50' : 'border-slate-200 bg-white'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-[11px] font-bold text-white font-mono-data ${
+                                    it.isCrossBuilding ? 'bg-slate-500' : 'bg-blue-950'
+                                  }`}
+                                >
+                                  {idx + 1}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-900 truncate">{it.tech.name}</div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {it.tech.specialty} · {it.tech.level}
+                                    {it.isCrossBuilding ? ` · Lintas (${it.tech.homeBuilding})` : ''}
+                                  </div>
+                                  {refSchedule && (
+                                    <div className="text-[10px] font-semibold text-blue-800 mt-0.5">
+                                      W#{refSchedule.weekNumber}: {st.actual}
+                                      {st.virtual !== '-' ? ` · Rotasi Virtual: ${st.virtual}` : ''}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {it.isFixed ? (
-                                <span className="text-[11px] font-semibold text-violet-700 px-1.5">Fix</span>
-                              ) : it.isCrossBuilding ? (
-                                <span className="text-[11px] font-semibold text-slate-500 px-1.5">Lintas</span>
-                              ) : (
-                                <select
-                                  disabled={locked}
-                                  value={it.placement.priority}
-                                  onChange={(e) =>
-                                    changeTechDeptPriority(
-                                      dept.id,
-                                      it.tech.uid,
-                                      parseInt(e.target.value, 10) as 1 | 2 | 3
-                                    )
-                                  }
-                                  className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold"
+                              <div className="flex items-center gap-1 shrink-0">
+                                {it.isFixed ? (
+                                  <span className="text-[11px] font-semibold text-violet-700 px-1.5">Fix</span>
+                                ) : it.isCrossBuilding ? (
+                                  <span className="text-[11px] font-semibold text-slate-500 px-1.5">Lintas</span>
+                                ) : (
+                                  <select
+                                    disabled={locked}
+                                    value={it.placement.priority}
+                                    onChange={(e) =>
+                                      changeTechDeptPriority(
+                                        dept.id,
+                                        it.tech.uid,
+                                        parseInt(e.target.value, 10) as 1 | 2 | 3
+                                      )
+                                    }
+                                    className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold"
+                                  >
+                                    <option value={1}>P1</option>
+                                    <option value={2}>P2</option>
+                                    <option value={3}>P3</option>
+                                  </select>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={!canUp}
+                                  onClick={() => moveTechOrder(dept.id, it.tech.uid, -1)}
+                                  className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-bold disabled:opacity-30"
                                 >
-                                  <option value={1}>P1</option>
-                                  <option value={2}>P2</option>
-                                  <option value={3}>P3</option>
-                                </select>
-                              )}
-                              <button
-                                type="button"
-                                disabled={!canUp}
-                                onClick={() => moveTechOrder(dept.id, it.tech.uid, -1)}
-                                className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-bold disabled:opacity-30"
-                              >
-                                ▲
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canDn}
-                                onClick={() => moveTechOrder(dept.id, it.tech.uid, 1)}
-                                className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-bold disabled:opacity-30"
-                              >
-                                ▼
-                              </button>
+                                  ▲
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canDn}
+                                  onClick={() => moveTechOrder(dept.id, it.tech.uid, 1)}
+                                  className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-bold disabled:opacity-30"
+                                >
+                                  ▼
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })
-                    )}
+                          );
+                        })
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 2. TECHNICIANS TAB */}
       {subTab === 'tech' && (
@@ -729,8 +907,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
                     <th className="border border-slate-700 px-3 py-2 text-left">Lokasi Gedung</th>
                     <th className="border border-slate-700 px-3 py-2 text-center">Aktif</th>
                     <th className="border border-slate-700 px-3 py-2 text-center">Gabung 1 Kolom</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Min Teknisi/Shift</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Max Teknisi/Shift</th>
+                    <th className="border border-slate-700 px-3 py-2 text-center">Teknisi/Shift</th>
                     <th className="border border-slate-700 px-3 py-2 text-left">Bagian Aktif</th>
                   </tr>
                 </thead>
@@ -780,35 +957,16 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
                         <td className="border border-slate-200 px-3 py-2 text-center">
                           <input
                             type="number"
-                            min={0}
-                            placeholder="Kosong"
-                            value={bs.minTech === null ? '' : bs.minTech}
-                            onChange={(e) => {
-                              const v = e.target.value === '' ? null : Math.max(0, parseInt(e.target.value, 10) || 0);
-                              onSaveState({
-                                ...state,
-                                buildingSettings: {
-                                  ...state.buildingSettings,
-                                  [building]: { ...bs, minTech: v },
-                                },
-                              });
-                            }}
-                            className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-data"
-                          />
-                        </td>
-                        <td className="border border-slate-200 px-3 py-2 text-center">
-                          <input
-                            type="number"
                             min={1}
-                            placeholder="Bebas"
-                            value={bs.maxTech === null ? '' : bs.maxTech}
+                            placeholder="1"
+                            value={bs.minTech === null ? '' : bs.minTech}
                             onChange={(e) => {
                               const v = e.target.value === '' ? null : Math.max(1, parseInt(e.target.value, 10) || 1);
                               onSaveState({
                                 ...state,
                                 buildingSettings: {
                                   ...state.buildingSettings,
-                                  [building]: { ...bs, maxTech: v },
+                                  [building]: { ...bs, minTech: v, maxTech: null },
                                 },
                               });
                             }}
@@ -831,7 +989,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
               <div>
                 <h2 className="text-base font-bold text-slate-900">Daftar Bagian Produksi &amp; Tingkat Prioritas</h2>
                 <p className="text-xs text-slate-500">
-                  Tandai bagian sebagai <strong>Prioritas Kritis</strong> agar selalu diisi teknisi lebih dulu dalam kondisi apapun.
+                  Tandai <strong>Independen Teknisi</strong> agar teknisi bagian tsb tidak merangkap ke bagian lain pada shift sama maupun lintas gedung (kecuali teknisi kurang).
                 </p>
               </div>
               <button
@@ -853,7 +1011,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
                     <th className="border border-slate-700 px-3 py-2 text-left">Bagian Produksi</th>
                     <th className="border border-slate-700 px-3 py-2 text-left">Tingkat Prioritas</th>
                     <th className="border border-slate-700 px-3 py-2 text-center">Fix Non-Rotasi</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Min / Max</th>
+                    <th className="border border-slate-700 px-3 py-2 text-center">Independen Teknisi</th>
                     <th className="border border-slate-700 px-3 py-2 text-center">Aksi</th>
                   </tr>
                 </thead>
@@ -916,10 +1074,25 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
                           className="h-4 w-4 accent-violet-700"
                         />
                       </td>
-                      <td className="border border-slate-200 px-3 py-2 text-center font-mono-data">
-                        {d.useCustomMinMax
-                          ? `Min ${d.minTech ?? 0} / Max ${d.maxTech ?? 'Bebas'}`
-                          : 'Ikut Gedung'}
+                      <td className="border border-slate-200 px-3 py-2 text-center">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(d.isIndependentTech)}
+                            onChange={(e) =>
+                              onSaveState({
+                                ...state,
+                                departments: state.departments.map((x) =>
+                                  x.id === d.id ? { ...x, isIndependentTech: e.target.checked } : x
+                                ),
+                              })
+                            }
+                            className="h-4 w-4 accent-blue-700"
+                          />
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            {d.isIndependentTech ? 'Khusus (Non-Rangkap)' : 'Bisa Rangkap'}
+                          </span>
+                        </label>
                       </td>
                       <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
                         <button
@@ -1511,21 +1684,14 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
               <span>Fix Non-Rotasi</span>
             </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input type="checkbox" checked={dUseMM} onChange={(e) => setDUseMM(e.target.checked)} />
-              <span>Min/Max Khusus</span>
+              <input type="checkbox" checked={dIndependent} onChange={(e) => setDIndependent(e.target.checked)} />
+              <span>Independen Teknisi (Tidak Merangkap)</span>
             </label>
           </div>
-          {dUseMM && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">Min Teknisi/Shift</label>
-                <input type="number" min={0} value={dMin} onChange={(e) => setDMin(e.target.value)} placeholder="Kosong = 0" className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">Max Teknisi/Shift</label>
-                <input type="number" min={1} value={dMax} onChange={(e) => setDMax(e.target.value)} placeholder="Kosong = Bebas" className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
-              </div>
-            </div>
+          {dIndependent && (
+            <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">
+              Teknisi yang bertugas di bagian ini difokuskan hanya pada bagian ini (tidak boleh merangkap bagian lain pada shift yang sama maupun lintas gedung, kecuali kondisi darurat kekurangan teknisi).
+            </p>
           )}
         </div>
       </Modal>

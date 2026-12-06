@@ -31,16 +31,16 @@ export function isMainShiftGroup(lbl: string): boolean {
 }
 
 export function isShift1Obj(sh?: ShiftDefinition | null): boolean {
-  return Boolean(sh && /^shift\s*1\b/i.test((sh.shiftGroup || sh.name || '').trim()));
+  return Boolean(sh && /^(?:shift\s*1\b|s1\b)/i.test((sh.shiftGroup || sh.name || sh.code || '').trim()));
 }
 export function isShift2Obj(sh?: ShiftDefinition | null): boolean {
-  return Boolean(sh && /^shift\s*2\b/i.test((sh.shiftGroup || sh.name || '').trim()));
+  return Boolean(sh && /^(?:shift\s*2\b|s2\b)/i.test((sh.shiftGroup || sh.name || sh.code || '').trim()));
 }
 export function isShift3Obj(sh?: ShiftDefinition | null): boolean {
-  return Boolean(sh && /^shift\s*3\b/i.test((sh.shiftGroup || sh.name || '').trim()));
+  return Boolean(sh && /^(?:shift\s*3\b|s3\b)/i.test((sh.shiftGroup || sh.name || sh.code || '').trim()));
 }
 export function isNonShiftObj(sh?: ShiftDefinition | null): boolean {
-  return Boolean(sh && /^non[-\s]?shift\b/i.test((sh.shiftGroup || sh.name || '').trim()));
+  return Boolean(sh && /^(?:non[-\s]?shift\b|ns\b)/i.test((sh.shiftGroup || sh.name || sh.code || '').trim()));
 }
 export function isDaytimeCompatibleShift(shA?: ShiftDefinition | null, shB?: ShiftDefinition | null): boolean {
   if (!shA || !shB) return false;
@@ -73,23 +73,17 @@ export function isScheduleBuildingMerged(sch: ScheduleRecord, bn: string, sr: Ap
 
 export function getDeptMinMax(dept: Department, sr: AppState): { min: number; max: number } {
   const bs = sr.buildingSettings?.[dept.building] || { minTech: 1, maxTech: null };
-  if (dept.useCustomMinMax) {
-    return {
-      min: dept.minTech === null || dept.minTech === undefined ? 0 : dept.minTech,
-      max: dept.maxTech === null || dept.maxTech === undefined ? Infinity : dept.maxTech,
-    };
-  }
   return {
-    min: bs.minTech === null || bs.minTech === undefined ? 0 : bs.minTech,
-    max: bs.maxTech === null || bs.maxTech === undefined ? Infinity : bs.maxTech,
+    min: bs.minTech === null || bs.minTech === undefined ? 1 : Math.max(0, bs.minTech),
+    max: Infinity,
   };
 }
 
 export function getBuildingMinMax(bn: string, sr: AppState): { min: number; max: number } {
   const bs = sr.buildingSettings?.[bn] || { minTech: 1, maxTech: null };
   return {
-    min: bs.minTech === null || bs.minTech === undefined ? 0 : bs.minTech,
-    max: bs.maxTech === null || bs.maxTech === undefined ? Infinity : bs.maxTech,
+    min: bs.minTech === null || bs.minTech === undefined ? 1 : Math.max(0, bs.minTech),
+    max: Infinity,
   };
 }
 
@@ -649,12 +643,12 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
           .filter((t) => {
             if (t.isActive === false || t.placementMode === 'flexible') return false;
             if (t.homeBuilding === bg.building) return false;
-            const worksInCriticalDept = baseAssignments.some((a) => {
+            const worksInProtectedDept = baseAssignments.some((a) => {
               if (a.techUid !== t.uid) return false;
               const dObj = activeDepts.find((x) => x.id === a.deptId);
-              return dObj?.priorityTier === 'critical';
+              return dObj?.priorityTier === 'critical' || Boolean(dObj?.isIndependentTech);
             });
-            if (worksInCriticalDept) return false;
+            if (worksInProtectedDept) return false;
 
             const hasCrossPlHere = deptsOnSid.some((d) => t.placements.some((p) => p.deptId === d.id));
             if (!hasCrossPlHere) return false;
@@ -689,22 +683,9 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       });
     }
 
-    // Rule 3: If building has a critical department, keep home technicians focused on shifts that run
-    // critical/priority departments; isolated regular shifts (e.g. Non-Shift on a normal dept only)
-    // stay in nsList for surplus technicians.
+    // Keep ALL non-cross-covered active shifts in poolSids so active Shift 2 & Shift 3 are never pruned out
     let poolSids = allActiveSids.filter((sid) => !crossCoveredSids.has(sid));
     if (!poolSids.length) poolSids = allActiveSids;
-
-    if (hasCriticalInBg && !isMerged) {
-      const critPrioritySids = new Set<string>();
-      bg.depts
-        .filter((d) => d.priorityTier === 'critical' || d.priorityTier === 'priority')
-        .forEach((d) => activeShiftsMap[d.id].forEach((sid) => critPrioritySids.add(sid)));
-      const filteredCrit = poolSids.filter((sid) => critPrioritySids.has(sid));
-      if (filteredCrit.length > 0) {
-        poolSids = filteredCrit;
-      }
-    }
 
     // Collect active regular technicians belonging to this building
     const poolMap = new Map<string, DeptPlacementItem>();
@@ -781,11 +762,12 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
     const anyPhysicalS2Here = allActiveSids.some((id) => isShift2Obj(getSh(id)));
 
     // Rules 1, 2, 3, 6: Build Logical Slot Queue of length N: [shift3, shift2, shift1, nonshift...]
-    // 1) Each active shift (Shift 3, Shift 2, Shift 1) gets strictly minPerShiftQuota (default 1 per building)
-    // 2) Only with remaining slots when S3/S2 is absent AND Non-Shift active, preserve virtual S3/S2 on Non-Shift (Rule 6)
-    // 3) All remaining surplus technicians ("sisa teknisi diluar shift 1") go to Non-Shift!
+    // 1) Allocate active physical Shift 3 -> Shift 2 -> Shift 1 strictly BEFORE Non-Shift or Rule 6 virtual slots!
+    // 2) Only reserve 'shift1' when physical Shift 1 is actually active (s1List.length > 0), never for Non-Shift.
+    // 3) Only with remaining slots when S3/S2 is absent AND Non-Shift available, preserve virtual S3/S2 on Non-Shift (Rule 6).
+    // 4) All remaining surplus technicians ("sisa teknisi diluar shift 1") go to Non-Shift!
     type LogicalSlot = 'shift1' | 'shift2' | 'shift3' | 'nonshift';
-    const hasPrimaryDay = s1List.length > 0 || nsList.length > 0;
+    const hasShift1 = s1List.length > 0;
 
     const s3LogicalSlots: LogicalSlot[] = [];
     const s2LogicalSlots: LogicalSlot[] = [];
@@ -793,19 +775,19 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
     const nsLogicalSlots: LogicalSlot[] = [];
     let remSlots = N;
 
-    // Guarantee >= 1 daytime/Shift 1 slot first when active (unless N=1 and critical shift needs S3/S2)
-    if (hasPrimaryDay && remSlots > 0 && (!hasCriticalOnS3OrS2 || N >= 2 || (s3List.length === 0 && s2List.length === 0))) {
+    // Guarantee >= 1 physical Shift 1 slot when Shift 1 is active and >=2 slots or no critical S3/S2
+    if (hasShift1 && remSlots > 0 && (!hasCriticalOnS3OrS2 || N >= 2 || (s3List.length === 0 && s2List.length === 0))) {
       s1LogicalSlots.push('shift1');
       remSlots--;
     }
-    // Allocate active physical Shift 3 slots (Rule 2: Shift 3 before Shift 2)
+    // Allocate active physical Shift 3 slots (Shift 3 first)
     if (s3List.length > 0) {
       for (let c = 0; c < minPerShiftQuota && remSlots > 0; c++) {
         s3LogicalSlots.push('shift3');
         remSlots--;
       }
     }
-    // Allocate active physical Shift 2 slots
+    // Allocate active physical Shift 2 slots (Shift 2 second)
     if (s2List.length > 0) {
       for (let c = 0; c < minPerShiftQuota && remSlots > 0; c++) {
         s2LogicalSlots.push('shift2');
@@ -813,7 +795,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       }
     }
     // Allocate remaining Shift 1 quota up to minPerShiftQuota (when minPerShiftQuota > 1)
-    if (s1List.length > 0) {
+    if (hasShift1) {
       while (s1LogicalSlots.length < minPerShiftQuota && remSlots > 0) {
         s1LogicalSlots.push('shift1');
         remSlots--;
@@ -828,12 +810,16 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       s2LogicalSlots.push('shift2');
       remSlots--;
     }
-    // Remaining technicians beyond S3(min), S2(min), S1(min) go to Non-Shift (or S1 only if no Non-Shift shift exists)
+    // Remaining technicians beyond S3, S2, S1 go to Non-Shift (or S1 only if no Non-Shift shift exists)
     while (remSlots > 0) {
       if (effectiveNsSid) {
         nsLogicalSlots.push('nonshift');
-      } else {
+      } else if (hasShift1) {
         s1LogicalSlots.push('shift1');
+      } else if (s3List.length > 0) {
+        s3LogicalSlots.push('shift3');
+      } else {
+        s2LogicalSlots.push('shift2');
       }
       remSlots--;
     }
@@ -935,22 +921,39 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
 
       const logicalByUid = new Map<string, LogicalSlot>(entries.map((e) => [e.tech.uid, e.logical]));
 
-      // Single tech on shift (or Shift 2 / Shift 3): covers/merangkap all active depts in this building on this shift
+      // Single tech on shift (or Shift 2 / Shift 3):
+      // - If no department here is Independen Teknisi: that technician covers/merangkap all active depts on this shift.
+      // - If a department has Independen Teknisi checked: assign soleTech ONLY to its dept first, and leave other
+      //   depts for non-independent compatible/cross helpers in Section E (falling back to soleTech only if no helper exists).
       if (entries.length === 1 || isShift2Obj(shObj) || isShift3Obj(shObj)) {
         const soleTech = entries[0].tech;
-        const multiRangkap = eligDepts.length > 1;
-        eligDepts.forEach((d) => {
-          if (getRemainingMaxForDeptShift(d, sid) <= 0) return;
+        const hasIndepHere = eligDepts.some((d) => Boolean(d.isIndependentTech));
+        if (!hasIndepHere || eligDepts.length === 1) {
+          const multiRangkap = eligDepts.length > 1;
+          eligDepts.forEach((d) => {
+            if (getRemainingMaxForDeptShift(d, sid) <= 0) return;
+            pushAssignment({
+              deptId: d.id,
+              shiftId: sid,
+              techUid: soleTech.uid,
+              isRangkap: multiRangkap,
+              logicalShiftGroup: logicalByUid.get(soleTech.uid),
+            });
+          });
+        } else {
+          const primaryTarget = eligDepts.find((d) => Boolean(d.isIndependentTech)) || eligDepts[0];
           pushAssignment({
-            deptId: d.id,
+            deptId: primaryTarget.id,
             shiftId: sid,
             techUid: soleTech.uid,
-            isRangkap: multiRangkap,
+            isRangkap: false,
             logicalShiftGroup: logicalByUid.get(soleTech.uid),
           });
-        });
+        }
         entries.slice(1).forEach(({ tech, logical }, eIdx) => {
-          const target = eligDepts[eIdx % eligDepts.length];
+          const openTargets = eligDepts.filter((d) => countInDeptShift(d.id, sid) === 0);
+          const poolTargets = openTargets.length > 0 ? openTargets : eligDepts;
+          const target = poolTargets[eIdx % poolTargets.length];
           if (getRemainingMaxForDeptShift(target, sid) > 0) {
             pushAssignment({
               deptId: target.id,
@@ -964,10 +967,11 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       }
 
       // Multiple technicians on Shift 1 / Non-Shift:
-      // Rule 4: Partition departments with custom requirements (useCustomMinMax) vs "Ikut Gedung" (!useCustomMinMax)
-      const customDepts = eligDepts.filter((d) => d.useCustomMinMax);
-      const followDepts = eligDepts.filter((d) => !d.useCustomMinMax);
+      // Partition Independen Teknisi depts vs shared non-independent depts
+      const indepDepts = eligDepts.filter((d) => Boolean(d.isIndependentTech));
+      const sharedDepts = eligDepts.filter((d) => !d.isIndependentTech);
       const remTechs = entries.map((e) => e.tech);
+      const indepTechUids = new Set<string>();
 
       const scoreTechForDept = (tech: Technician, dept: Department, strictP1Critical: boolean): number => {
         const pl = (tech.placements || []).find((p) => p.deptId === dept.id);
@@ -992,43 +996,26 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         return score;
       };
 
-      // Step 2a: Assign Custom-Requirement Critical depts first (strict P1 priority)
-      customDepts
-        .filter((d) => d.priorityTier === 'critical')
-        .forEach((d) => {
-          if (!remTechs.length) return;
-          remTechs.sort((a, b) => scoreTechForDept(b, d, true) - scoreTechForDept(a, d, true));
-          const chosen = remTechs.shift()!;
-          pushAssignment({
-            deptId: d.id,
-            shiftId: sid,
-            techUid: chosen.uid,
-            logicalShiftGroup: logicalByUid.get(chosen.uid),
-          });
+      // Step 2a: Assign Independen Teknisi depts first (locked from multi-dept rangkap unless techs run out)
+      indepDepts.forEach((d) => {
+        if (!remTechs.length) return;
+        remTechs.sort((a, b) => scoreTechForDept(b, d, true) - scoreTechForDept(a, d, true));
+        const chosen = remTechs.shift()!;
+        indepTechUids.add(chosen.uid);
+        pushAssignment({
+          deptId: d.id,
+          shiftId: sid,
+          techUid: chosen.uid,
+          logicalShiftGroup: logicalByUid.get(chosen.uid),
         });
+      });
 
-      // Step 2b: Assign remaining Custom-Requirement depts (Priority/Normal)
-      customDepts
-        .filter((d) => d.priorityTier !== 'critical')
-        .forEach((d) => {
-          if (!remTechs.length) return;
-          remTechs.sort((a, b) => scoreTechForDept(b, d, false) - scoreTechForDept(a, d, false));
+      // Step 2b: Assign non-independent depts (merge under 1 tech when only 1 non-independent tech left)
+      if (sharedDepts.length > 0 && remTechs.length > 0) {
+        if (remTechs.length === 1 || sharedDepts.length === 1) {
           const chosen = remTechs.shift()!;
-          pushAssignment({
-            deptId: d.id,
-            shiftId: sid,
-            techUid: chosen.uid,
-            logicalShiftGroup: logicalByUid.get(chosen.uid),
-          });
-        });
-
-      // Step 2c: Assign "Ikut Gedung" (!useCustomMinMax) merged group (Rule 4)
-      if (followDepts.length > 0 && remTechs.length > 0) {
-        if (remTechs.length === 1 || followDepts.length === 1) {
-          // 1 technician covers/merangkap ALL "Ikut Gedung" departments together!
-          const chosen = remTechs.shift()!;
-          const isRangkapGroup = followDepts.length > 1;
-          followDepts.forEach((d) => {
+          const isRangkapGroup = sharedDepts.length > 1;
+          sharedDepts.forEach((d) => {
             if (getRemainingMaxForDeptShift(d, sid) <= 0) return;
             pushAssignment({
               deptId: d.id,
@@ -1039,10 +1026,13 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             });
           });
         } else {
-          // Multiple techs available -> rotate them across each active "Ikut Gedung" dept
-          followDepts.forEach((d) => {
+          sharedDepts.forEach((d) => {
             if (!remTechs.length) return;
-            remTechs.sort((a, b) => scoreTechForDept(b, d, d.priorityTier === 'critical') - scoreTechForDept(a, d, d.priorityTier === 'critical'));
+            remTechs.sort(
+              (a, b) =>
+                scoreTechForDept(b, d, d.priorityTier === 'critical') -
+                scoreTechForDept(a, d, d.priorityTier === 'critical')
+            );
             const chosen = remTechs.shift()!;
             pushAssignment({
               deptId: d.id,
@@ -1054,7 +1044,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         }
       }
 
-      // Step 2d: Leftover techs reinforce critical or least-staffed open depts
+      // Step 2c: Leftover techs reinforce critical or least-staffed open depts
       while (remTechs.length > 0) {
         const open = eligDepts
           .filter((d) => getRemainingMaxForDeptShift(d, sid) > 0)
@@ -1075,19 +1065,19 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         });
       }
 
-      // Step 2e: Uncovered active depts on Shift 1 / Non-Shift -> automatically rangkap with tech in same building & shift
+      // Step 2d: Uncovered active depts on this shift -> rangkap ONLY with non-independent techs first!
       const uncoveredDepts = eligDepts.filter((d) => countInDeptShift(d.id, sid) === 0);
+      const nonIndepEntries = entries.map((e) => e.tech).filter((t) => !indepTechUids.has(t.uid));
       uncoveredDepts.forEach((uDept, idx) => {
-        const coverCandidates = entries
-          .map((e) => e.tech)
-          .sort((a, b) => {
-            const aCnt = baseAssignments.filter((x) => x.techUid === a.uid).length;
-            const bCnt = baseAssignments.filter((x) => x.techUid === b.uid).length;
-            if (aCnt !== bCnt) return aCnt - bCnt;
-            const aHas = a.placements.some((p) => p.deptId === uDept.id) ? 0 : 1;
-            const bHas = b.placements.some((p) => p.deptId === uDept.id) ? 0 : 1;
-            return aHas - bHas;
-          });
+        if (!nonIndepEntries.length) return; // Defer independent fallback to Section E after checking non-indep helpers
+        const coverCandidates = [...nonIndepEntries].sort((a, b) => {
+          const aCnt = baseAssignments.filter((x) => x.techUid === a.uid).length;
+          const bCnt = baseAssignments.filter((x) => x.techUid === b.uid).length;
+          if (aCnt !== bCnt) return aCnt - bCnt;
+          const aHas = a.placements.some((p) => p.deptId === uDept.id) ? 0 : 1;
+          const bHas = b.placements.some((p) => p.deptId === uDept.id) ? 0 : 1;
+          return aHas - bHas;
+        });
         const coverTech = coverCandidates[idx % coverCandidates.length];
         if (coverTech) {
           baseAssignments.forEach((a) => {
@@ -1125,11 +1115,21 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         return isDaytimeCompatibleShift(aSh, targetSh);
       });
 
-      const isTechCoveringCriticalDept = (techUid: string) =>
+      const isTechProtected = (techUid: string, checkCriticalOnly = false) =>
         baseAssignments.some((a) => {
           if (a.techUid !== techUid) return false;
           const dObj = activeDepts.find((x) => x.id === a.deptId);
-          return dObj?.priorityTier === 'critical';
+          if (!dObj) return false;
+          return checkCriticalOnly
+            ? dObj.priorityTier === 'critical'
+            : dObj.priorityTier === 'critical' || Boolean(dObj.isIndependentTech);
+        });
+
+      const isTechCoveringIndepDept = (techUid: string) =>
+        baseAssignments.some((a) => {
+          if (a.techUid !== techUid) return false;
+          const dObj = activeDepts.find((x) => x.id === a.deptId);
+          return Boolean(dObj?.isIndependentTech);
         });
 
       // 1) Try unscheduled cross-building tech first
@@ -1149,11 +1149,12 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         return;
       }
 
-      // 2) Same-Building Daytime/Shift Rangkap FIRST (1 tech in A1 automatically covers A2, A3, etc. on the same shift)
+      // 2) Same-Building Non-Independent Daytime/Shift Rangkap FIRST
       if (dept.priorityTier !== 'critical') {
-        const sameBgCandidate = stateRef.technicians
+        const sameBgNonIndep = stateRef.technicians
           .filter((t) => {
             if (t.isActive === false || t.homeBuilding !== dept.building) return false;
+            if (isTechCoveringIndepDept(t.uid)) return false;
             return baseAssignments.some((a) => {
               if (a.techUid !== t.uid || !a.shiftId) return false;
               const aSh = stateRef.shifts.find((s) => s.id === a.shiftId);
@@ -1167,23 +1168,12 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             const aHasPl = a.placements.some((p) => p.deptId === dept.id) ? 0 : 1;
             const bHasPl = b.placements.some((p) => p.deptId === dept.id) ? 0 : 1;
             if (aHasPl !== bHasPl) return aHasPl - bHasPl;
-            const aCritP1 = a.placements.some(
-              (p) => p.priority === 1 && activeDepts.find((x) => x.id === p.deptId)?.priorityTier === 'critical'
-            )
-              ? 1
-              : 0;
-            const bCritP1 = b.placements.some(
-              (p) => p.priority === 1 && activeDepts.find((x) => x.id === p.deptId)?.priorityTier === 'critical'
-            )
-              ? 1
-              : 0;
-            if (aCritP1 !== bCritP1) return aCritP1 - bCritP1;
             const aLoad = baseAssignments.filter((x) => x.techUid === a.uid).length;
             const bLoad = baseAssignments.filter((x) => x.techUid === b.uid).length;
             return aLoad - bLoad;
           });
-        if (sameBgCandidate.length > 0) {
-          const pickLocal = sameBgCandidate[0];
+        if (sameBgNonIndep.length > 0) {
+          const pickLocal = sameBgNonIndep[0];
           baseAssignments.forEach((a) => {
             if (a.techUid === pickLocal.uid) a.isRangkap = true;
           });
@@ -1198,18 +1188,91 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         }
       }
 
-      // 3) Cross-Building Rangkap (Non-Critical Technicians ONLY):
-      // - Normal operating mode: allowed on Shift 3 & Shift 2 ONLY
-      // - Emergency mode: allowed on Shift 1 ONLY if the target building genuinely has ZERO daytime technicians
-      const allowCrossHere = isNightOrEvening || (!hasLocalTechOnSameBuildingDaytime && isShift1Obj(targetSh));
+      // 3) Explicit Cross-Building Placement helper (non-critical & non-independent) on S3/S2 (or S1/NS if local truly zero)
+      const allowCrossHere =
+        isNightOrEvening || (!hasLocalTechOnSameBuildingDaytime && (isShift1Obj(targetSh) || isNonShiftObj(targetSh)));
+      if (allowCrossHere) {
+        const explicitCrossCands = stateRef.technicians
+          .filter((t) => {
+            if (t.isActive === false || t.placementMode === 'flexible') return false;
+            if (t.homeBuilding === dept.building) return false;
+            if (isTechProtected(t.uid, false)) return false;
+            if (!t.placements.some((p) => p.deptId === dept.id)) return false;
+            return baseAssignments.some((a) => {
+              if (a.techUid !== t.uid || !a.shiftId) return false;
+              const aSh = stateRef.shifts.find((s) => s.id === a.shiftId);
+              return isDaytimeCompatibleShift(aSh, targetSh);
+            });
+          })
+          .sort((a, b) => {
+            const aExact = baseAssignments.some((x) => x.techUid === a.uid && x.shiftId === sid) ? 0 : 1;
+            const bExact = baseAssignments.some((x) => x.techUid === b.uid && x.shiftId === sid) ? 0 : 1;
+            if (aExact !== bExact) return aExact - bExact;
+            const aLoad = baseAssignments.filter((x) => x.techUid === a.uid).length;
+            const bLoad = baseAssignments.filter((x) => x.techUid === b.uid).length;
+            return aLoad - bLoad;
+          });
+
+        if (explicitCrossCands.length > 0) {
+          const chosenCross = explicitCrossCands[0];
+          baseAssignments.forEach((a) => {
+            if (a.techUid === chosenCross.uid) a.isRangkap = true;
+          });
+          pushAssignment({
+            deptId: dept.id,
+            shiftId: sid,
+            techUid: chosenCross.uid,
+            isRangkap: true,
+            isCrossBuilding: true,
+          });
+          return;
+        }
+      }
+
+      // 4) Same-Building Emergency Fallback (when technicians truly run out on that shift, allow Independen tech to rangkap)
+      if (dept.priorityTier !== 'critical') {
+        const sameBgFallback = stateRef.technicians
+          .filter((t) => {
+            if (t.isActive === false || t.homeBuilding !== dept.building) return false;
+            return baseAssignments.some((a) => {
+              if (a.techUid !== t.uid || !a.shiftId) return false;
+              const aSh = stateRef.shifts.find((s) => s.id === a.shiftId);
+              return isDaytimeCompatibleShift(aSh, targetSh);
+            });
+          })
+          .sort((a, b) => {
+            const aExact = baseAssignments.some((x) => x.techUid === a.uid && x.shiftId === sid) ? 0 : 1;
+            const bExact = baseAssignments.some((x) => x.techUid === b.uid && x.shiftId === sid) ? 0 : 1;
+            if (aExact !== bExact) return aExact - bExact;
+            const aLoad = baseAssignments.filter((x) => x.techUid === a.uid).length;
+            const bLoad = baseAssignments.filter((x) => x.techUid === b.uid).length;
+            return aLoad - bLoad;
+          });
+        if (sameBgFallback.length > 0) {
+          const pickLocal = sameBgFallback[0];
+          baseAssignments.forEach((a) => {
+            if (a.techUid === pickLocal.uid) a.isRangkap = true;
+          });
+          pushAssignment({
+            deptId: dept.id,
+            shiftId: sid,
+            techUid: pickLocal.uid,
+            isRangkap: true,
+            isCrossBuilding: false,
+          });
+          return;
+        }
+      }
+
+      // 5) Last-Resort Cross-Building Rangkap (Non-Critical & Non-Independent on S3/S2, or emergency S1)
       if (!allowCrossHere) return;
 
       const crossRangkapCands = stateRef.technicians
         .filter((t) => {
           if (t.isActive === false || t.placementMode === 'flexible') return false;
           if (t.homeBuilding === dept.building) return false;
-          // HARD RULE: Technicians covering any critical department are prohibited from cross-building rangkap
-          if (isTechCoveringCriticalDept(t.uid)) return false;
+          // HARD RULE: Critical-dept techs never cross-building rangkap; Independen-dept techs excluded too
+          if (isTechProtected(t.uid, false)) return false;
 
           return baseAssignments.some((a) => {
             if (a.techUid !== t.uid || !a.shiftId) return false;
@@ -1218,9 +1281,6 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
           });
         })
         .sort((a, b) => {
-          const aHasPl = a.placements.some((p) => p.deptId === dept.id) ? 0 : 1;
-          const bHasPl = b.placements.some((p) => p.deptId === dept.id) ? 0 : 1;
-          if (aHasPl !== bHasPl) return aHasPl - bHasPl;
           const aExact = baseAssignments.some((x) => x.techUid === a.uid && x.shiftId === sid) ? 0 : 1;
           const bExact = baseAssignments.some((x) => x.techUid === b.uid && x.shiftId === sid) ? 0 : 1;
           if (aExact !== bExact) return aExact - bExact;

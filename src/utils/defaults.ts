@@ -66,9 +66,10 @@ export function createDefaultState(): AppState {
       isActive: true,
       isFixedNoRotation: false,
       priorityTier: 'critical',
-      useCustomMinMax: true,
-      minTech: 1,
+      useCustomMinMax: false,
+      minTech: null,
       maxTech: null,
+      isIndependentTech: true,
     },
     {
       id: 'dept-pkg',
@@ -79,9 +80,10 @@ export function createDefaultState(): AppState {
       isActive: true,
       isFixedNoRotation: false,
       priorityTier: 'priority',
-      useCustomMinMax: true,
-      minTech: 1,
+      useCustomMinMax: false,
+      minTech: null,
       maxTech: null,
+      isIndependentTech: false,
     },
     {
       id: 'dept-crt',
@@ -92,9 +94,10 @@ export function createDefaultState(): AppState {
       isActive: true,
       isFixedNoRotation: false,
       priorityTier: 'normal',
-      useCustomMinMax: true,
-      minTech: 0,
+      useCustomMinMax: false,
+      minTech: null,
       maxTech: null,
+      isIndependentTech: false,
     },
     {
       id: 'dept-utl',
@@ -458,6 +461,10 @@ export function normalizeStateData(raw: unknown): AppState {
       useCustomMinMax: Boolean(dept.useCustomMinMax),
       minTech: dept.minTech === undefined ? null : dept.minTech,
       maxTech: dept.maxTech === undefined ? null : dept.maxTech,
+      isIndependentTech:
+        typeof dept.isIndependentTech === 'boolean'
+          ? dept.isIndependentTech
+          : Boolean(dept.useCustomMinMax && tier === 'critical'),
     };
   });
 

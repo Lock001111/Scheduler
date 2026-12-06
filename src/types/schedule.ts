@@ -16,6 +16,7 @@ export interface Department {
   useCustomMinMax: boolean;
   minTech: number | null;
   maxTech: number | null;
+  isIndependentTech?: boolean;
 }
 
 export interface BuildingSetting {
