@@ -472,7 +472,7 @@ export default function App() {
         <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
           {/* Brand Wordmark */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <img src="/pwa-192x192.png" alt="ShiftTeknisi" className="h-7 w-7 rounded-md" />
+            <img src="./pwa-192x192.png" alt="ShiftTeknisi" className="h-7 w-7 rounded-md" />
             <div className="leading-tight">
               <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap">
                 ShiftTeknisi
