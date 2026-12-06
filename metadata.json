@@ -1,0 +1,6 @@
+{
+  "name": "Sistem Jadwal Shift Teknisi Produksi",
+  "description": "Aplikasi penjadwalan shift teknisi produksi dengan rotasi kontinyu, prioritas bagian kritis, log pergeseran shift mingguan, dan enkripsi lokal offline-first.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1294 @@
+import React, { useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  Image as ImageIcon,
+  NotebookPen,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import type {
+  AppState,
+  OutputMode,
+  ScheduleRecord,
+  SpecialAssignment,
+  SpecialLogEntry,
+  SwapStepDetail,
+  VacantSlotInfo,
+} from '../types/schedule';
+import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair, uid } from '../utils/dates';
+import { exportElementToPng, exportScheduleToExcel } from '../utils/exportUtils';
+import { buildModeDeptStructure, formatSchedulePeriodText } from '../utils/outputView';
+import {
+  buildScheduleRecord,
+  findVacantMinSlots,
+  formatCompactShiftLabel,
+  getBuildingGroups,
+  getEffectiveAssignments,
+  getShiftGroupKey,
+  isBuildingMerged,
+  makeStableKey,
+  sortShiftIdsByScheduleStart,
+} from '../utils/scheduler';
+import { Modal } from './Modal';
+import { OutputTable } from './OutputTable';
+import {
+  ExportPreviewModal,
+  ManualNotesModal,
+  QuickSlotEditModal,
+  SpecialAssignModal,
+  SwapModal,
+  VacantBackupModal,
+} from './ScheduleModals';
+
+export interface DashboardDraft {
+  isReadOnly: boolean;
+  replaceScheduleId: string | null;
+  weekNumber: number;
+  year: number;
+  isCustomPeriod: boolean;
+  customStartDate: string;
+  customStartTime: string;
+  customEndDate: string;
+  customEndTime: string;
+  customPeriodNote: string;
+  deptSelections: Record<string, string[]>;
+  specialAssignments: SpecialAssignment[];
+}
+
+interface ScheduleTabProps {
+  state: AppState;
+  dashboard: DashboardDraft;
+  outputMode: OutputMode;
+  onChangeOutputMode: (mode: OutputMode) => void;
+  onUpdateDashboard: (next: DashboardDraft) => void;
+  onSelectSchedule: (sch: ScheduleRecord) => void;
+  onSaveState: (nextState: AppState) => void;
+  onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+export const ScheduleTab: React.FC<ScheduleTabProps> = ({
+  state,
+  dashboard,
+  outputMode,
+  onChangeOutputMode,
+  onUpdateDashboard,
+  onSelectSchedule,
+  onSaveState,
+  onNotify,
+}) => {
+  const exportAreaRef = useRef<HTMLDivElement>(null);
+  const [techFilterUid, setTechFilterUid] = useState('');
+  const [saModalOpen, setSaModalOpen] = useState(false);
+  const [editingSa, setEditingSa] = useState<SpecialAssignment | null>(null);
+  const [swapModalOpen, setSwapModalOpen] = useState(false);
+  const [notesModalOpen, setNotesModalOpen] = useState(false);
+  const [replacePromptOpen, setReplacePromptOpen] = useState(false);
+  const [vacantDraft, setVacantDraft] = useState<ScheduleRecord | null>(null);
+  const [vacantSlots, setVacantSlots] = useState<VacantSlotInfo[]>([]);
+  const [quickEditTarget, setQuickEditTarget] = useState<{
+    deptId: string;
+    shiftId: string;
+    deptLabel: string;
+    shiftLabel: string;
+  } | null>(null);
+  const [exportPreviewType, setExportPreviewType] = useState<'excel' | 'image' | null>(null);
+
+  const actual = getActualWeekInfo();
+  const nextActual = stepWeekPair(actual.week, actual.year, 1);
+  const activeSchedule = state.activeScheduleId
+    ? state.history.find((h) => h.id === state.activeScheduleId) || null
+    : null;
+  const existingForWeek = state.history.find(
+    (h) => h.weekNumber === dashboard.weekNumber && h.year === dashboard.year
+  );
+
+  const ro = dashboard.isReadOnly;
+  const span = computeSpanDatesForWeek(
+    dashboard.weekNumber,
+    dashboard.year,
+    state.scheduleSpanConfig,
+    state.shifts
+  );
+
+  const displayStartDate = dashboard.isCustomPeriod
+    ? dashboard.customStartDate || span.startDate
+    : activeSchedule?.startDate || span.startDate;
+  const displayEndDate = dashboard.isCustomPeriod
+    ? dashboard.customEndDate || span.endDate
+    : activeSchedule?.endDate || span.endDate;
+  const displayStartTime = dashboard.isCustomPeriod
+    ? dashboard.customStartTime || span.startTime
+    : activeSchedule?.startTime || span.startTime;
+  const displayEndTime = dashboard.isCustomPeriod
+    ? dashboard.customEndTime || span.endTime
+    : activeSchedule?.endTime || span.endTime;
+
+  const isCurActual = dashboard.weekNumber === actual.week && dashboard.year === actual.year;
+  const isNxtActual = dashboard.weekNumber === nextActual.week && dashboard.year === nextActual.year;
+
+  const loadWeek = (w: number, y: number) => {
+    const ex = state.history.find((h) => h.weekNumber === w && h.year === y);
+    if (ex) {
+      onSelectSchedule(ex);
+      return;
+    }
+    const sp = computeSpanDatesForWeek(w, y, state.scheduleSpanConfig, state.shifts);
+    onSaveState({ ...state, activeScheduleId: null });
+    onUpdateDashboard({
+      isReadOnly: false,
+      replaceScheduleId: null,
+      weekNumber: w,
+      year: y,
+      isCustomPeriod: false,
+      customStartDate: sp.startDate,
+      customStartTime: sp.startTime,
+      customEndDate: sp.endDate,
+      customEndTime: sp.endTime,
+      customPeriodNote: '',
+      deptSelections: {},
+      specialAssignments: [],
+    });
+  };
+
+  const handlePrepareNewWeek = () => {
+    const ex = state.history.find((h) => h.weekNumber === actual.week && h.year === actual.year);
+    if (ex) {
+      setReplacePromptOpen(true);
+      return;
+    }
+    loadWeek(actual.week, actual.year);
+    onNotify(`Form siap untuk Minggu #${actual.week}/${actual.year}.`, 'success');
+  };
+
+  const handleReplaceCurrentWeek = () => {
+    setReplacePromptOpen(false);
+    const ex = state.history.find((h) => h.weekNumber === actual.week && h.year === actual.year);
+    if (!ex) {
+      loadWeek(actual.week, actual.year);
+      return;
+    }
+    onUpdateDashboard({
+      isReadOnly: false,
+      replaceScheduleId: ex.id,
+      weekNumber: ex.weekNumber,
+      year: ex.year,
+      isCustomPeriod: Boolean(ex.isCustomPeriod),
+      customStartDate: ex.startDate,
+      customStartTime: ex.startTime,
+      customEndDate: ex.endDate,
+      customEndTime: ex.endTime,
+      customPeriodNote: ex.customPeriodNote || '',
+      deptSelections: JSON.parse(JSON.stringify(ex.deptSelections || {})),
+      specialAssignments: JSON.parse(JSON.stringify(ex.specialAssignments || [])),
+    });
+    onNotify(`Mode Edit W#${ex.weekNumber}/${ex.year} aktif.`, 'info');
+  };
+
+  const handlePrepareNextWeek = () => {
+    setReplacePromptOpen(false);
+    let n = stepWeekPair(actual.week, actual.year, 1);
+    while (state.history.some((h) => h.weekNumber === n.week && h.year === n.year)) {
+      n = stepWeekPair(n.week, n.year, 1);
+    }
+    loadWeek(n.week, n.year);
+    onNotify(`Form siap untuk Minggu #${n.week}/${n.year}.`, 'success');
+  };
+
+  const toggleMatrixCell = (deptIds: string[], shiftId: string) => {
+    if (ro) return;
+    const primary = deptIds[0];
+    const nextSel = { ...dashboard.deptSelections };
+    const arr = nextSel[primary] || [];
+    if (arr.includes(shiftId)) {
+      deptIds.forEach((id) => {
+        nextSel[id] = (nextSel[id] || []).filter((x) => x !== shiftId);
+      });
+    } else {
+      if (arr.length >= 3) {
+        onNotify('Maksimal 3 jam kerja per bagian/kolom.', 'error');
+        return;
+      }
+      const ts = state.shifts.find((s) => s.id === shiftId);
+      const tg = getShiftGroupKey(ts);
+      if (arr.some((id) => getShiftGroupKey(state.shifts.find((s) => s.id === id)) === tg)) {
+        onNotify(`Grup shift sama (${ts?.shiftGroup || ts?.name}) sudah dipilih.`, 'error');
+        return;
+      }
+      deptIds.forEach((id) => {
+        nextSel[id] = [...(nextSel[id] || []), shiftId];
+      });
+    }
+    onUpdateDashboard({ ...dashboard, deptSelections: nextSel });
+  };
+
+  const copyLastWeekShifts = () => {
+    if (ro) return;
+    const prev = stepWeekPair(dashboard.weekNumber, dashboard.year, -1);
+    const ps = state.history.find((h) => h.weekNumber === prev.week && h.year === prev.year);
+    if (!ps) {
+      onNotify(`Belum ada jadwal tersimpan pada W#${prev.week}/${prev.year}.`, 'error');
+      return;
+    }
+    const activeShiftIds = new Set(state.shifts.filter((s) => s.isActive !== false).map((s) => s.id));
+    const copied: Record<string, string[]> = {};
+    Object.entries(ps.deptSelections || {}).forEach(([dId, sArr]) => {
+      copied[dId] = (sArr || []).filter((id) => activeShiftIds.has(id));
+    });
+    onUpdateDashboard({ ...dashboard, deptSelections: copied });
+    onNotify(`Pilihan jam kerja W#${prev.week}/${prev.year} disalin.`, 'success');
+  };
+
+  const copyLastWeekSpecials = () => {
+    if (ro) return;
+    const prev = stepWeekPair(dashboard.weekNumber, dashboard.year, -1);
+    const ps = state.history.find((h) => h.weekNumber === prev.week && h.year === prev.year);
+    if (!ps?.specialAssignments?.length) {
+      onNotify(`Tidak ada penugasan khusus/cuti di W#${prev.week}/${prev.year}.`, 'error');
+      return;
+    }
+    const existingTechs = new Set(dashboard.specialAssignments.map((x) => x.techUid));
+    const activeTechs = new Set(state.technicians.filter((t) => t.isActive !== false).map((t) => t.uid));
+    const added: SpecialAssignment[] = [];
+    ps.specialAssignments.forEach((sa) => {
+      if (!activeTechs.has(sa.techUid) || existingTechs.has(sa.techUid)) return;
+      added.push({
+        ...JSON.parse(JSON.stringify(sa)),
+        id: uid('sa'),
+        slotId: uid('slot'),
+        startWeek: dashboard.weekNumber,
+        startYear: dashboard.year,
+      });
+      existingTechs.add(sa.techUid);
+    });
+    if (!added.length) {
+      onNotify('Semua tugas khusus minggu lalu sudah terdaftar.', 'info');
+      return;
+    }
+    onUpdateDashboard({ ...dashboard, specialAssignments: [...dashboard.specialAssignments, ...added] });
+    onNotify(`${added.length} penugasan khusus/cuti disalin.`, 'success');
+  };
+
+  const upsertSpecialLog = (sa: SpecialAssignment, currentLogs: SpecialLogEntry[]): SpecialLogEntry[] => {
+    const t = state.technicians.find((x) => x.uid === sa.techUid);
+    const d = state.departments.find((x) => x.id === sa.deptId);
+    const ti =
+      sa.kind === 'leave'
+        ? `Cuti: ${sa.leaveReason || 'Off'}`
+        : sa.mode === 'shift'
+        ? formatCompactShiftLabel(state.shifts.find((s) => s.id === sa.shiftId))
+        : `${sa.manualLabel || 'Tugas Khusus'} (${sa.manualStart}-${sa.manualEnd})`;
+    const rep = sa.needReplacement
+      ? sa.replacementTechUid && sa.replacementTechUid !== 'auto'
+        ? state.technicians.find((x) => x.uid === sa.replacementTechUid)?.name || '-'
+        : 'Otomatis'
+      : 'Tidak';
+    const nextLogs = [...currentLogs];
+    const exIdx = nextLogs.findIndex((l) => l.saId === sa.id);
+    const entry: SpecialLogEntry = {
+      id: exIdx !== -1 ? nextLogs[exIdx].id : uid('splog'),
+      saId: sa.id,
+      kind: sa.kind,
+      techUid: sa.techUid,
+      techName: t?.name || '-',
+      deptName: sa.kind === 'leave' ? 'Off Kerja / Cuti' : d ? `${d.building} · ${d.name}` : '-',
+      timeInfo: ti,
+      durationWeeks: sa.durationWeeks || 1,
+      startWeek: sa.startWeek,
+      startYear: sa.startYear,
+      replacementText: rep,
+      note: sa.note || '-',
+      status: 'Aktif',
+      timestamp: exIdx !== -1 ? nextLogs[exIdx].timestamp : new Date().toISOString(),
+    };
+    if (exIdx !== -1) nextLogs[exIdx] = entry;
+    else nextLogs.push(entry);
+    return nextLogs;
+  };
+
+  const handleSaveSpecialAssignment = (item: SpecialAssignment) => {
+    const idx = dashboard.specialAssignments.findIndex((x) => x.id === item.id);
+    const nextSpecials =
+      idx !== -1
+        ? dashboard.specialAssignments.map((x, i) => (i === idx ? item : x))
+        : [...dashboard.specialAssignments, item];
+    onUpdateDashboard({ ...dashboard, specialAssignments: nextSpecials });
+
+    // Keep recurring registry supporting multiple non-overlapping items per tech (by id)
+    const nextRecurring = state.recurringSpecials.filter((x) => x.id !== item.id);
+    if (item.durationWeeks > 1) nextRecurring.push(item);
+    const nextLogs = upsertSpecialLog(item, state.specialLogs);
+    onSaveState({ ...state, recurringSpecials: nextRecurring, specialLogs: nextLogs });
+    onNotify(item.kind === 'leave' ? 'Data cuti/izin ditambahkan.' : 'Penugasan khusus ditambahkan.', 'success');
+  };
+
+  const handleDeleteSpecial = (saId: string) => {
+    const nextSpecials = dashboard.specialAssignments.filter((x) => x.id !== saId);
+    onUpdateDashboard({ ...dashboard, specialAssignments: nextSpecials });
+    const nextRecurring = state.recurringSpecials.filter((x) => x.id !== saId);
+    const nextLogs = state.specialLogs.map((l) => (l.saId === saId ? { ...l, status: 'Dihapus' as const } : l));
+    onSaveState({ ...state, recurringSpecials: nextRecurring, specialLogs: nextLogs });
+  };
+
+  const finalizeScheduleSave = (rec: ScheduleRecord) => {
+    const existsIdx = state.history.findIndex((h) => h.id === rec.id);
+    const nextHistory =
+      existsIdx !== -1 ? state.history.map((h, i) => (i === existsIdx ? rec : h)) : [...state.history, rec];
+    let nextSpecialLogs = [...state.specialLogs];
+    rec.specialAssignments.forEach((sa) => {
+      nextSpecialLogs = upsertSpecialLog(sa, nextSpecialLogs);
+    });
+    const nextState: AppState = {
+      ...state,
+      history: nextHistory,
+      specialLogs: nextSpecialLogs,
+      activeScheduleId: rec.id,
+    };
+    onSaveState(nextState);
+    onUpdateDashboard({
+      ...dashboard,
+      isReadOnly: true,
+      replaceScheduleId: null,
+    });
+    onNotify(`Jadwal W#${rec.weekNumber}/${rec.year} berhasil disimpan!`, 'success');
+  };
+
+  const handleGenerateAndSave = () => {
+    if (ro) return;
+    const ex = state.history.find((h) => h.weekNumber === dashboard.weekNumber && h.year === dashboard.year);
+    if (ex && dashboard.replaceScheduleId !== ex.id) {
+      onNotify(`Jadwal W#${dashboard.weekNumber}/${dashboard.year} sudah ada di histori!`, 'error');
+      return;
+    }
+    const tot = Object.values(dashboard.deptSelections).reduce((s, a) => s + (a ? a.length : 0), 0);
+    if (!tot && !dashboard.specialAssignments.length) {
+      onNotify('Centang minimal 1 jam kerja atau tambahkan penugasan khusus.', 'error');
+      return;
+    }
+    if (dashboard.isCustomPeriod && (!dashboard.customStartDate || !dashboard.customEndDate)) {
+      onNotify('Lengkapi tanggal Periode Khusus.', 'error');
+      return;
+    }
+
+    const prevRecord = ex || null;
+    const draft = buildScheduleRecord(state, {
+      id: dashboard.replaceScheduleId || undefined,
+      weekNumber: dashboard.weekNumber,
+      year: dashboard.year,
+      startDate: dashboard.isCustomPeriod ? dashboard.customStartDate : span.startDate,
+      endDate: dashboard.isCustomPeriod ? dashboard.customEndDate : span.endDate,
+      startTime: dashboard.isCustomPeriod ? dashboard.customStartTime || span.startTime : span.startTime,
+      endTime: dashboard.isCustomPeriod ? dashboard.customEndTime || span.endTime : span.endTime,
+      isCustomPeriod: dashboard.isCustomPeriod,
+      customPeriodNote: dashboard.customPeriodNote,
+      deptSelections: dashboard.deptSelections,
+      specialAssignments: dashboard.specialAssignments,
+      swaps: dashboard.replaceScheduleId && prevRecord ? prevRecord.swaps : [],
+      generalNote: dashboard.replaceScheduleId && prevRecord ? prevRecord.generalNote : '',
+      manualNotes: dashboard.replaceScheduleId && prevRecord ? prevRecord.manualNotes : {},
+    });
+
+    const emptySlots = findVacantMinSlots(draft, state);
+    if (emptySlots.length > 0) {
+      setVacantDraft(draft);
+      setVacantSlots(emptySlots);
+      return;
+    }
+    finalizeScheduleSave(draft);
+  };
+
+  const handleConfirmVacantBackups = (choices: { techUid: string; mode: 'backup' | 'move' }[]) => {
+    if (!vacantDraft) return;
+    let updatedAssignments = [...vacantDraft.baseAssignments];
+    vacantSlots.forEach((sl, idx) => {
+      const ch = choices[idx];
+      if (!ch || !ch.techUid) return;
+      if (ch.mode === 'move') {
+        updatedAssignments = updatedAssignments.filter((a) => a.techUid !== ch.techUid);
+      }
+      const tObj = state.technicians.find((t) => t.uid === ch.techUid);
+      updatedAssignments.push({
+        slotId: uid('slot'),
+        stableKey: makeStableKey(sl.deptId, sl.shiftId, ch.techUid),
+        deptId: sl.deptId,
+        shiftId: sl.shiftId,
+        techUid: ch.techUid,
+        isBackup: true,
+        backupMode: ch.mode,
+        isFlexible: tObj?.placementMode === 'flexible',
+        isMergedBuildingSlot: sl.isMergedBuildingSlot,
+        buildingName: sl.building,
+        isCrossBuilding: false,
+      });
+    });
+    const finalRec: ScheduleRecord = { ...vacantDraft, baseAssignments: updatedAssignments };
+    setVacantDraft(null);
+    setVacantSlots([]);
+    finalizeScheduleSave(finalRec);
+  };
+
+  const handleConfirmSwap = (participants: string[], note: string, steps: SwapStepDetail[]) => {
+    if (!activeSchedule) return;
+    const swId = uid('sw');
+    const now = new Date().toISOString();
+    const updatedSch: ScheduleRecord = {
+      ...activeSchedule,
+      swaps: [...activeSchedule.swaps, { id: swId, participants, note, timestamp: now }],
+    };
+    const nextHistory = state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h));
+    const nextSwapLogs = [
+      ...state.swapLogs,
+      {
+        id: swId,
+        scheduleId: activeSchedule.id,
+        weekNumber: activeSchedule.weekNumber,
+        year: activeSchedule.year,
+        steps,
+        note,
+        status: 'Aktif' as const,
+        timestamp: now,
+      },
+    ];
+    onSaveState({ ...state, history: nextHistory, swapLogs: nextSwapLogs });
+    onNotify('Tukar shift berhasil diterapkan.', 'success');
+  };
+
+  const handleCancelSwap = (swId: string) => {
+    if (!activeSchedule) return;
+    const updatedSch: ScheduleRecord = {
+      ...activeSchedule,
+      swaps: activeSchedule.swaps.filter((s) => s.id !== swId),
+    };
+    const nextHistory = state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h));
+    const nextSwapLogs = state.swapLogs.map((l) => (l.id === swId ? { ...l, status: 'Dibatalkan' as const } : l));
+    onSaveState({ ...state, history: nextHistory, swapLogs: nextSwapLogs });
+    onNotify('Tukar shift dibatalkan.', 'info');
+  };
+
+  const handleSaveManualNotes = (generalNote: string, manualNotes: Record<string, string>) => {
+    if (!activeSchedule) return;
+    const updatedSch: ScheduleRecord = { ...activeSchedule, generalNote, manualNotes };
+    onSaveState({
+      ...state,
+      history: state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h)),
+    });
+    onNotify('Keterangan manual tersimpan.', 'success');
+  };
+
+  const handleUpdateScheduleDirect = (updated: ScheduleRecord) => {
+    onSaveState({
+      ...state,
+      history: state.history.map((h) => (h.id === updated.id ? updated : h)),
+    });
+  };
+
+  // Matrix input helpers
+  const bGroups = getBuildingGroups(state, true);
+  const activeShifts = state.shifts.filter((s) => s.isActive !== false);
+  const matrixCols: { type: 'merged' | 'single'; building: string; deptIds: string[]; label: string; isCritical: boolean }[] = [];
+  bGroups.forEach((g) => {
+    if (isBuildingMerged(g.building, state)) {
+      matrixCols.push({
+        type: 'merged',
+        building: g.building,
+        deptIds: g.depts.map((d) => d.id),
+        label: `Gabungan (${g.depts.map((d) => d.name).join(', ')})`,
+        isCritical: g.depts.some((d) => d.priorityTier === 'critical'),
+      });
+    } else {
+      g.depts.forEach((d) =>
+        matrixCols.push({
+          type: 'single',
+          building: g.building,
+          deptIds: [d.id],
+          label: d.name,
+          isCritical: d.priorityTier === 'critical',
+        })
+      );
+    }
+  });
+
+  // Output navigation & stats
+  const sortedHistoryAsc = [...state.history].sort((a, b) => a.year - b.year || a.weekNumber - b.weekNumber);
+  const activeHistIdx = activeSchedule ? sortedHistoryAsc.findIndex((h) => h.id === activeSchedule.id) : -1;
+  const effActive = activeSchedule ? getEffectiveAssignments(activeSchedule) : [];
+  const bDataActive = activeSchedule ? buildModeDeptStructure(activeSchedule, state) : [];
+
+  return (
+    <div className="space-y-6">
+      {/* 1. INPUT MINGGUAN */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">1. Input Jadwal Jam Kerja Bagian Produksi (Mingguan)</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Bagian Prioritas Kritis selalu dijadwalkan lebih dulu sebelum bagian lainnya.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handlePrepareNewWeek}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Siapkan Minggu Baru
+          </button>
+        </div>
+
+        {ro && existingForWeek && (
+          <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+            <strong>Mode Read-Only:</strong> Jadwal minggu ini sudah tersimpan. Edit melalui menu <strong>Histori</strong> atau klik <strong>Siapkan Minggu Baru</strong>.
+          </div>
+        )}
+
+        {!existingForWeek && !dashboard.replaceScheduleId && (
+          <div className="mb-4 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-900">
+            Belum ada jadwal tersimpan pada <strong>Week #{dashboard.weekNumber} ({dashboard.year})</strong>. Silakan centang jam kerja aktif dan tekan OK.
+          </div>
+        )}
+
+        {/* Period Control Bar */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-4">
+          <div
+            className={`rounded-lg border p-3.5 ${
+              isCurActual
+                ? 'border-emerald-300 bg-emerald-50/60'
+                : isNxtActual
+                ? 'border-blue-300 bg-blue-50/60'
+                : 'border-slate-200 bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-[11px] font-bold text-slate-500">Tahun &amp; Week Number</span>
+              <span className="text-[11px] font-bold text-blue-900">
+                {isCurActual
+                  ? `Minggu Ini (W#${actual.week})`
+                  : isNxtActual
+                  ? `Minggu Depan (W#${nextActual.week})`
+                  : `Aktual: W#${actual.week}/${actual.year}`}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={2020}
+                max={2099}
+                value={dashboard.year}
+                onChange={(e) => loadWeek(dashboard.weekNumber, Math.min(2099, Math.max(2020, parseInt(e.target.value, 10) || actual.year)))}
+                className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center text-sm font-bold font-mono-data"
+              />
+              <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = stepWeekPair(dashboard.weekNumber, dashboard.year, -1);
+                    loadWeek(p.week, p.year);
+                  }}
+                  className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  −
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  max={53}
+                  value={dashboard.weekNumber}
+                  onChange={(e) => loadWeek(Math.min(53, Math.max(1, parseInt(e.target.value, 10) || 1)), dashboard.year)}
+                  className="w-12 bg-transparent text-center text-sm font-extrabold font-mono-data focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = stepWeekPair(dashboard.weekNumber, dashboard.year, 1);
+                    loadWeek(p.week, p.year);
+                  }}
+                  className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  +
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => loadWeek(actual.week, actual.year)}
+                title="Kembali ke Minggu Ini"
+                className="rounded-lg border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-100"
+              >
+                <Calendar className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-white p-3.5 flex flex-col justify-between">
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+              <span>Tanggal &amp; Waktu Mulai</span>
+              <span className="font-mono-data text-blue-800">{displayStartTime}</span>
+            </div>
+            <div className="text-sm font-bold text-slate-900 mt-1">
+              {getDayName(displayStartDate)}, {formatDateID(displayStartDate)}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-white p-3.5 flex flex-col justify-between">
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+              <span>Tanggal &amp; Waktu Selesai</span>
+              <span className="font-mono-data text-amber-700">{displayEndTime}</span>
+            </div>
+            <div className="text-sm font-bold text-slate-900 mt-1">
+              {getDayName(displayEndDate)}, {formatDateID(displayEndDate)}
+            </div>
+          </div>
+        </div>
+
+        {/* Custom Period Toggle */}
+        <div className="mb-3">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-blue-950 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={ro}
+              checked={dashboard.isCustomPeriod}
+              onChange={(e) =>
+                onUpdateDashboard({
+                  ...dashboard,
+                  isCustomPeriod: e.target.checked,
+                  customStartDate: dashboard.customStartDate || span.startDate,
+                  customEndDate: dashboard.customEndDate || span.endDate,
+                })
+              }
+              className="h-4 w-4 accent-blue-700"
+            />
+            Periode Khusus (Jadwal minggu ini tidak sesuai rentang default mingguan)
+          </label>
+        </div>
+
+        {dashboard.isCustomPeriod && (
+          <div className="mb-4 grid grid-cols-1 sm:grid-cols-5 gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Tgl Mulai</label>
+              <input
+                type="date"
+                disabled={ro}
+                value={dashboard.customStartDate}
+                onChange={(e) => onUpdateDashboard({ ...dashboard, customStartDate: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Jam Mulai</label>
+              <input
+                type="time"
+                disabled={ro}
+                value={dashboard.customStartTime}
+                onChange={(e) => onUpdateDashboard({ ...dashboard, customStartTime: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Tgl Selesai</label>
+              <input
+                type="date"
+                disabled={ro}
+                value={dashboard.customEndDate}
+                onChange={(e) => onUpdateDashboard({ ...dashboard, customEndDate: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Jam Selesai</label>
+              <input
+                type="time"
+                disabled={ro}
+                value={dashboard.customEndTime}
+                onChange={(e) => onUpdateDashboard({ ...dashboard, customEndTime: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Keterangan</label>
+              <input
+                type="text"
+                disabled={ro}
+                value={dashboard.customPeriodNote}
+                placeholder="Libur / Lembur"
+                onChange={(e) => onUpdateDashboard({ ...dashboard, customPeriodNote: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Shift Selection Matrix */}
+        <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <table className="w-full border-collapse text-xs bg-white">
+            <thead>
+              <tr>
+                <th rowSpan={2} className="border border-slate-700 bg-blue-950 px-3 py-2 text-left text-white min-w-[190px]">
+                  Jam Kerja Fix
+                </th>
+                <th rowSpan={2} className="border border-slate-700 bg-blue-950 px-3 py-2 text-center text-white min-w-[115px]">
+                  Waktu
+                </th>
+                {bGroups.map((g) =>
+                  isBuildingMerged(g.building, state) ? (
+                    <th key={g.building} className="border border-slate-700 bg-slate-900 px-3 py-2 text-center text-white">
+                      {g.building} · Gabung
+                    </th>
+                  ) : (
+                    <th
+                      key={g.building}
+                      colSpan={g.depts.length}
+                      className="border border-slate-700 bg-slate-900 px-3 py-2 text-center text-white"
+                    >
+                      {g.building}
+                    </th>
+                  )
+                )}
+              </tr>
+              <tr>
+                {matrixCols.map((col) => {
+                  const count = (dashboard.deptSelections[col.deptIds[0]] || []).length;
+                  return (
+                    <th
+                      key={col.deptIds.join(',')}
+                      className={`border border-blue-900 px-3 py-2 text-center text-white min-w-[125px] ${
+                        col.isCritical ? 'bg-amber-700' : 'bg-blue-900'
+                      }`}
+                    >
+                      <div>{col.label}</div>
+                      <div className="mt-0.5 text-[10px] font-mono-data opacity-90">
+                        {col.isCritical ? 'Prioritas Kritis · ' : ''}
+                        {count}/3 shift
+                      </div>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {activeShifts.map((sh) => {
+                const grp = getShiftGroupKey(sh);
+                return (
+                  <tr key={sh.id} className="hover:bg-slate-50/70">
+                    <td className="border border-slate-200 px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: sh.color }} />
+                        <div>
+                          <div className="font-bold text-slate-900">{sh.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {sh.shiftGroup} · {sh.code}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="border border-slate-200 px-3 py-2 text-center font-bold font-mono-data text-blue-950 whitespace-nowrap">
+                      {sh.start} - {sh.end}
+                    </td>
+                    {matrixCols.map((col) => {
+                      const arr = dashboard.deptSelections[col.deptIds[0]] || [];
+                      const checked = arr.includes(sh.id);
+                      const maxLock = !checked && arr.length >= 3;
+                      const sameGrp =
+                        !checked &&
+                        arr.some((id) => getShiftGroupKey(state.shifts.find((s) => s.id === id)) === grp);
+                      const disabled = ro || maxLock || sameGrp;
+                      return (
+                        <td
+                          key={col.deptIds.join(',')}
+                          onClick={() => !disabled && toggleMatrixCell(col.deptIds, sh.id)}
+                          className={`border border-slate-200 text-center py-2 ${
+                            checked
+                              ? 'bg-blue-100/80'
+                              : disabled
+                              ? 'bg-slate-100/70 opacity-50 cursor-not-allowed'
+                              : 'cursor-pointer hover:bg-blue-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={() => {}}
+                            className="h-4 w-4 accent-blue-700 cursor-pointer"
+                          />
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Special Assignments & Leave Panel */}
+        <div className="mt-4 rounded-lg border border-teal-200 bg-teal-50/50 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-teal-950">Penugasan Khusus &amp; Cuti / Izin Teknisi</h3>
+              <p className="text-[11px] text-teal-800">
+                Teknisi yang ditugaskan khusus atau cuti/izin dikeluarkan dari rotasi reguler dan bisa diisi pengganti otomatis.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={ro}
+                onClick={copyLastWeekSpecials}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Salin Tugas Minggu Lalu
+              </button>
+              <button
+                type="button"
+                disabled={ro}
+                onClick={() => {
+                  setEditingSa(null);
+                  setSaModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Tugas Khusus / Cuti
+              </button>
+            </div>
+          </div>
+
+          {dashboard.specialAssignments.length === 0 ? (
+            <div className="mt-2.5 text-xs italic text-slate-500">
+              Belum ada penugasan khusus atau cuti/izin pada minggu ini.
+            </div>
+          ) : (
+            <div className="mt-3 space-y-2">
+              {dashboard.specialAssignments.map((sa) => {
+                const t = state.technicians.find((x) => x.uid === sa.techUid);
+                const d = state.departments.find((x) => x.id === sa.deptId);
+                const prog = sa.startWeek
+                  ? Math.max(1, getWeekDiff(sa.startWeek, sa.startYear, dashboard.weekNumber, dashboard.year) + 1)
+                  : 1;
+                const timeInfo =
+                  sa.kind === 'leave'
+                    ? sa.leaveReason || 'Cuti / Izin'
+                    : sa.mode === 'shift'
+                    ? formatCompactShiftLabel(state.shifts.find((s) => s.id === sa.shiftId))
+                    : `${sa.manualLabel || 'Tugas Khusus'} (${sa.manualStart}-${sa.manualEnd})`;
+                const repName =
+                  sa.replacementTechUid && sa.replacementTechUid !== 'auto'
+                    ? state.technicians.find((x) => x.uid === sa.replacementTechUid)?.name || '-'
+                    : 'Otomatis';
+
+                return (
+                  <div
+                    key={sa.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                      <span className="font-bold text-teal-900">
+                        {sa.kind === 'leave' ? 'Cuti/Izin' : 'Tugas Khusus'}
+                      </span>
+                      <span>·</span>
+                      <strong className="text-slate-900">{t?.name || '-'}</strong>
+                      <span>→</span>
+                      <span className="font-semibold text-blue-900">
+                        {sa.kind === 'leave' ? 'Off Kerja' : `${d?.building || ''} · ${d?.name || '-'}`}
+                      </span>
+                      <span>·</span>
+                      <span className="font-mono-data">{timeInfo}</span>
+                      <span>·</span>
+                      <span className="font-mono-data">
+                        Minggu {prog}/{sa.durationWeeks}
+                      </span>
+                      {sa.needReplacement && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold text-blue-700">Pengganti: {repName}</span>
+                        </>
+                      )}
+                      {sa.note && <span className="italic text-slate-500">({sa.note})</span>}
+                    </div>
+                    {!ro && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSa(sa);
+                            setSaModalOpen(true);
+                          }}
+                          className="rounded border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSpecial(sa.id)}
+                          className="rounded p-1 text-red-600 hover:bg-red-50"
+                          title="Hapus"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Action Footer */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
+          <div className="text-xs font-semibold text-slate-600">
+            {ro && existingForWeek
+              ? `Mode Read-Only (W#${dashboard.weekNumber}/${dashboard.year})`
+              : dashboard.replaceScheduleId
+              ? `Mode Edit W#${dashboard.weekNumber}/${dashboard.year}`
+              : `Input Baru W#${dashboard.weekNumber}/${dashboard.year}`}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={ro}
+              onClick={copyLastWeekShifts}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Salin Pilihan Minggu Lalu
+            </button>
+            <button
+              type="button"
+              disabled={ro}
+              onClick={handleGenerateAndSave}
+              className="rounded-lg bg-blue-800 px-5 py-2 text-xs font-bold text-white hover:bg-blue-900 disabled:opacity-40"
+            >
+              OK — Generate &amp; Simpan Jadwal
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. OUTPUT SCHEDULE */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">2. Hasil Output Jadwal Shift Teknisi</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Arahkan kursor ke sel matriks untuk edit cepat, atau filter per teknisi untuk melihat jadwal individunya.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={techFilterUid}
+              onChange={(e) => setTechFilterUid(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+            >
+              <option value="">Semua Teknisi (100%)</option>
+              {state.technicians.map((t) => (
+                <option key={t.uid} value={t.uid}>
+                  Sorot: {t.name} ({t.role === 'leader' ? 'Leader' : t.homeBuilding})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Mode & Action Toolbar */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <div className="inline-flex rounded-lg bg-slate-200/80 p-1">
+            {(['matrix', 'dept', 'shift'] as OutputMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => onChangeOutputMode(m)}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  outputMode === m ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {m === 'matrix' ? 'Matriks Shift × Gedung' : m === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!activeSchedule}
+              onClick={() => setNotesModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+            >
+              <NotebookPen className="h-3.5 w-3.5" />
+              Keterangan Manual
+            </button>
+            <button
+              type="button"
+              disabled={!activeSchedule}
+              onClick={() => setSwapModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              Tukar Shift
+            </button>
+            <button
+              type="button"
+              disabled={!activeSchedule}
+              onClick={() => setExportPreviewType('excel')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Excel (.xlsx)
+            </button>
+            <button
+              type="button"
+              disabled={!activeSchedule}
+              onClick={() => setExportPreviewType('image')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-40"
+            >
+              <ImageIcon className="h-3.5 w-3.5" />
+              Gambar (.png)
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Metrics */}
+        {activeSchedule && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold text-slate-500">Gedung Aktif</div>
+              <div className="text-lg font-extrabold text-blue-950 font-mono-data">{bDataActive.length}</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold text-slate-500">Bagian / Unit Aktif</div>
+              <div className="text-lg font-extrabold text-blue-950 font-mono-data">
+                {bDataActive.reduce((s, b) => s + b.deptBlocks.length, 0)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold text-slate-500">Teknisi Bertugas</div>
+              <div className="text-lg font-extrabold text-blue-950 font-mono-data">
+                {new Set(effActive.map((a) => a.techUid)).size} / {state.technicians.filter((t) => t.isActive !== false).length}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold text-slate-500">Tugas Khusus · Tukar</div>
+              <div className="text-lg font-extrabold text-blue-950 font-mono-data">
+                {activeSchedule.specialAssignments.length} · {activeSchedule.swaps.length}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Short Rest Warnings */}
+        {activeSchedule?.warnings && activeSchedule.warnings.length > 0 && (
+          <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 space-y-1">
+            <div className="flex items-center gap-1.5 font-bold">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              Peringatan Transisi Jam Istirahat Singkat (&lt; 8 jam dari minggu lalu):
+            </div>
+            <ul className="list-disc pl-5 space-y-0.5">
+              {activeSchedule.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Exportable Printable Banner + Table */}
+        <div ref={exportAreaRef} className="rounded-lg border border-slate-200 bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-blue-950 pb-3 mb-3">
+            <div>
+              <h3 className="text-lg font-extrabold text-blue-950">JADWAL SHIFT TEKNISI PRODUKSI</h3>
+              <div className="mt-1 inline-block rounded-md border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-bold text-slate-800">
+                {activeSchedule
+                  ? formatSchedulePeriodText(activeSchedule, state)
+                  : `W#${dashboard.weekNumber}/${dashboard.year} — Belum ada jadwal tersimpan`}
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={activeHistIdx <= 0}
+                  onClick={() => activeHistIdx > 0 && onSelectSchedule(sortedHistoryAsc[activeHistIdx - 1])}
+                  className="no-export rounded-md border border-slate-300 bg-slate-50 p-1 text-blue-950 hover:bg-blue-800 hover:text-white disabled:opacity-30"
+                  title="Jadwal Tersimpan Sebelumnya"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="rounded-md bg-blue-50 border border-blue-200 px-3 py-1 text-xs font-bold font-mono-data text-blue-900">
+                  Week #{activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber} (
+                  {activeSchedule ? activeSchedule.year : dashboard.year})
+                </span>
+                <button
+                  type="button"
+                  disabled={activeHistIdx === -1 || activeHistIdx >= sortedHistoryAsc.length - 1}
+                  onClick={() =>
+                    activeHistIdx !== -1 &&
+                    activeHistIdx < sortedHistoryAsc.length - 1 &&
+                    onSelectSchedule(sortedHistoryAsc[activeHistIdx + 1])
+                  }
+                  className="no-export rounded-md border border-slate-300 bg-slate-50 p-1 text-blue-950 hover:bg-blue-800 hover:text-white disabled:opacity-30"
+                  title="Jadwal Tersimpan Berikutnya"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">
+                {activeSchedule ? `Disimpan: ${new Date(activeSchedule.createdAt).toLocaleString('id-ID')}` : '-'}
+              </div>
+            </div>
+          </div>
+
+          <OutputTable
+            schedule={activeSchedule}
+            state={state}
+            outputMode={outputMode}
+            techFilterUid={techFilterUid}
+            canQuickEdit={Boolean(activeSchedule)}
+            onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
+              shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
+            }
+          />
+
+          {activeSchedule && activeSchedule.swaps.length > 0 && (
+            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+              <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {activeSchedule.swaps.map((sw) => (
+                  <li key={sw.id}>
+                    <strong>
+                      {sw.participants
+                        .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                        .join(' → ')}
+                    </strong>
+                    {sw.note ? ` — ${sw.note}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {activeSchedule?.generalNote && activeSchedule.generalNote.trim() && (
+            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800 whitespace-pre-wrap">
+              <div className="font-bold text-blue-950 mb-1">Catatan Tambahan:</div>
+              {activeSchedule.generalNote}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* MODALS */}
+      <SpecialAssignModal
+        open={saModalOpen}
+        onClose={() => setSaModalOpen(false)}
+        state={state}
+        weekNumber={dashboard.weekNumber}
+        year={dashboard.year}
+        deptSelections={dashboard.deptSelections}
+        existingList={dashboard.specialAssignments}
+        editingItem={editingSa}
+        onSave={handleSaveSpecialAssignment}
+      />
+
+      <VacantBackupModal
+        open={Boolean(vacantDraft)}
+        onClose={() => {
+          setVacantDraft(null);
+          setVacantSlots([]);
+        }}
+        draft={vacantDraft}
+        emptySlots={vacantSlots}
+        state={state}
+        onConfirm={handleConfirmVacantBackups}
+      />
+
+      <SwapModal
+        open={swapModalOpen}
+        onClose={() => setSwapModalOpen(false)}
+        schedule={activeSchedule}
+        state={state}
+        onConfirmSwap={handleConfirmSwap}
+        onCancelSwap={handleCancelSwap}
+      />
+
+      <ManualNotesModal
+        open={notesModalOpen}
+        onClose={() => setNotesModalOpen(false)}
+        schedule={activeSchedule}
+        state={state}
+        onSaveNotes={handleSaveManualNotes}
+      />
+
+      <QuickSlotEditModal
+        open={Boolean(quickEditTarget)}
+        onClose={() => setQuickEditTarget(null)}
+        target={quickEditTarget}
+        schedule={activeSchedule}
+        state={state}
+        onUpdateSchedule={handleUpdateScheduleDirect}
+      />
+
+      <ExportPreviewModal
+        open={Boolean(exportPreviewType)}
+        onClose={() => setExportPreviewType(null)}
+        type={exportPreviewType || 'excel'}
+        schedule={activeSchedule}
+        state={state}
+        outputMode={outputMode}
+        onChangeMode={onChangeOutputMode}
+        onDownload={async () => {
+          if (!activeSchedule) return;
+          if (exportPreviewType === 'excel') {
+            await exportScheduleToExcel(activeSchedule, state, outputMode);
+            onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
+          } else if (exportAreaRef.current) {
+            await exportElementToPng(
+              exportAreaRef.current,
+              `Jadwal_Shift_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`
+            );
+            onNotify('Gambar (.png) berhasil disimpan.', 'success');
+          }
+        }}
+      />
+
+      <Modal
+        open={replacePromptOpen}
+        onClose={() => setReplacePromptOpen(false)}
+        title="Jadwal Minggu Ini Sudah Ada"
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setReplacePromptOpen(false)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={handlePrepareNextWeek}
+              className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900"
+            >
+              Siapkan Minggu Depan
+            </button>
+            <button
+              type="button"
+              onClick={handleReplaceCurrentWeek}
+              className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+            >
+              Edit / Ganti Minggu Ini
+            </button>
+          </>
+        }
+      >
+        <p className="text-xs text-slate-700 leading-relaxed">
+          Jadwal untuk <strong>W#{actual.week}/{actual.year}</strong> sudah tersimpan. Apakah Anda ingin mengedit ulang jadwal minggu ini atau langsung menyiapkan minggu berikutnya?
+        </p>
+      </Modal>
+    </div>
+  );
+};

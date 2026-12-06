@@ -1,0 +1,663 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  CalendarDays,
+  CheckCircle2,
+  Database,
+  Download,
+  History,
+  Lock,
+  Settings,
+  ShieldAlert,
+  TrendingUp,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { AppLockScreen } from './components/AppLockScreen';
+import { HistoryTab } from './components/HistoryTab';
+import { MasterRotationTab } from './components/MasterRotationTab';
+import { Modal } from './components/Modal';
+import { ScheduleTab, type DashboardDraft } from './components/ScheduleTab';
+import { SettingsTab } from './components/SettingsTab';
+import { TransitionsTab } from './components/TransitionsTab';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import type { AppLockConfig, AppState, InternalBackupSnapshot, OutputMode, ScheduleRecord } from './types/schedule';
+import {
+  createSecretVerifier,
+  encryptJsonWithDek,
+  unwrapDekWithSecret,
+  verifySecret,
+  wrapDekWithSecret,
+} from './utils/crypto';
+import { computeSpanDatesForWeek, getActualWeekInfo, stepWeekPair, uid } from './utils/dates';
+import { createDefaultState } from './utils/defaults';
+import {
+  decryptStoredState,
+  deleteDirHandleFromIDB,
+  getInternalBackups,
+  loadDirHandleFromIDB,
+  loadLockMetadata,
+  loadUnencryptedOrLegacyState,
+  saveAppStateToStorage,
+  saveDirHandleToIDB,
+  saveInternalBackups,
+} from './utils/storage';
+
+type MainTab = 'schedule' | 'transitions' | 'history' | 'master' | 'settings';
+
+interface ToastItem {
+  id: string;
+  message: string;
+  type: 'success' | 'error' | 'info';
+}
+
+function buildDraftFromSchedule(sch: ScheduleRecord): DashboardDraft {
+  return {
+    isReadOnly: true,
+    replaceScheduleId: null,
+    weekNumber: sch.weekNumber,
+    year: sch.year,
+    isCustomPeriod: Boolean(sch.isCustomPeriod),
+    customStartDate: sch.startDate,
+    customStartTime: sch.startTime,
+    customEndDate: sch.endDate,
+    customEndTime: sch.endTime,
+    customPeriodNote: sch.customPeriodNote || '',
+    deptSelections: JSON.parse(JSON.stringify(sch.deptSelections || {})),
+    specialAssignments: JSON.parse(JSON.stringify(sch.specialAssignments || [])),
+  };
+}
+
+function buildEmptyDraftForWeek(st: AppState, week: number, year: number): DashboardDraft {
+  const sp = computeSpanDatesForWeek(week, year, st.scheduleSpanConfig, st.shifts);
+  return {
+    isReadOnly: false,
+    replaceScheduleId: null,
+    weekNumber: week,
+    year,
+    isCustomPeriod: false,
+    customStartDate: sp.startDate,
+    customStartTime: sp.startTime,
+    customEndDate: sp.endDate,
+    customEndTime: sp.endTime,
+    customPeriodNote: '',
+    deptSelections: {},
+    specialAssignments: [],
+  };
+}
+
+function resolveInitialDraft(st: AppState): DashboardDraft {
+  const active = st.activeScheduleId
+    ? st.history.find((h) => h.id === st.activeScheduleId) || null
+    : st.history[st.history.length - 1] || null;
+  if (active) {
+    return buildDraftFromSchedule(active);
+  }
+  const actual = getActualWeekInfo();
+  return buildEmptyDraftForWeek(st, actual.week, actual.year);
+}
+
+export default function App() {
+  const [booting, setBooting] = useState(true);
+  const [isLocked, setIsLocked] = useState(false);
+  const [lockMeta, setLockMeta] = useState<AppLockConfig | null>(null);
+  const [lockReason, setLockReason] = useState<string>('');
+  const [activeDek, setActiveDek] = useState<CryptoKey | null>(null);
+
+  const [state, setState] = useState<AppState | null>(null);
+  const [activeTab, setActiveTab] = useState<MainTab>('schedule');
+  const [outputMode, setOutputMode] = useState<OutputMode>('matrix');
+  const [dashboard, setDashboard] = useState<DashboardDraft | null>(null);
+  const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [iosGuideOpen, setIosGuideOpen] = useState(false);
+
+  const isOnline = useOnlineStatus();
+  const pwa = usePWAInstall();
+  const activeDekRef = useRef<CryptoKey | null>(null);
+  const stateRef = useRef<AppState | null>(null);
+
+  useEffect(() => {
+    activeDekRef.current = activeDek;
+  }, [activeDek]);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  const notify = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
+    const id = uid();
+    setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  // Bootstrap state from encrypted/legacy storage
+  useEffect(() => {
+    let mounted = true;
+    const init = async () => {
+      const res = await loadUnencryptedOrLegacyState();
+      const handle = await loadDirHandleFromIDB();
+      if (!mounted) return;
+      setDirHandle(handle);
+
+      if (res.status === 'locked') {
+        setLockMeta(res.lockMeta || loadLockMetadata());
+        setIsLocked(true);
+        setBooting(false);
+        return;
+      }
+
+      if (res.status === 'ok' && res.state) {
+        setState(res.state);
+        setOutputMode(res.state.defaultOutputMode || 'matrix');
+        setDashboard(resolveInitialDraft(res.state));
+        setBooting(false);
+        return;
+      }
+
+      const fresh = createDefaultState();
+      await saveAppStateToStorage(fresh, null);
+      if (!mounted) return;
+      setState(fresh);
+      setOutputMode(fresh.defaultOutputMode || 'matrix');
+      setDashboard(resolveInitialDraft(fresh));
+      setBooting(false);
+    };
+    void init();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const persistState = useCallback(
+    async (next: AppState, overrideDek?: CryptoKey | null) => {
+      const dekToUse = overrideDek !== undefined ? overrideDek : activeDekRef.current;
+      setState(next);
+      setActiveDek(dekToUse);
+      activeDekRef.current = dekToUse;
+      await saveAppStateToStorage(next, dekToUse);
+    },
+    []
+  );
+
+  const lockNow = useCallback((reason = '') => {
+    if (!stateRef.current?.appLock?.enabled) return;
+    setLockMeta(stateRef.current.appLock);
+    setActiveDek(null);
+    activeDekRef.current = null;
+    setState(null);
+    setDashboard(null);
+    setLockReason(reason);
+    setIsLocked(true);
+  }, []);
+
+  // Idle auto-lock & lock-on-leave
+  useEffect(() => {
+    if (isLocked || !state?.appLock?.enabled) return;
+
+    const idleMs = Math.max(1, state.appLock.idleMinutes || 5) * 60 * 1000;
+    let timer: ReturnType<typeof setTimeout>;
+    const resetTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        lockNow('Sesi dikunci otomatis karena tidak ada aktivitas.');
+      }, idleMs);
+    };
+
+    const events = ['mousemove', 'keydown', 'click', 'touchstart'] as const;
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+
+    const onVisibility = () => {
+      if (document.hidden && stateRef.current?.appLock?.lockOnLeave) {
+        lockNow('Aplikasi dikunci otomatis saat jendela ditinggalkan.');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isLocked, state?.appLock?.enabled, state?.appLock?.idleMinutes, state?.appLock?.lockOnLeave, lockNow]);
+
+  const handleUnlockWithPin = async (pin: string): Promise<boolean> => {
+    const meta = lockMeta || loadLockMetadata();
+    if (!meta) return false;
+    const ok = await verifySecret(pin, meta.pinSalt, meta.pinVerifier);
+    if (!ok) return false;
+    const dek = await unwrapDekWithSecret(meta.wrappedDekByPin, pin, meta.pinSalt);
+    if (!dek) return false;
+    const decrypted = await decryptStoredState(dek);
+    if (!decrypted) return false;
+
+    setActiveDek(dek);
+    activeDekRef.current = dek;
+    setState(decrypted);
+    setOutputMode(decrypted.defaultOutputMode || 'matrix');
+    setDashboard(resolveInitialDraft(decrypted));
+    setIsLocked(false);
+    setLockReason('');
+    return true;
+  };
+
+  const handleRecoverWithAnswerOrKey = async (answerOrKey: string, newPin: string): Promise<boolean> => {
+    const meta = lockMeta || loadLockMetadata();
+    if (!meta) return false;
+
+    const cleanAns = answerOrKey.trim().toLowerCase();
+    const cleanRec = answerOrKey.trim().toUpperCase();
+
+    let dek: CryptoKey | null = null;
+    if (await verifySecret(cleanAns, meta.answerSalt, meta.answerVerifier)) {
+      dek = await unwrapDekWithSecret(meta.wrappedDekByAnswer, cleanAns, meta.answerSalt);
+    } else if (await verifySecret(cleanRec, meta.recoverySalt, meta.recoveryVerifier)) {
+      dek = await unwrapDekWithSecret(meta.wrappedDekByRecovery, cleanRec, meta.recoverySalt);
+    }
+
+    if (!dek) return false;
+    const decrypted = await decryptStoredState(dek);
+    if (!decrypted) return false;
+
+    const pinAuth = await createSecretVerifier(newPin);
+    const wrappedDekByPin = await wrapDekWithSecret(dek, newPin, pinAuth.salt);
+    const nextState: AppState = {
+      ...decrypted,
+      appLock: {
+        ...decrypted.appLock,
+        enabled: true,
+        pinSalt: pinAuth.salt,
+        pinVerifier: pinAuth.verifier,
+        wrappedDekByPin,
+      },
+    };
+
+    await persistState(nextState, dek);
+    setOutputMode(nextState.defaultOutputMode || 'matrix');
+    setDashboard(resolveInitialDraft(nextState));
+    setIsLocked(false);
+    setLockReason('');
+    notify('Akses dipulihkan & sandi baru diterapkan tanpa kehilangan data.', 'success');
+    return true;
+  };
+
+  // Backup execution helper
+  const runBackupNow = useCallback(
+    async (type: 'Manual' | 'Otomatis', silent = false) => {
+      const current = stateRef.current;
+      if (!current) return;
+      const dek = activeDekRef.current;
+      const nowIso = new Date().toISOString();
+      const prefix = current.backupConfig.filePrefix || 'JadwalTeknisi_Backup';
+      const dateStamp = nowIso.slice(0, 10);
+      const fileName = current.backupConfig.overwriteSingle
+        ? `${prefix}_Latest${current.backupConfig.encryptBackups && dek ? '.enc.json' : '.json'}`
+        : `${prefix}_${dateStamp}_${nowIso.slice(11, 16).replace(':', '')}${current.backupConfig.encryptBackups && dek ? '.enc.json' : '.json'}`;
+
+      let dirResult = 'Browser Storage';
+      const serializeForDisk = async () => {
+        if (current.backupConfig.encryptBackups && dek) {
+          const env = await encryptJsonWithDek(current, dek);
+          return JSON.stringify(env, null, 2);
+        }
+        return JSON.stringify(current, null, 2);
+      };
+
+      if (dirHandle) {
+        try {
+          const perm = await (dirHandle as unknown as {
+            queryPermission: (opts: { mode: string }) => Promise<string>;
+          }).queryPermission({ mode: 'readwrite' });
+          if (perm === 'granted') {
+            const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+            const writable = await fileHandle.createWritable();
+            await writable.write(await serializeForDisk());
+            await writable.close();
+            dirResult = `Folder: ${dirHandle.name}/${fileName}`;
+          } else {
+            dirResult = 'Folder perlu izin ulang';
+          }
+        } catch {
+          dirResult = 'Gagal tulis ke folder';
+        }
+      } else if (type === 'Manual' && current.backupConfig.autoDownloadFallback) {
+        const blob = new Blob([await serializeForDisk()], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        dirResult = 'Diunduh otomatis';
+      }
+
+      const prevSnaps = await getInternalBackups(dek);
+      const snap: InternalBackupSnapshot = {
+        id: uid(),
+        timestamp: nowIso,
+        type,
+        summary: `${current.history.length} minggu, ${current.technicians.length} teknisi`,
+        dirResult,
+        payload: current,
+      };
+      const maxSnap = Math.max(2, current.backupConfig.maxInternalSnapshots || 8);
+      const nextSnaps = [snap, ...prevSnaps].slice(0, maxSnap);
+      await saveInternalBackups(nextSnaps, dek, Boolean(current.appLock.enabled && dek));
+
+      const updated: AppState = {
+        ...current,
+        backupConfig: {
+          ...current.backupConfig,
+          lastBackupAt: nowIso,
+        },
+      };
+      await persistState(updated, dek);
+      if (!silent) {
+        notify(`Backup ${type.toLowerCase()} tersimpan (${dirResult}).`, 'success');
+      }
+    },
+    [dirHandle, persistState, notify]
+  );
+
+  // Automatic periodic backup timer
+  useEffect(() => {
+    if (isLocked || !state?.backupConfig?.enabled) return;
+    const ms = Math.max(5, state.backupConfig.intervalMinutes || 30) * 60 * 1000;
+    const id = setInterval(() => {
+      void runBackupNow('Otomatis', true);
+    }, ms);
+    return () => clearInterval(id);
+  }, [isLocked, state?.backupConfig?.enabled, state?.backupConfig?.intervalMinutes, runBackupNow]);
+
+  const handlePickBackupDir = async () => {
+    const picker = (window as unknown as { showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle> })
+      .showDirectoryPicker;
+    if (!picker) {
+      notify('Browser ini tidak mendukung pemilihan folder lokal langsung. Gunakan tombol Unduh Backup.', 'error');
+      return;
+    }
+    try {
+      const handle = await picker();
+      setDirHandle(handle);
+      await saveDirHandleToIDB(handle);
+      if (state) {
+        await persistState({
+          ...state,
+          backupConfig: { ...state.backupConfig, dirName: handle.name },
+        });
+      }
+      notify(`Folder backup terhubung: ${handle.name}`, 'success');
+    } catch {
+      // User cancelled picker
+    }
+  };
+
+  const handleVerifyBackupDir = async () => {
+    if (!dirHandle) return;
+    try {
+      const req = await (dirHandle as unknown as {
+        requestPermission: (opts: { mode: string }) => Promise<string>;
+      }).requestPermission({ mode: 'readwrite' });
+      notify(req === 'granted' ? 'Izin folder backup aktif.' : 'Izin folder ditolak.', req === 'granted' ? 'success' : 'error');
+    } catch {
+      notify('Gagal meminta ulang izin folder.', 'error');
+    }
+  };
+
+  const handleDisconnectBackupDir = async () => {
+    await deleteDirHandleFromIDB();
+    setDirHandle(null);
+    if (state) {
+      await persistState({
+        ...state,
+        backupConfig: { ...state.backupConfig, dirName: '' },
+      });
+    }
+    notify('Koneksi folder backup diputus.', 'info');
+  };
+
+  const handleSelectSchedule = async (sch: ScheduleRecord) => {
+    if (!state) return;
+    await persistState({ ...state, activeScheduleId: sch.id });
+    setDashboard(buildDraftFromSchedule(sch));
+    setActiveTab('schedule');
+  };
+
+  const handlePrepareNewWeekFromHistory = async () => {
+    if (!state) return;
+    const actual = getActualWeekInfo();
+    let target = { week: actual.week, year: actual.year };
+    while (state.history.some((h) => h.weekNumber === target.week && h.year === target.year)) {
+      target = stepWeekPair(target.week, target.year, 1);
+    }
+    await persistState({ ...state, activeScheduleId: null });
+    setDashboard(buildEmptyDraftForWeek(state, target.week, target.year));
+    setActiveTab('schedule');
+    notify(`Form jadwal baru dibuka untuk Minggu #${target.week}/${target.year}.`, 'success');
+  };
+
+  if (booting) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center text-sm font-medium text-slate-500">
+        Memuat ruang kerja penjadwalan...
+      </div>
+    );
+  }
+
+  if (isLocked || !state || !dashboard) {
+    return (
+      <AppLockScreen
+        lockMeta={lockMeta}
+        reasonMessage={lockReason}
+        onUnlockWithPin={handleUnlockWithPin}
+        onRecoverWithAnswerOrKey={handleRecoverWithAnswerOrKey}
+      />
+    );
+  }
+
+  const navItems: { id: MainTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'schedule', label: 'Jadwal', icon: <CalendarDays className="h-4 w-4" /> },
+    { id: 'transitions', label: 'Pergeseran', icon: <TrendingUp className="h-4 w-4" /> },
+    { id: 'history', label: 'Histori', icon: <History className="h-4 w-4" /> },
+    { id: 'master', label: 'Master & Rotasi', icon: <Database className="h-4 w-4" /> },
+    { id: 'settings', label: 'Pengaturan', icon: <Settings className="h-4 w-4" /> },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
+      {/* Top Bar — 3 Clean Zones */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
+          {/* Brand Wordmark */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <img src="/pwa-192x192.png" alt="ShiftTeknisi" className="h-7 w-7 rounded-md" />
+            <div className="leading-tight">
+              <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap">
+                ShiftTeknisi
+              </span>
+              <span className="hidden md:inline-block ml-2 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                Admin Console
+              </span>
+            </div>
+          </div>
+
+          {/* Navigation Links */}
+          <nav className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Utility Zone */}
+          <div className="flex items-center gap-2 shrink-0">
+            {!isOnline && (
+              <span className="hidden sm:inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                <WifiOff className="h-3.5 w-3.5" /> Offline
+              </span>
+            )}
+
+            {!pwa.isInstalled && pwa.isInstallable && (
+              <button
+                type="button"
+                onClick={() => void pwa.install()}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" /> Install App
+              </button>
+            )}
+
+            {!pwa.isInstalled && !pwa.isInstallable && pwa.isIOS && (
+              <button
+                type="button"
+                onClick={() => setIosGuideOpen(true)}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" /> Install iOS
+              </button>
+            )}
+
+            {state.appLock.enabled ? (
+              <button
+                type="button"
+                onClick={() => lockNow('Aplikasi dikunci manual oleh admin.')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Lock className="h-3.5 w-3.5" /> Kunci
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" /> Kunci Nonaktif
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6">
+        {activeTab === 'schedule' && (
+          <ScheduleTab
+            state={state}
+            dashboard={dashboard}
+            outputMode={outputMode}
+            onChangeOutputMode={setOutputMode}
+            onUpdateDashboard={setDashboard}
+            onSelectSchedule={(sch) => void handleSelectSchedule(sch)}
+            onSaveState={(next) => void persistState(next)}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'transitions' && <TransitionsTab state={state} onNotify={notify} />}
+
+        {activeTab === 'history' && (
+          <HistoryTab
+            state={state}
+            onViewSchedule={(sch) => void handleSelectSchedule(sch)}
+            onPrepareNewWeek={() => void handlePrepareNewWeekFromHistory()}
+            onSaveState={(next) => void persistState(next)}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'master' && (
+          <MasterRotationTab
+            state={state}
+            onSaveState={(next) => void persistState(next)}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsTab
+            state={state}
+            activeDek={activeDek}
+            dirHandle={dirHandle}
+            onSaveState={persistState}
+            onLockNow={() => lockNow('Aplikasi dikunci manual oleh admin.')}
+            onPickBackupDir={handlePickBackupDir}
+            onVerifyBackupDir={handleVerifyBackupDir}
+            onDisconnectBackupDir={handleDisconnectBackupDir}
+            onRunBackupNow={runBackupNow}
+            onNotify={notify}
+          />
+        )}
+      </main>
+
+      {/* iOS PWA Install Modal */}
+      <Modal
+        open={iosGuideOpen}
+        onClose={() => setIosGuideOpen(false)}
+        title="Pasang ShiftTeknisi di iOS"
+        size="sm"
+      >
+        <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
+          <p>Untuk menggunakan aplikasi ini secara offline penuh di iPhone atau iPad:</p>
+          <ol className="list-decimal pl-5 space-y-1.5 text-slate-700">
+            <li>Ketuk tombol <strong>Bagikan (Share)</strong> di bilah bawah Safari.</li>
+            <li>Pilih <strong>Tambah ke Layar Utama (Add to Home Screen)</strong>.</li>
+            <li>Ketuk <strong>Tambah</strong> untuk membuat pintasan aplikasi.</li>
+          </ol>
+          <div className="flex justify-end pt-2">
+            <button
+              type="button"
+              onClick={() => setIosGuideOpen(false)}
+              className="rounded-lg bg-blue-800 px-4 py-1.5 text-xs font-semibold text-white"
+            >
+              Mengerti
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Toast Stack */}
+      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`flex items-start justify-between gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs font-medium shadow-md ${
+              t.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : t.type === 'error'
+                  ? 'border-red-200 bg-red-50 text-red-900'
+                  : 'border-slate-200 bg-white text-slate-800'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              {t.type === 'success' && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />}
+              {t.message}
+            </span>
+            <button
+              type="button"
+              onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+              className="text-slate-400 hover:text-slate-600"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

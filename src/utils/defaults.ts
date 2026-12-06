@@ -1,0 +1,618 @@
+import type {
+  AppLockConfig,
+  AppState,
+  Department,
+  PriorityTier,
+  ScheduleRecord,
+  ShiftDefinition,
+  SwapLogEntry,
+  Technician,
+} from '../types/schedule';
+import { computeSpanDatesForWeek, getActualWeekInfo, stepWeekPair } from './dates';
+import { buildScheduleRecord } from './scheduler';
+
+export function createEmptyAppLock(): AppLockConfig {
+  return {
+    enabled: false,
+    idleMinutes: 5,
+    lockOnLeave: true,
+    recoveryQuestion: 'Kode pabrik atau nama supervisor?',
+    pinSalt: '',
+    pinVerifier: '',
+    wrappedDekByPin: '',
+    answerSalt: '',
+    answerVerifier: '',
+    wrappedDekByAnswer: '',
+    recoverySalt: '',
+    recoveryVerifier: '',
+    wrappedDekByRecovery: '',
+  };
+}
+
+export function createDefaultState(): AppState {
+  const departments: Department[] = [
+    {
+      id: 'dept-inj',
+      building: 'Gedung A',
+      name: 'Injection Molding',
+      desc: 'Mesin cetak plastik & mold',
+      order: 1,
+      isActive: true,
+      isFixedNoRotation: false,
+      priorityTier: 'priority',
+      useCustomMinMax: false,
+      minTech: null,
+      maxTech: null,
+    },
+    {
+      id: 'dept-asm',
+      building: 'Gedung A',
+      name: 'Assembly Line',
+      desc: 'Perakitan & sub-assembly',
+      order: 2,
+      isActive: true,
+      isFixedNoRotation: false,
+      priorityTier: 'normal',
+      useCustomMinMax: false,
+      minTech: null,
+      maxTech: null,
+    },
+    {
+      id: 'dept-fill',
+      building: 'Gedung B',
+      name: 'Filling & Sealing (Prioritas)',
+      desc: 'Lini kritis — wajib selalu terisi teknisi',
+      order: 3,
+      isActive: true,
+      isFixedNoRotation: false,
+      priorityTier: 'critical',
+      useCustomMinMax: true,
+      minTech: 1,
+      maxTech: null,
+    },
+    {
+      id: 'dept-pkg',
+      building: 'Gedung B',
+      name: 'Packaging & QC',
+      desc: 'Pengemasan & inspeksi akhir',
+      order: 4,
+      isActive: true,
+      isFixedNoRotation: false,
+      priorityTier: 'priority',
+      useCustomMinMax: true,
+      minTech: 1,
+      maxTech: null,
+    },
+    {
+      id: 'dept-crt',
+      building: 'Gedung B',
+      name: 'Cartoning & Palletizing',
+      desc: 'Pengepakan karton sekunder',
+      order: 5,
+      isActive: true,
+      isFixedNoRotation: false,
+      priorityTier: 'normal',
+      useCustomMinMax: true,
+      minTech: 0,
+      maxTech: null,
+    },
+    {
+      id: 'dept-utl',
+      building: 'Gedung C',
+      name: 'Utility & Chiller',
+      desc: 'Pendingin, AHU & kelistrikan',
+      order: 6,
+      isActive: true,
+      isFixedNoRotation: false,
+      priorityTier: 'priority',
+      useCustomMinMax: false,
+      minTech: null,
+      maxTech: null,
+    },
+    {
+      id: 'dept-blr',
+      building: 'Gedung C',
+      name: 'Boiler & Compressor',
+      desc: 'Steam boiler & kompresor udara',
+      order: 7,
+      isActive: true,
+      isFixedNoRotation: false,
+      priorityTier: 'normal',
+      useCustomMinMax: false,
+      minTech: null,
+      maxTech: null,
+    },
+  ];
+
+  const buildingSettings = {
+    'Gedung A': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null },
+    'Gedung B': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null },
+    'Gedung C': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null },
+  };
+
+  const shifts: ShiftDefinition[] = [
+    { id: 'sh-s1a', code: 'S1-A', shiftGroup: 'Shift 1', name: 'Shift 1 (Pagi A)', start: '07:00', end: '15:30', color: '#2563eb', isActive: true },
+    { id: 'sh-s1b', code: 'S1-B', shiftGroup: 'Shift 1', name: 'Shift 1 (Pagi Awal)', start: '06:00', end: '14:30', color: '#0284c7', isActive: true },
+    { id: 'sh-s2a', code: 'S2-A', shiftGroup: 'Shift 2', name: 'Shift 2 (Sore A)', start: '14:30', end: '23:00', color: '#d97706', isActive: true },
+    { id: 'sh-s2b', code: 'S2-B', shiftGroup: 'Shift 2', name: 'Shift 2 (Siang B)', start: '13:30', end: '22:00', color: '#ea580c', isActive: true },
+    { id: 'sh-s3a', code: 'S3-A', shiftGroup: 'Shift 3', name: 'Shift 3 (Malam A)', start: '22:30', end: '07:00', color: '#7c3aed', isActive: true },
+    { id: 'sh-s3b', code: 'S3-B', shiftGroup: 'Shift 3', name: 'Shift 3 (Malam B)', start: '23:00', end: '07:30', color: '#4f46e5', isActive: true },
+    { id: 'sh-ns', code: 'NS', shiftGroup: 'Non-Shift', name: 'Non-Shift (Reguler)', start: '08:00', end: '17:00', color: '#059669', isActive: true },
+  ];
+
+  const skillCategories: Record<string, string[]> = {
+    Mekanik: ['Ganti Bearing', 'Ganti Belt', 'Ganti Gear & Sproket', 'Alignment & Seal'],
+    Elektrik: ['Programming PLC', 'Wiring Panel', 'Sensor & Servo', 'Troubleshooting Elektrik'],
+    Utility: ['Steam / Boiler', 'Air PW (Pure Water)', 'AC / Chiller', 'Compressor'],
+  };
+
+  // 10 Teknisi: 3 Gedung A, 4 Gedung B, 2 Gedung C, 1 Leader Flexible (mengatur semua teknisi)
+  const technicians: Technician[] = [
+    // Gedung A (3 orang)
+    {
+      uid: 't1',
+      empId: 'TEK-001',
+      name: 'Budi Santoso',
+      level: 'Senior',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung A',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Elektrik',
+      skills: ['Programming PLC', 'Sensor & Servo'],
+      placements: [
+        { deptId: 'dept-inj', priority: 1, order: 1 },
+        { deptId: 'dept-asm', priority: 2, order: 4 },
+      ],
+    },
+    {
+      uid: 't2',
+      empId: 'TEK-002',
+      name: 'Andi Wijaya',
+      level: 'Middle',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung A',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Mekanik',
+      skills: ['Ganti Bearing', 'Alignment & Seal'],
+      placements: [
+        { deptId: 'dept-asm', priority: 1, order: 1 },
+        { deptId: 'dept-inj', priority: 2, order: 2 },
+      ],
+    },
+    {
+      uid: 't3',
+      empId: 'TEK-003',
+      name: 'Rizky Pratama',
+      level: 'Junior',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung A',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Elektrik',
+      skills: ['Wiring Panel'],
+      placements: [
+        { deptId: 'dept-inj', priority: 1, order: 3 },
+        { deptId: 'dept-asm', priority: 2, order: 3 },
+        { deptId: 'dept-fill', priority: 3, order: 5 },
+      ],
+    },
+    // Gedung B (4 orang — Filling & Sealing adalah Prioritas Kritis)
+    {
+      uid: 't4',
+      empId: 'TEK-004',
+      name: 'Dedi Kurniawan',
+      level: 'Senior',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung B',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Mekanik',
+      skills: ['Ganti Gear & Sproket', 'Alignment & Seal'],
+      placements: [
+        { deptId: 'dept-fill', priority: 1, order: 1 },
+        { deptId: 'dept-pkg', priority: 2, order: 3 },
+      ],
+    },
+    {
+      uid: 't5',
+      empId: 'TEK-005',
+      name: 'Eko Prasetyo',
+      level: 'Senior',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung B',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Elektrik',
+      skills: ['Programming PLC', 'Sensor & Servo'],
+      placements: [
+        { deptId: 'dept-fill', priority: 1, order: 2 },
+        { deptId: 'dept-pkg', priority: 2, order: 4 },
+        { deptId: 'dept-crt', priority: 3, order: 3 },
+      ],
+    },
+    {
+      uid: 't6',
+      empId: 'TEK-006',
+      name: 'Hendra Gunawan',
+      level: 'Middle',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung B',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Mekanik',
+      skills: ['Ganti Belt', 'Ganti Bearing'],
+      placements: [
+        { deptId: 'dept-pkg', priority: 1, order: 1 },
+        { deptId: 'dept-fill', priority: 2, order: 3 },
+        { deptId: 'dept-crt', priority: 2, order: 1 },
+      ],
+    },
+    {
+      uid: 't7',
+      empId: 'TEK-007',
+      name: 'Ilham Maulana',
+      level: 'Middle',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung B',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Elektrik',
+      skills: ['Wiring Panel', 'Troubleshooting Elektrik'],
+      placements: [
+        { deptId: 'dept-pkg', priority: 1, order: 2 },
+        { deptId: 'dept-crt', priority: 2, order: 2 },
+        { deptId: 'dept-fill', priority: 3, order: 4 },
+      ],
+    },
+    // Gedung C (2 orang)
+    {
+      uid: 't8',
+      empId: 'TEK-008',
+      name: 'Joko Susilo',
+      level: 'Senior',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung C',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Utility',
+      skills: ['Steam / Boiler', 'AC / Chiller'],
+      placements: [
+        { deptId: 'dept-utl', priority: 1, order: 1 },
+        { deptId: 'dept-blr', priority: 2, order: 2 },
+      ],
+    },
+    {
+      uid: 't9',
+      empId: 'TEK-009',
+      name: 'Kevin Permana',
+      level: 'Middle',
+      role: 'technician',
+      isActive: true,
+      homeBuilding: 'Gedung C',
+      placementMode: 'regular',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Utility',
+      skills: ['Compressor', 'AC / Chiller'],
+      placements: [
+        { deptId: 'dept-blr', priority: 1, order: 1 },
+        { deptId: 'dept-utl', priority: 2, order: 2 },
+      ],
+    },
+    // 1 Leader Flexible (mengatur semua teknisi lintas gedung)
+    {
+      uid: 't10',
+      empId: 'LDR-001',
+      name: 'Fajar Nugroho',
+      level: 'Lead',
+      role: 'leader',
+      isActive: true,
+      homeBuilding: 'ALL',
+      placementMode: 'flexible',
+      fixedDeptId: '',
+      fixedShiftId: '',
+      specialty: 'Elektrik',
+      skills: ['Programming PLC', 'Troubleshooting Elektrik', 'Alignment & Seal', 'AC / Chiller'],
+      placements: [],
+    },
+  ];
+
+  const scheduleSpanConfig = {
+    startDayOffset: -1,
+    startShiftId: 'sh-s3a',
+    startTime: '22:30',
+    endDayOffset: 4,
+    endShiftId: 'sh-s2a',
+    endTime: '23:00',
+  };
+
+  const backupConfig = {
+    enabled: true,
+    intervalMinutes: 30,
+    maxInternalSnapshots: 15,
+    filePrefix: 'backup-jadwal-teknisi',
+    overwriteSingle: false,
+    autoDownloadFallback: false,
+    encryptBackups: true,
+    lastBackupAt: null,
+    dirName: '',
+  };
+
+  const actual = getActualWeekInfo();
+  const p2 = stepWeekPair(actual.week, actual.year, -2);
+  const p1 = stepWeekPair(actual.week, actual.year, -1);
+
+  const state: AppState = {
+    version: 14,
+    departments,
+    buildingSettings,
+    shifts,
+    skillCategories,
+    scheduleSpanConfig,
+    backupConfig,
+    appLock: createEmptyAppLock(),
+    rotationDirection: 'forward',
+    defaultOutputMode: 'matrix',
+    technicians,
+    deptLocks: {
+      'dept-inj': true,
+      'dept-asm': true,
+      'dept-fill': true,
+      'dept-pkg': true,
+      'dept-crt': true,
+      'dept-utl': true,
+      'dept-blr': true,
+    },
+    recurringSpecials: [],
+    history: [],
+    swapLogs: [],
+    specialLogs: [],
+    activeScheduleId: null,
+  };
+
+  const defaultSelections: Record<string, string[]> = {
+    'dept-inj': ['sh-s1a', 'sh-s2a', 'sh-s3a'],
+    'dept-asm': ['sh-s1a', 'sh-s2a'],
+    'dept-fill': ['sh-s1a', 'sh-s2a', 'sh-s3a'],
+    'dept-pkg': ['sh-s1a', 'sh-s2a'],
+    'dept-crt': ['sh-ns'],
+    'dept-utl': ['sh-s1a', 'sh-s2a'],
+    'dept-blr': ['sh-s1a', 'sh-s2a'],
+  };
+
+  const sp2 = computeSpanDatesForWeek(p2.week, p2.year, scheduleSpanConfig, shifts);
+  const w2 = buildScheduleRecord(state, {
+    id: `sch-w${p2.week}-${p2.year}`,
+    weekNumber: p2.week,
+    year: p2.year,
+    startDate: sp2.startDate,
+    endDate: sp2.endDate,
+    startTime: sp2.startTime,
+    endTime: sp2.endTime,
+    deptSelections: defaultSelections,
+  });
+  state.history.push(w2);
+
+  const sp1 = computeSpanDatesForWeek(p1.week, p1.year, scheduleSpanConfig, shifts);
+  const w1 = buildScheduleRecord(state, {
+    id: `sch-w${p1.week}-${p1.year}`,
+    weekNumber: p1.week,
+    year: p1.year,
+    startDate: sp1.startDate,
+    endDate: sp1.endDate,
+    startTime: sp1.startTime,
+    endTime: sp1.endTime,
+    deptSelections: defaultSelections,
+  });
+  state.history.push(w1);
+  state.activeScheduleId = w1.id;
+
+  return state;
+}
+
+export function normalizeStateData(raw: unknown): AppState {
+  const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const def = createDefaultState();
+
+  const buildingSettings = (p.buildingSettings && typeof p.buildingSettings === 'object'
+    ? p.buildingSettings
+    : {}) as AppState['buildingSettings'];
+
+  const departments = (Array.isArray(p.departments) ? p.departments : def.departments).map((d) => {
+    const dept = d as Partial<Department>;
+    const tier: PriorityTier =
+      dept.priorityTier === 'critical' || dept.priorityTier === 'priority' || dept.priorityTier === 'normal'
+        ? dept.priorityTier
+        : 'normal';
+    const bName = dept.building || 'Gedung A';
+    if (!buildingSettings[bName]) {
+      buildingSettings[bName] = { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null };
+    }
+    return {
+      id: dept.id || `dept-${Math.random().toString(36).slice(2, 7)}`,
+      building: bName,
+      name: dept.name || 'Bagian Produksi',
+      desc: dept.desc || '',
+      order: typeof dept.order === 'number' ? dept.order : 99,
+      isActive: typeof dept.isActive === 'boolean' ? dept.isActive : true,
+      isFixedNoRotation: Boolean(dept.isFixedNoRotation),
+      priorityTier: tier,
+      useCustomMinMax: Boolean(dept.useCustomMinMax),
+      minTech: dept.minTech === undefined ? null : dept.minTech,
+      maxTech: dept.maxTech === undefined ? null : dept.maxTech,
+    };
+  });
+
+  Object.values(buildingSettings).forEach((bs) => {
+    if (bs.minTech === undefined) bs.minTech = 1;
+    if (bs.maxTech === undefined) bs.maxTech = null;
+  });
+
+  const shifts = (Array.isArray(p.shifts) ? p.shifts : def.shifts).map((s) => {
+    const sh = s as Partial<ShiftDefinition>;
+    return {
+      id: sh.id || `sh-${Math.random().toString(36).slice(2, 7)}`,
+      code: sh.code || 'SH',
+      shiftGroup: sh.shiftGroup || 'Shift 1',
+      name: sh.name || 'Shift',
+      start: sh.start || '07:00',
+      end: sh.end || '15:30',
+      color: sh.color || '#2563eb',
+      isActive: typeof sh.isActive === 'boolean' ? sh.isActive : true,
+    };
+  });
+
+  const technicians = (Array.isArray(p.technicians) ? p.technicians : def.technicians).map((t) => {
+    const tech = t as Partial<Technician>;
+    return {
+      uid: tech.uid || `t-${Math.random().toString(36).slice(2, 7)}`,
+      empId: tech.empId || 'TEK-000',
+      name: tech.name || 'Teknisi',
+      level: tech.level || 'Middle',
+      role: tech.role === 'leader' ? ('leader' as const) : ('technician' as const),
+      isActive: typeof tech.isActive === 'boolean' ? tech.isActive : true,
+      homeBuilding: tech.homeBuilding || 'Gedung A',
+      placementMode:
+        tech.placementMode === 'flexible' || tech.placementMode === 'fixed' ? tech.placementMode : ('regular' as const),
+      fixedDeptId: tech.fixedDeptId || '',
+      fixedShiftId: tech.fixedShiftId || '',
+      specialty: tech.specialty || 'Mekanik',
+      skills: Array.isArray(tech.skills) ? tech.skills : [],
+      placements: Array.isArray(tech.placements) ? tech.placements : [],
+    };
+  });
+
+  const history = (Array.isArray(p.history) ? p.history : []).map((h) => {
+    const rec = h as Partial<ScheduleRecord>;
+    const baseAssignments = Array.isArray(rec.baseAssignments)
+      ? rec.baseAssignments.map((a) => ({
+          ...a,
+          stableKey:
+            a.stableKey ||
+            `${a.deptId}::${a.shiftId || a.manualShiftLabel || 'manual'}::${a.techUid}`,
+        }))
+      : [];
+    return {
+      id: rec.id || `sch-${Math.random().toString(36).slice(2, 7)}`,
+      weekNumber: rec.weekNumber || getActualWeekInfo().week,
+      year: rec.year || getActualWeekInfo().year,
+      startDate: rec.startDate || '',
+      endDate: rec.endDate || '',
+      startTime: rec.startTime || '22:30',
+      endTime: rec.endTime || '23:00',
+      isCustomPeriod: Boolean(rec.isCustomPeriod),
+      customPeriodNote: rec.customPeriodNote || '',
+      deptSelections: rec.deptSelections || {},
+      mergedBuildings: rec.mergedBuildings || {},
+      specialAssignments: Array.isArray(rec.specialAssignments)
+        ? rec.specialAssignments.map((sa) => ({ ...sa, kind: sa.kind === 'leave' ? ('leave' as const) : ('special' as const) }))
+        : [],
+      baseAssignments,
+      swaps: Array.isArray(rec.swaps) ? rec.swaps : [],
+      generalNote: typeof rec.generalNote === 'string' ? rec.generalNote : '',
+      manualNotes: rec.manualNotes || {},
+      createdAt: rec.createdAt || new Date().toISOString(),
+      warnings: Array.isArray(rec.warnings) ? rec.warnings : [],
+    };
+  });
+
+  // Migrate legacy v13 swapLogs (strip summaryHtml, keep safe structured steps)
+  const swapLogs: SwapLogEntry[] = (Array.isArray(p.swapLogs) ? p.swapLogs : []).map((l) => {
+    const entry = l as Record<string, unknown>;
+    return {
+      id: String(entry.id || `sw-${Math.random().toString(36).slice(2, 7)}`),
+      scheduleId: String(entry.scheduleId || ''),
+      weekNumber: Number(entry.weekNumber || 1),
+      year: Number(entry.year || getActualWeekInfo().year),
+      steps: Array.isArray(entry.steps) ? (entry.steps as SwapLogEntry['steps']) : [],
+      note: String(entry.note || ''),
+      status: entry.status === 'Dibatalkan' ? 'Dibatalkan' : 'Aktif',
+      timestamp: String(entry.timestamp || new Date().toISOString()),
+    };
+  });
+
+  const rawLock = (p.appLock && typeof p.appLock === 'object' ? p.appLock : {}) as Partial<AppLockConfig>;
+  const hasModernCryptoLock = Boolean(rawLock.pinVerifier && rawLock.wrappedDekByPin);
+  const appLock: AppLockConfig = hasModernCryptoLock
+    ? {
+        enabled: Boolean(rawLock.enabled),
+        idleMinutes: typeof rawLock.idleMinutes === 'number' ? rawLock.idleMinutes : 5,
+        lockOnLeave: rawLock.lockOnLeave !== false,
+        recoveryQuestion: rawLock.recoveryQuestion || 'Kode pabrik atau nama supervisor?',
+        pinSalt: rawLock.pinSalt || '',
+        pinVerifier: rawLock.pinVerifier || '',
+        wrappedDekByPin: rawLock.wrappedDekByPin || '',
+        answerSalt: rawLock.answerSalt || '',
+        answerVerifier: rawLock.answerVerifier || '',
+        wrappedDekByAnswer: rawLock.wrappedDekByAnswer || '',
+        recoverySalt: rawLock.recoverySalt || '',
+        recoveryVerifier: rawLock.recoveryVerifier || '',
+        wrappedDekByRecovery: rawLock.wrappedDekByRecovery || '',
+      }
+    : createEmptyAppLock();
+
+  const rawBk = (p.backupConfig && typeof p.backupConfig === 'object' ? p.backupConfig : {}) as Partial<AppState['backupConfig']>;
+
+  return {
+    version: 14,
+    departments,
+    buildingSettings,
+    shifts,
+    skillCategories: (p.skillCategories && typeof p.skillCategories === 'object'
+      ? p.skillCategories
+      : def.skillCategories) as Record<string, string[]>,
+    scheduleSpanConfig: (p.scheduleSpanConfig && typeof p.scheduleSpanConfig === 'object'
+      ? p.scheduleSpanConfig
+      : def.scheduleSpanConfig) as AppState['scheduleSpanConfig'],
+    backupConfig: {
+      enabled: rawBk.enabled !== false,
+      intervalMinutes: Number(rawBk.intervalMinutes || 30),
+      maxInternalSnapshots: Number(rawBk.maxInternalSnapshots || 15),
+      filePrefix: rawBk.filePrefix || 'backup-jadwal-teknisi',
+      overwriteSingle: Boolean(rawBk.overwriteSingle),
+      autoDownloadFallback: Boolean(rawBk.autoDownloadFallback),
+      encryptBackups: rawBk.encryptBackups !== false,
+      lastBackupAt: rawBk.lastBackupAt || null,
+      dirName: rawBk.dirName || '',
+    },
+    appLock,
+    rotationDirection: p.rotationDirection === 'backward' ? 'backward' : 'forward',
+    defaultOutputMode:
+      p.defaultOutputMode === 'dept' || p.defaultOutputMode === 'shift' ? p.defaultOutputMode : 'matrix',
+    technicians,
+    deptLocks: (p.deptLocks && typeof p.deptLocks === 'object' ? p.deptLocks : def.deptLocks) as Record<string, boolean>,
+    recurringSpecials: Array.isArray(p.recurringSpecials)
+      ? (p.recurringSpecials as AppState['recurringSpecials']).map((sa) => ({
+          ...sa,
+          kind: sa.kind === 'leave' ? ('leave' as const) : ('special' as const),
+        }))
+      : [],
+    history,
+    swapLogs,
+    specialLogs: Array.isArray(p.specialLogs)
+      ? (p.specialLogs as AppState['specialLogs']).map((sl) => ({
+          ...sl,
+          kind: sl.kind === 'leave' ? ('leave' as const) : ('special' as const),
+        }))
+      : [],
+    activeScheduleId: typeof p.activeScheduleId === 'string' ? p.activeScheduleId : history[history.length - 1]?.id || null,
+  };
+}

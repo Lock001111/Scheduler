@@ -1,0 +1,113 @@
+import type { ScheduleSpanConfig, ShiftDefinition } from '../types/schedule';
+
+export const DAY_LABELS: Record<string, string> = {
+  '-1': 'Minggu',
+  '0': 'Senin',
+  '1': 'Selasa',
+  '2': 'Rabu',
+  '3': 'Kamis',
+  '4': 'Jumat',
+  '5': 'Sabtu',
+  '6': 'Minggu',
+};
+
+export function uid(prefix = 'id'): string {
+  return `${prefix}-${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-3)}`;
+}
+
+export function getDayName(ds: string): string {
+  if (!ds) return '';
+  const d = new Date(`${ds}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  return ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'][d.getDay()];
+}
+
+export function formatDateID(ds: string): string {
+  if (!ds) return '-';
+  const d = new Date(`${ds}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return ds;
+  return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export function parseTimeMins(ts: string): number {
+  const [h, m] = String(ts || '00:00').split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+export function getActualWeekInfo(): { week: number; year: number } {
+  const n = new Date();
+  const t = new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()));
+  const dn = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - dn);
+  const y = t.getUTCFullYear();
+  const ys = new Date(Date.UTC(y, 0, 1));
+  return {
+    week: Math.ceil(((t.getTime() - ys.getTime()) / 86400000 + 1) / 7),
+    year: y,
+  };
+}
+
+export function getISOWeeksInYear(y: number): number {
+  const d = new Date(Date.UTC(y, 11, 28));
+  d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+  return Math.ceil(((d.getTime() - new Date(Date.UTC(d.getUTCFullYear(), 0, 1)).getTime()) / 86400000 + 1) / 7);
+}
+
+export function getMondayOfISOWeek(w: number, y: number): Date {
+  const s = new Date(Date.UTC(y, 0, 1 + (w - 1) * 7));
+  const m = new Date(s);
+  m.setUTCDate(s.getUTCDay() <= 4 ? s.getUTCDate() - s.getUTCDay() + 1 : s.getUTCDate() + 8 - s.getUTCDay());
+  return m;
+}
+
+export function stepWeekPair(w: number, y: number, delta: number): { week: number; year: number } {
+  let week = w + delta;
+  let year = y;
+  while (week < 1) {
+    year--;
+    week += getISOWeeksInYear(year);
+  }
+  while (week > getISOWeeksInYear(year)) {
+    week -= getISOWeeksInYear(year);
+    year++;
+  }
+  return { week, year };
+}
+
+export function getWeekDiff(w1: number, y1: number, w2: number, y2: number): number {
+  return Math.round((getMondayOfISOWeek(w2, y2).getTime() - getMondayOfISOWeek(w1, y1).getTime()) / (7 * 86400000));
+}
+
+export function computeSpanDatesForWeek(
+  w: number,
+  y: number,
+  spanCfg?: ScheduleSpanConfig,
+  shiftsRef?: ShiftDefinition[]
+) {
+  const cfg: ScheduleSpanConfig = spanCfg || {
+    startDayOffset: -1,
+    startShiftId: 'sh-s3a',
+    startTime: '22:30',
+    endDayOffset: 4,
+    endShiftId: 'sh-s2a',
+    endTime: '23:00',
+  };
+  const shifts = shiftsRef || [];
+  const mon = getMondayOfISOWeek(w, y);
+  const sd = new Date(mon);
+  sd.setUTCDate(mon.getUTCDate() + parseInt(String(cfg.startDayOffset), 10));
+  const ed = new Date(mon);
+  ed.setUTCDate(mon.getUTCDate() + parseInt(String(cfg.endDayOffset), 10));
+  const ss = shifts.find((s) => s.id === cfg.startShiftId);
+  const es = shifts.find((s) => s.id === cfg.endShiftId);
+  return {
+    startDate: sd.toISOString().slice(0, 10),
+    endDate: ed.toISOString().slice(0, 10),
+    startDayName: DAY_LABELS[String(cfg.startDayOffset)] || '',
+    endDayName: DAY_LABELS[String(cfg.endDayOffset)] || '',
+    startShiftName: ss ? ss.name : 'Shift Mulai',
+    endShiftName: es ? es.name : 'Shift Selesai',
+    startTime: cfg.startTime || (ss ? ss.start : '22:30'),
+    endTime: cfg.endTime || (es ? es.end : '23:00'),
+  };
+}
