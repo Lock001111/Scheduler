@@ -387,21 +387,32 @@ export const VacantBackupModal: React.FC<VacantBackupModalProps> = ({
 }) => {
   const [selections, setSelections] = useState<{ techUid: string; mode: 'backup' | 'move' }[]>([]);
 
+  const isDefaultFlexNonShiftOnly = (techUid: string): boolean => {
+    if (!draft) return false;
+    const asgs = draft.baseAssignments.filter((a) => a.techUid === techUid);
+    return (
+      asgs.length > 0 &&
+      asgs.every(
+        (a) => Boolean(a.isFlexible) && a.logicalShiftGroup === 'nonshift' && !a.isSpecial && !a.replacingForName
+      )
+    );
+  };
+
   useEffect(() => {
     if (open) {
-      // Pre-suggest Leader Flexible for the top critical slot if available & unscheduled
+      // Pre-suggest Leader Flexible for the top critical slot if unscheduled or only on auto-default Non-Shift
       const leader = state.technicians.find(
         (t) =>
           t.isActive !== false &&
           t.role === 'leader' &&
           t.placementMode === 'flexible' &&
           !(draft?.specialAssignments || []).some((sa) => sa.techUid === t.uid) &&
-          !(draft?.baseAssignments || []).some((a) => a.techUid === t.uid)
+          (!(draft?.baseAssignments || []).some((a) => a.techUid === t.uid) || isDefaultFlexNonShiftOnly(t.uid))
       );
       setSelections(
         emptySlots.map((sl, idx) => ({
           techUid: idx === 0 && sl.priorityTier === 'critical' && leader ? leader.uid : '',
-          mode: 'backup',
+          mode: idx === 0 && sl.priorityTier === 'critical' && leader && isDefaultFlexNonShiftOnly(leader.uid) ? 'move' : 'backup',
         }))
       );
     }
@@ -423,7 +434,7 @@ export const VacantBackupModal: React.FC<VacantBackupModalProps> = ({
     } else {
       scheduledMap[a.techUid].summary += `, ${d?.name || '-'} (${m.label})`;
     }
-    if (d) {
+    if (d && !isDefaultFlexNonShiftOnly(a.techUid)) {
       const mm = getDeptMinMax(d, state);
       const cnt = draft.baseAssignments.filter((x) => x.deptId === d.id && x.shiftId === a.shiftId).length;
       if (mm.min > 0 && cnt <= mm.min) {
@@ -484,9 +495,13 @@ export const VacantBackupModal: React.FC<VacantBackupModalProps> = ({
               selections.filter((s, j) => j !== idx && s.techUid).map((s) => s.techUid)
             );
             const avail = actTechs.filter((t) => !selectedElsewhere.has(t.uid));
-            const flexUnscheduled = avail.filter((t) => t.placementMode === 'flexible' && !scheduledMap[t.uid]);
+            const flexUnscheduled = avail.filter(
+              (t) => t.placementMode === 'flexible' && (!scheduledMap[t.uid] || isDefaultFlexNonShiftOnly(t.uid))
+            );
             const regUnscheduled = avail.filter((t) => t.placementMode !== 'flexible' && !scheduledMap[t.uid]);
-            const alreadyScheduled = avail.filter((t) => Boolean(scheduledMap[t.uid]));
+            const alreadyScheduled = avail.filter(
+              (t) => Boolean(scheduledMap[t.uid]) && !(t.placementMode === 'flexible' && isDefaultFlexNonShiftOnly(t.uid))
+            );
 
             return (
               <div
@@ -510,8 +525,13 @@ export const VacantBackupModal: React.FC<VacantBackupModalProps> = ({
                   <select
                     value={cur.techUid}
                     onChange={(e) => {
+                      const val = e.target.value;
                       const next = [...selections];
-                      next[idx] = { ...cur, techUid: e.target.value };
+                      next[idx] = {
+                        ...cur,
+                        techUid: val,
+                        mode: val && isDefaultFlexNonShiftOnly(val) ? 'move' : cur.mode,
+                      };
                       setSelections(next);
                     }}
                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
@@ -1034,6 +1054,7 @@ interface ExportPreviewModalProps {
   schedule: ScheduleRecord | null;
   state: AppState;
   outputMode: OutputMode;
+  displayOptions?: import('../types/schedule').OutputDisplayOptions;
   onChangeMode: (m: OutputMode) => void;
   onDownload: () => void;
 }
@@ -1045,6 +1066,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   schedule,
   state,
   outputMode,
+  displayOptions,
   onChangeMode,
   onDownload,
 }) => {
@@ -1104,7 +1126,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
               Week #{schedule.weekNumber} ({schedule.year})
             </span>
           </div>
-          <OutputTable schedule={schedule} state={state} outputMode={outputMode} />
+          <OutputTable schedule={schedule} state={state} outputMode={outputMode} displayOptions={displayOptions} />
         </div>
       </div>
     </Modal>

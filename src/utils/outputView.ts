@@ -1,8 +1,12 @@
-import type { AppState, Department, EffectiveAssignment, ScheduleRecord, ShiftDefinition } from '../types/schedule';
-import { formatDateID, getDayName } from './dates';
-import {
-  computeSpanDatesForWeek,
-} from './dates';
+import type {
+  AppState,
+  Department,
+  EffectiveAssignment,
+  OutputDisplayOptions,
+  ScheduleRecord,
+  ShiftDefinition,
+} from '../types/schedule';
+import { computeSpanDatesForWeek, formatDateID, getDayName } from './dates';
 import {
   formatCompactShiftLabel,
   getAssignmentShiftMeta,
@@ -39,6 +43,214 @@ export interface BuildingOutputGroup {
   isMergedBuilding: boolean;
   deptBlocks: DeptBlock[];
   totalRowsInBuilding: number;
+}
+
+function getDeptShiftSignatures(db: DeptBlock): Map<string, { sig: string; uids: Set<string> }> {
+  const map = new Map<string, { sig: string; uids: Set<string> }>();
+  db.shiftBlocks.forEach((sb) => {
+    if (!sb.assigned.length) return;
+    const uids = new Set(sb.assigned.map((a) => a.techUid));
+    const sig = 'TECHS:' + [...uids].sort().join(',');
+    map.set(sb.key, { sig, uids });
+  });
+  return map;
+}
+
+function calcDeptPairAffinity(
+  sigMapA: Map<string, { sig: string; uids: Set<string> }>,
+  sigMapB: Map<string, { sig: string; uids: Set<string> }>
+): number {
+  let score = 0;
+  sigMapA.forEach((valA, shKey) => {
+    const valB = sigMapB.get(shKey);
+    if (!valB) return;
+    if (valA.sig === valB.sig) {
+      score += 100;
+    } else {
+      let shared = 0;
+      valA.uids.forEach((u) => {
+        if (valB.uids.has(u)) shared++;
+      });
+      score += shared * 10;
+    }
+  });
+  return score;
+}
+
+function orderByMaxPairScore<T>(items: T[], getScore: (a: T, b: T) => number): T[] {
+  const n = items.length;
+  if (n <= 2) {
+    if (n === 2) return items;
+    return items;
+  }
+
+  // Check if any pair has positive affinity; if none, preserve original order
+  let hasAnyAffinity = false;
+  for (let i = 0; i < n && !hasAnyAffinity; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (getScore(items[i], items[j]) > 0) {
+        hasAnyAffinity = true;
+        break;
+      }
+    }
+  }
+  if (!hasAnyAffinity) return items;
+
+  const evalSeq = (seq: number[]): number => {
+    let total = 0;
+    for (let i = 0; i < seq.length - 1; i++) {
+      total += getScore(items[seq[i]], items[seq[i + 1]]);
+    }
+    return total;
+  };
+
+  let bestSeq: number[] = items.map((_, i) => i);
+  let bestScore = evalSeq(bestSeq);
+
+  // Try greedy nearest-neighbor from every starting index
+  for (let start = 0; start < n; start++) {
+    const used = new Set<number>([start]);
+    const seq = [start];
+    while (seq.length < n) {
+      const last = seq[seq.length - 1];
+      let pick = -1;
+      let pickScore = -1;
+      for (let c = 0; c < n; c++) {
+        if (used.has(c)) continue;
+        const sc = getScore(items[last], items[c]);
+        if (sc > pickScore) {
+          pickScore = sc;
+          pick = c;
+        }
+      }
+      if (pick === -1) break;
+      used.add(pick);
+      seq.push(pick);
+    }
+
+    // 2-opt local refinement
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (let i = 0; i < n - 1; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const cand = [
+            ...seq.slice(0, i),
+            ...seq.slice(i, j + 1).reverse(),
+            ...seq.slice(j + 1),
+          ];
+          const candScore = evalSeq(cand);
+          if (candScore > evalSeq(seq)) {
+            seq.splice(0, n, ...cand);
+            improved = true;
+          }
+        }
+      }
+    }
+
+    const sc = evalSeq(seq);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestSeq = seq;
+    }
+  }
+
+  return bestSeq.map((i) => items[i]);
+}
+
+function optimizeBuildingAndDeptAdjacency(groups: BuildingOutputGroup[]): BuildingOutputGroup[] {
+  if (!groups.length) return groups;
+
+  const deptSigCache = new Map<string, Map<string, { sig: string; uids: Set<string> }>>();
+  const getSig = (db: DeptBlock) => {
+    let cached = deptSigCache.get(db.dept.id);
+    if (!cached) {
+      cached = getDeptShiftSignatures(db);
+      deptSigCache.set(db.dept.id, cached);
+    }
+    return cached;
+  };
+
+  // 1) Order buildings so cross-building rangkap buildings sit next to each other
+  const calcBuildingAffinity = (bA: BuildingOutputGroup, bB: BuildingOutputGroup): number => {
+    let best = 0;
+    bA.deptBlocks.forEach((dA) => {
+      bB.deptBlocks.forEach((dB) => {
+        best = Math.max(best, calcDeptPairAffinity(getSig(dA), getSig(dB)));
+      });
+    });
+    return best;
+  };
+
+  const orderedBuildings = orderByMaxPairScore(groups, calcBuildingAffinity);
+
+  // 2) Within each non-merged building, order deptBlocks so matching/rangkap depts are adjacent
+  //    (and cross-building matches hug the touching left/right boundary of the neighbor building).
+  return orderedBuildings.map((bg, bIdx) => {
+    if (bg.isMergedBuilding || bg.deptBlocks.length <= 1) return bg;
+
+    const leftNeighbor = bIdx > 0 ? orderedBuildings[bIdx - 1] : null;
+    const rightNeighbor = bIdx < orderedBuildings.length - 1 ? orderedBuildings[bIdx + 1] : null;
+
+    const boundaryAffinity = (db: DeptBlock, neighbor: BuildingOutputGroup | null): number => {
+      if (!neighbor) return 0;
+      let mx = 0;
+      neighbor.deptBlocks.forEach((ndb) => {
+        mx = Math.max(mx, calcDeptPairAffinity(getSig(db), getSig(ndb)));
+      });
+      return mx;
+    };
+
+    const n = bg.deptBlocks.length;
+    const baseOrdered = orderByMaxPairScore(bg.deptBlocks, (a, b) => calcDeptPairAffinity(getSig(a), getSig(b)));
+
+    if (!leftNeighbor && !rightNeighbor) {
+      return { ...bg, deptBlocks: baseOrdered };
+    }
+
+    // Fine-tune boundary placement if small building dept count (preserve internal matches first)
+    const evalWithBoundaries = (arr: DeptBlock[]): number => {
+      let score = 0;
+      for (let i = 0; i < arr.length - 1; i++) {
+        score += calcDeptPairAffinity(getSig(arr[i]), getSig(arr[i + 1]));
+      }
+      score += boundaryAffinity(arr[0], leftNeighbor) * 0.85;
+      score += boundaryAffinity(arr[arr.length - 1], rightNeighbor) * 0.85;
+      return score;
+    };
+
+    let bestArr = baseOrdered;
+    let bestVal = evalWithBoundaries(bestArr);
+
+    // Check reversal and single swaps/rotations to align cross-building boundaries cleanly
+    const reversed = [...baseOrdered].reverse();
+    const revVal = evalWithBoundaries(reversed);
+    if (revVal > bestVal) {
+      bestArr = reversed;
+      bestVal = revVal;
+    }
+
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (let i = 0; i < n - 1; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const cand = [...bestArr];
+          const tmp = cand[i];
+          cand[i] = cand[j];
+          cand[j] = tmp;
+          const v = evalWithBoundaries(cand);
+          if (v > bestVal) {
+            bestArr = cand;
+            bestVal = v;
+            improved = true;
+          }
+        }
+      }
+    }
+
+    return { ...bg, deptBlocks: bestArr };
+  });
 }
 
 export function buildModeDeptStructure(schedule: ScheduleRecord, state: AppState): BuildingOutputGroup[] {
@@ -131,7 +343,7 @@ export function buildModeDeptStructure(schedule: ScheduleRecord, state: AppState
     }
   });
 
-  return res;
+  return optimizeBuildingAndDeptAdjacency(res);
 }
 
 export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState): ShiftMeta[] {
@@ -214,7 +426,11 @@ export interface ShiftOutputGroup {
 export function buildModeShiftStructure(schedule: ScheduleRecord, state: AppState): ShiftOutputGroup[] {
   const eff = getEffectiveAssignments(schedule);
   const metas = getAllSortedShiftMetas(schedule, state);
-  const bGroups = getBuildingGroups(state, false);
+  const deptOrdered = buildModeDeptStructure(schedule, state);
+  const buildingOrderIdx = new Map(deptOrdered.map((b, i) => [b.building, i]));
+  const bGroups = [...getBuildingGroups(state, false)].sort(
+    (a, b) => (buildingOrderIdx.get(a.building) ?? 999) - (buildingOrderIdx.get(b.building) ?? 999)
+  );
   const res: ShiftOutputGroup[] = [];
 
   metas.forEach((m) => {
@@ -290,6 +506,32 @@ export interface MatrixRun {
   asgs: (EffectiveAssignment & { mergedDeptNames?: string[] })[];
 }
 
+function mergeRunAssignments(
+  items: { deptName: string; asgs: EffectiveAssignment[] }[]
+): (EffectiveAssignment & { mergedDeptNames?: string[] })[] {
+  const mm = new Map<string, EffectiveAssignment & { mergedDeptNames?: string[] }>();
+  items.forEach((x) =>
+    x.asgs.forEach((a) => {
+      if (!mm.has(a.techUid)) {
+        mm.set(a.techUid, { ...a, mergedDeptNames: [x.deptName] });
+      } else {
+        const c = mm.get(a.techUid)!;
+        if (c.mergedDeptNames && !c.mergedDeptNames.includes(x.deptName)) c.mergedDeptNames.push(x.deptName);
+        if (a.isSpecial) c.isSpecial = true;
+        if (a.isBackup) c.isBackup = true;
+        if (a.isFixed) c.isFixed = true;
+        if (a.isFlexible) c.isFlexible = true;
+        if (a.swappedTakenFromUid) {
+          c.swappedTakenFromUid = a.swappedTakenFromUid;
+          c.swappedFromDeptId = a.swappedFromDeptId;
+          c.swapNote = a.swapNote;
+        }
+      }
+    })
+  );
+  return [...mm.values()];
+}
+
 export function buildMatrixRowRuns(
   schedule: ScheduleRecord,
   meta: ShiftMeta,
@@ -307,7 +549,7 @@ export function buildMatrixRowRuns(
         (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state).key === meta.key
       );
       const sig = !chk && !asgs.length ? 'INACTIVE' : !asgs.length ? 'EMPTY' : 'TECHS:' + [...new Set(asgs.map((a) => a.techUid))].sort().join(',');
-      runs.push({ span: 1, sig, depts: [refD], asgs });
+      runs.push({ span: 1, sig, depts: [refD], asgs: mergeRunAssignments([{ deptName: refD.name, asgs }]) });
       return;
     }
 
@@ -323,36 +565,33 @@ export function buildMatrixRowRuns(
     while (i < descList.length) {
       let j = i + 1;
       while (j < descList.length && descList[j].sig === descList[i].sig) j++;
-      const mm = new Map<string, EffectiveAssignment & { mergedDeptNames?: string[] }>();
-      descList.slice(i, j).forEach((x) =>
-        x.asgs.forEach((a) => {
-          if (!mm.has(a.techUid)) {
-            mm.set(a.techUid, { ...a, mergedDeptNames: [x.dept.name] });
-          } else {
-            const c = mm.get(a.techUid)!;
-            if (c.mergedDeptNames && !c.mergedDeptNames.includes(x.dept.name)) c.mergedDeptNames.push(x.dept.name);
-            if (a.isSpecial) c.isSpecial = true;
-            if (a.isBackup) c.isBackup = true;
-            if (a.isFixed) c.isFixed = true;
-            if (a.isFlexible) c.isFlexible = true;
-            if (a.swappedTakenFromUid) {
-              c.swappedTakenFromUid = a.swappedTakenFromUid;
-              c.swappedFromDeptId = a.swappedFromDeptId;
-              c.swapNote = a.swapNote;
-            }
-          }
-        })
-      );
       runs.push({
         span: j - i,
         sig: descList[i].sig,
         depts: descList.slice(i, j).map((x) => x.dept),
-        asgs: [...mm.values()],
+        asgs: mergeRunAssignments(descList.slice(i, j).map((x) => ({ deptName: x.dept.name, asgs: x.asgs }))),
       });
       i = j;
     }
   });
-  return runs;
+
+  // Also merge consecutive cross-building runs when they carry the exact same TECHS signature
+  const mergedRuns: MatrixRun[] = [];
+  runs.forEach((r) => {
+    const prev = mergedRuns[mergedRuns.length - 1];
+    if (prev && prev.sig.startsWith('TECHS:') && prev.sig === r.sig) {
+      prev.span += r.span;
+      prev.depts = [...prev.depts, ...r.depts];
+      prev.asgs = mergeRunAssignments([
+        { deptName: prev.depts[0]?.name || '', asgs: prev.asgs },
+        { deptName: r.depts[0]?.name || '', asgs: r.asgs },
+      ]);
+    } else {
+      mergedRuns.push(r);
+    }
+  });
+
+  return mergedRuns;
 }
 
 export function formatSchedulePeriodText(sch: ScheduleRecord | null, state: AppState): string {
@@ -370,38 +609,48 @@ export function formatAssignmentTags(
   curDeptId: string,
   schedule: ScheduleRecord,
   state: AppState,
-  spanCount = 1
+  spanCount = 1,
+  displayOptions?: OutputDisplayOptions
 ): { prefix: string; techName: string; tags: string[]; isSwapped: boolean } {
+  const showRangkap = displayOptions?.showRangkap !== false;
+  const showMeta = displayOptions?.showRotationAndMeta !== false;
+  const showSwap = displayOptions?.showSwapStatus !== false;
+
   const tech = state.technicians.find((t) => t.uid === asg.techUid);
   const isSwapped = Boolean(asg.swappedTakenFromUid);
   const mn = getSlotNote(schedule, asg);
   const tags: string[] = [];
 
-  if (tech?.role === 'leader') tags.push('Leader');
-  if (spanCount > 1) tags.push(`Rangkap ${spanCount} bagian`);
-  else if (asg.isRangkap && !asg.isSpecial) tags.push('Rangkap');
-  if (asg.isSpecial) tags.push(`Khusus${asg.specialNote ? ': ' + asg.specialNote : ''}`);
-  if (asg.isFixed && !asg.isSpecial) tags.push('Fix');
-  if (asg.isFlexible && !asg.isSpecial) tags.push('Flexible');
-  if (asg.replacingForName) tags.push(`Pengganti ${asg.replacingForName}`);
-  if (asg.isBackup && spanCount === 1) tags.push(asg.backupMode === 'move' ? 'Alih Tugas' : 'Backup');
-  if (asg.isCrossBuilding && !isSwapped && !asg.isSpecial) tags.push(`Lintas (${tech?.homeBuilding || '-'})`);
-  if (asg.logicalShiftGroup && asg.logicalShiftGroup !== 'nonshift') {
-    const shObj = asg.shiftId ? state.shifts.find((s) => s.id === asg.shiftId) : null;
-    const actualGrp = (shObj?.shiftGroup || shObj?.name || '').toLowerCase().replace(/\s+/g, '');
-    const labelNum = asg.logicalShiftGroup.replace('shift', 'Shift ');
-    if (actualGrp !== asg.logicalShiftGroup) {
-      const rankSuffix =
-        asg.logicalSlotTotal && asg.logicalSlotTotal > 1 && asg.logicalSlotRank
-          ? ` (${asg.logicalSlotRank})`
-          : '';
-      tags.push(`Posisi Rotasi: ${labelNum}${rankSuffix}`);
-    } else if (asg.logicalSlotTotal && asg.logicalSlotTotal > 1 && asg.logicalSlotRank) {
-      tags.push(`Rotasi ${labelNum} (${asg.logicalSlotRank})`);
-    }
+  if (showMeta && tech?.role === 'leader') tags.push('Leader');
+  if (showRangkap) {
+    if (spanCount > 1) tags.push(`Rangkap ${spanCount} bagian`);
+    else if (asg.isRangkap && !asg.isSpecial) tags.push('Rangkap');
   }
-  if (asg.shortRestWarning) tags.push(asg.shortRestWarning);
-  if (isSwapped) {
+  if (showMeta) {
+    if (asg.isSpecial) tags.push(`Khusus${asg.specialNote ? ': ' + asg.specialNote : ''}`);
+    if (asg.isFixed && !asg.isSpecial) tags.push('Fix');
+    if (asg.isFlexible && !asg.isSpecial) tags.push('Flexible');
+    if (asg.replacingForName) tags.push(`Pengganti ${asg.replacingForName}`);
+    if (asg.isBackup && spanCount === 1) tags.push(asg.backupMode === 'move' ? 'Alih Tugas' : 'Backup');
+    if (asg.isCrossBuilding && !isSwapped && !asg.isSpecial) tags.push(`Lintas (${tech?.homeBuilding || '-'})`);
+    if (asg.logicalShiftGroup && asg.logicalShiftGroup !== 'nonshift') {
+      const shObj = asg.shiftId ? state.shifts.find((s) => s.id === asg.shiftId) : null;
+      const actualGrp = (shObj?.shiftGroup || shObj?.name || '').toLowerCase().replace(/\s+/g, '');
+      const labelNum = asg.logicalShiftGroup.replace('shift', 'Shift ');
+      if (actualGrp !== asg.logicalShiftGroup) {
+        const rankSuffix =
+          asg.logicalSlotTotal && asg.logicalSlotTotal > 1 && asg.logicalSlotRank
+            ? ` (${asg.logicalSlotRank})`
+            : '';
+        tags.push(`Posisi Rotasi: ${labelNum}${rankSuffix}`);
+      } else if (asg.logicalSlotTotal && asg.logicalSlotTotal > 1 && asg.logicalSlotRank) {
+        tags.push(`Rotasi ${labelNum} (${asg.logicalSlotRank})`);
+      }
+    }
+    if (asg.shortRestWarning) tags.push(asg.shortRestWarning);
+  }
+
+  if (showSwap && isSwapped) {
     const partner = state.technicians.find((t) => t.uid === asg.swappedTakenFromUid);
     const fd = state.departments.find((d) => d.id === asg.swappedFromDeptId);
     tags.push(
@@ -412,6 +661,17 @@ export function formatAssignmentTags(
   }
   if (mn) tags.push(`Catatan: ${mn}`);
 
-  const prefix = isSwapped ? '⇄ ' : asg.isSpecial ? '★ ' : asg.isFixed ? '📌 ' : asg.isBackup ? '🛡 ' : '';
+  const prefix =
+    isSwapped && showSwap
+      ? '⇄ '
+      : showMeta
+        ? asg.isSpecial
+          ? '★ '
+          : asg.isFixed
+            ? '📌 '
+            : asg.isBackup
+              ? '🛡 '
+              : ''
+        : '';
   return { prefix, techName: tech?.name || '-', tags, isSwapped };
 }

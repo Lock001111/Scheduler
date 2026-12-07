@@ -2,9 +2,10 @@ import React, { useMemo, useState } from 'react';
 import ExcelJS from 'exceljs';
 import { AlertTriangle, ArrowRight, Eye, FileSpreadsheet } from 'lucide-react';
 import type { AppState, TechTransitionRow, TransitionCategory } from '../types/schedule';
-import { formatDateID } from '../utils/dates';
+import { formatDateID, getActualWeekInfo, stepWeekPair } from '../utils/dates';
 import { buildTechFairnessStats, buildTechTransitionLogs } from '../utils/transitions';
 import { Modal } from './Modal';
+import { PaginationBar, type PageSizeOption } from './PaginationBar';
 import { WeekNavigator } from './WeekNavigator';
 
 interface TransitionsTabProps {
@@ -46,12 +47,23 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
   dashboardYear,
   onNotify,
 }) => {
+  const actual = getActualWeekInfo();
+  const nextActual = stepWeekPair(actual.week, actual.year, 1);
+
+  const availableYears = useMemo(
+    () =>
+      [...new Set(state.history.map((h) => h.year).concat([dashboardYear, actual.year]))].sort((a, b) => a - b),
+    [state.history, dashboardYear, actual.year]
+  );
+
   // Independent week navigators per section/table, seeded from Dashboard week upon entry
   const [logNav, setLogNav] = useState({ week: dashboardWeek, year: dashboardYear });
-  const [logShowAll, setLogShowAll] = useState(false);
+  const [logShowAll, setLogShowAll] = useState(true);
+  const [logPage, setLogPage] = useState(1);
+  const [logPageSize, setLogPageSize] = useState<PageSizeOption>(10);
 
   const [fairNav, setFairNav] = useState({ week: dashboardWeek, year: dashboardYear });
-  const [fairShowAll, setFairShowAll] = useState(false);
+  const [fairShowAll, setFairShowAll] = useState(true);
 
   // Filters & week detail modal
   const [filterTechUid, setFilterTechUid] = useState('');
@@ -61,7 +73,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
 
   const allRows = useMemo(() => buildTechTransitionLogs(state), [state]);
   const fairnessRows = useMemo(
-    () => buildTechFairnessStats(state, fairShowAll ? null : fairNav),
+    () => buildTechFairnessStats(state, fairShowAll ? { year: fairNav.year } : fairNav),
     [state, fairShowAll, fairNav]
   );
 
@@ -72,7 +84,11 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
 
   const filteredRows = useMemo(() => {
     return allRows.filter((r) => {
-      if (!logShowAll && (r.weekNumber !== logNav.week || r.year !== logNav.year)) return false;
+      if (logShowAll) {
+        if (r.year !== logNav.year) return false;
+      } else if (r.weekNumber !== logNav.week || r.year !== logNav.year) {
+        return false;
+      }
       if (filterTechUid && r.techUid !== filterTechUid) return false;
       if (filterBuilding && r.homeBuilding !== filterBuilding) return false;
       if (filterCat && r.category !== filterCat) return false;
@@ -110,6 +126,13 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
 
     return groups.sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber);
   }, [filteredRows, state.history]);
+
+  const totalLogPages = Math.max(1, Math.ceil(weeklyGroups.length / logPageSize));
+  const safeLogPage = Math.min(logPage, totalLogPages);
+  const paginatedWeeklyGroups = useMemo(() => {
+    const start = (safeLogPage - 1) * logPageSize;
+    return weeklyGroups.slice(start, start + logPageSize);
+  }, [weeklyGroups, safeLogPage, logPageSize]);
 
   const activeDetailGroup = useMemo(
     () => (detailWeekKey ? weeklyGroups.find((g) => g.key === detailWeekKey) || null : null),
@@ -236,12 +259,19 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
             <WeekNavigator
               week={logNav.week}
               year={logNav.year}
-              onChange={setLogNav}
+              onChange={(next) => {
+                setLogNav(next);
+                setLogPage(1);
+              }}
               dashboardWeek={dashboardWeek}
               dashboardYear={dashboardYear}
+              availableYears={availableYears}
               showAllToggle
               showAll={logShowAll}
-              onToggleShowAll={setLogShowAll}
+              onToggleShowAll={(all) => {
+                setLogShowAll(all);
+                setLogPage(1);
+              }}
               hasSavedSchedule={logHasSaved}
             />
             <button
@@ -262,7 +292,10 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">Teknisi / Leader (Aktif)</label>
             <select
               value={filterTechUid}
-              onChange={(e) => setFilterTechUid(e.target.value)}
+              onChange={(e) => {
+                setFilterTechUid(e.target.value);
+                setLogPage(1);
+              }}
               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             >
               <option value="">Semua Teknisi Aktif ({state.technicians.filter((t) => t.isActive !== false).length})</option>
@@ -279,7 +312,10 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">Gedung Utama</label>
             <select
               value={filterBuilding}
-              onChange={(e) => setFilterBuilding(e.target.value)}
+              onChange={(e) => {
+                setFilterBuilding(e.target.value);
+                setLogPage(1);
+              }}
               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             >
               <option value="">Semua Gedung</option>
@@ -295,7 +331,10 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">Jenis Pergeseran</label>
             <select
               value={filterCat}
-              onChange={(e) => setFilterCat(e.target.value)}
+              onChange={(e) => {
+                setFilterCat(e.target.value);
+                setLogPage(1);
+              }}
               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             >
               <option value="">Semua Jenis</option>
@@ -316,6 +355,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
                 setFilterTechUid('');
                 setFilterBuilding('');
                 setFilterCat('');
+                setLogPage(1);
               }}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
@@ -339,77 +379,106 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
               </tr>
             </thead>
             <tbody>
-              {weeklyGroups.length === 0 ? (
+              {paginatedWeeklyGroups.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                     {logShowAll
-                      ? 'Belum ada data pergeseran shift yang sesuai filter.'
-                      : `Belum ada data pergeseran shift tersimpan pada W#${logNav.week}/${logNav.year}. Klik "Lihat Semua" atau geser navigasi minggu di atas.`}
+                      ? `Belum ada data pergeseran shift pada tahun ${logNav.year} yang sesuai filter.`
+                      : `Belum ada data pergeseran shift tersimpan pada W#${logNav.week}/${logNav.year}. Klik "Semua Minggu" atau pilih tahun/minggu di atas.`}
                   </td>
                 </tr>
               ) : (
-                weeklyGroups.map((g, gIdx) => (
-                  <tr
-                    key={g.key}
-                    onClick={() => setDetailWeekKey(g.key)}
-                    className={`cursor-pointer transition-colors ${
-                      gIdx % 2 === 0 ? 'bg-[#fbfcfe] hover:bg-blue-50/70' : 'bg-[#eff4fa] hover:bg-blue-50/70'
-                    }`}
-                  >
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-bold font-mono-data text-blue-900 whitespace-nowrap">
-                      W#{g.weekNumber}/{g.year}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-slate-700 font-medium">
-                      {g.periodLabel}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-bold text-slate-900">
-                      {g.rows.length} teknisi
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-semibold text-blue-800">
-                      {g.rotatedCount} orang
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
-                      {g.sameCount} orang
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
-                      {g.specialOrSwapCount + g.leaveCount > 0
-                        ? [
-                            g.specialOrSwapCount ? `${g.specialOrSwapCount} Khusus/Tukar` : '',
-                            g.leaveCount ? `${g.leaveCount} Cuti` : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')
-                        : '-'}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center">
-                      {g.shortRestCount > 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                          <AlertTriangle className="h-3 w-3" />
-                          {g.shortRestCount} (&lt;8j)
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">Aman</span>
-                      )}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDetailWeekKey(g.key);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Lihat Detail
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                paginatedWeeklyGroups.map((g, gIdx) => {
+                  const isCur = g.weekNumber === actual.week && g.year === actual.year;
+                  const isNxt = g.weekNumber === nextActual.week && g.year === nextActual.year;
+                  const rowBg = isCur
+                    ? 'bg-emerald-50/75 hover:bg-emerald-100/70'
+                    : isNxt
+                      ? 'bg-sky-50/75 hover:bg-sky-100/70'
+                      : gIdx % 2 === 0
+                        ? 'bg-[#fbfcfe] hover:bg-blue-50/70'
+                        : 'bg-[#eff4fa] hover:bg-blue-50/70';
+                  const weekCellBg = isCur
+                    ? 'bg-emerald-100/90 text-emerald-950'
+                    : isNxt
+                      ? 'bg-sky-100/90 text-sky-950'
+                      : 'text-blue-900';
+                  return (
+                    <tr
+                      key={g.key}
+                      onClick={() => setDetailWeekKey(g.key)}
+                      className={`cursor-pointer transition-colors ${rowBg}`}
+                    >
+                      <td className={`border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap ${weekCellBg}`}>
+                        <div className="font-bold font-mono-data">
+                          W#{g.weekNumber}/{g.year}
+                        </div>
+                        {(isCur || isNxt) && (
+                          <div className="text-[10px] font-semibold mt-0.5">
+                            {isCur ? 'Minggu Ini' : 'Minggu Depan'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-slate-700 font-medium">
+                        {g.periodLabel}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-bold text-slate-900">
+                        {g.rows.length} teknisi
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-semibold text-blue-800">
+                        {g.rotatedCount} orang
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
+                        {g.sameCount} orang
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
+                        {g.specialOrSwapCount + g.leaveCount > 0
+                          ? [
+                              g.specialOrSwapCount ? `${g.specialOrSwapCount} Khusus/Tukar` : '',
+                              g.leaveCount ? `${g.leaveCount} Cuti` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : '-'}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center">
+                        {g.shortRestCount > 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            <AlertTriangle className="h-3 w-3" />
+                            {g.shortRestCount} (&lt;8j)
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Aman</span>
+                        )}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDetailWeekKey(g.key);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Lihat Detail
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={weeklyGroups.length}
+          pageSize={logPageSize}
+          currentPage={safeLogPage}
+          onPageSizeChange={setLogPageSize}
+          onPageChange={setLogPage}
+          itemLabel="minggu"
+        />
       </section>
 
       {/* Rekap Keadilan & Beban Kerja Teknisi */}
@@ -418,10 +487,10 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900">
               Rekap Distribusi Shift &amp; Keadilan Rotasi Teknisi
-              {fairShowAll ? ' (Akumulasi Semua Minggu)' : ` (W#${fairNav.week}/${fairNav.year})`}
+              {fairShowAll ? ` (Semua Minggu ${fairNav.year})` : ` (W#${fairNav.week}/${fairNav.year})`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Menampilkan status mingguan atau akumulasi seluruh jadwal tersimpan untuk memastikan pembagian shift dan tugas rangkap merata (hanya teknisi aktif).
+              Menampilkan status mingguan atau akumulasi tahun terpilih untuk memastikan pembagian shift dan tugas rangkap merata (hanya teknisi aktif).
             </p>
           </div>
           <WeekNavigator
@@ -430,6 +499,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
             onChange={setFairNav}
             dashboardWeek={dashboardWeek}
             dashboardYear={dashboardYear}
+            availableYears={availableYears}
             showAllToggle
             showAll={fairShowAll}
             onToggleShowAll={setFairShowAll}

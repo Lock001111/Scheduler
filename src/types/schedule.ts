@@ -4,6 +4,12 @@ export type TechRole = 'leader' | 'technician';
 export type RotationDirection = 'forward' | 'backward';
 export type OutputMode = 'matrix' | 'dept' | 'shift';
 
+export interface OutputDisplayOptions {
+  showRangkap: boolean;
+  showRotationAndMeta: boolean;
+  showSwapStatus: boolean;
+}
+
 export interface Department {
   id: string;
   building: string;

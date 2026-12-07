@@ -108,6 +108,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
   const buildings = [...new Set(state.departments.map((d) => d.building).filter(Boolean))];
   const skillCategories = Object.keys(state.skillCategories || {});
+  const availableYears = [...new Set([...state.history.map((h) => h.year), dashboardYear])].sort((a, b) => a - b);
 
   /* --- ROTATION ACTIONS --- */
   const toggleDeptLock = (deptId: string) => {
@@ -137,7 +138,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
   const moveTechOrder = (deptId: string, techUid: string, delta: -1 | 1) => {
     if (state.deptLocks[deptId] !== false) return;
-    const items = getDeptTechPlacementsSorted(deptId, state);
+    const items = getDeptTechPlacementsSorted(deptId, state, true);
     const i = items.findIndex((x) => x.tech.uid === techUid);
     const ti = i + delta;
     if (i === -1 || ti < 0 || ti >= items.length) return;
@@ -571,6 +572,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     onChange={setRotNav}
                     dashboardWeek={dashboardWeek}
                     dashboardYear={dashboardYear}
+                    availableYears={availableYears}
                     hasSavedSchedule={Boolean(refSchedule)}
                   />
                   <span className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700">
@@ -637,7 +639,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {getDepartmentsGroupedOrder(state, false).map((dept) => {
-                const items = getDeptTechPlacementsSorted(dept.id, state);
+                const items = getDeptTechPlacementsSorted(dept.id, state, true);
                 const locked = state.deptLocks[dept.id] !== false;
                 const inactive = !isDeptActive(dept, state);
 
@@ -836,6 +838,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   onChange={setTechNav}
                   dashboardWeek={dashboardWeek}
                   dashboardYear={dashboardYear}
+                  availableYears={availableYears}
                   hasSavedSchedule={Boolean(techWeekSch)}
                 />
                 <button
@@ -1009,6 +1012,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   onChange={setBldgNav}
                   dashboardWeek={dashboardWeek}
                   dashboardYear={dashboardYear}
+                  availableYears={availableYears}
                   hasSavedSchedule={Boolean(bldgWeekSch)}
                 />
               </div>
@@ -1155,6 +1159,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     onChange={setDeptNav}
                     dashboardWeek={dashboardWeek}
                     dashboardYear={dashboardYear}
+                    availableYears={availableYears}
                     hasSavedSchedule={Boolean(deptWeekSch)}
                   />
                   <button
@@ -1457,6 +1462,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                       onChange={setShiftNav}
                       dashboardWeek={dashboardWeek}
                       dashboardYear={dashboardYear}
+                      availableYears={availableYears}
                       hasSavedSchedule={Boolean(shiftWeekSch)}
                     />
                     <button

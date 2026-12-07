@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -6,15 +6,17 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Download,
   FileSpreadsheet,
   Image as ImageIcon,
   NotebookPen,
+  Pencil,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   AppState,
+  OutputDisplayOptions,
   OutputMode,
   ScheduleRecord,
   SpecialAssignment,
@@ -85,11 +87,38 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 }) => {
   const exportAreaRef = useRef<HTMLDivElement>(null);
   const [techFilterUid, setTechFilterUid] = useState('');
+  const [showSpecialPanel, setShowSpecialPanel] = useState(false);
+  const [displayOptions, setDisplayOptions] = useState<OutputDisplayOptions>(() => {
+    try {
+      const raw = localStorage.getItem('shift_teknisi_output_display_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          showRangkap: parsed.showRangkap !== false,
+          showRotationAndMeta: parsed.showRotationAndMeta !== false,
+          showSwapStatus: parsed.showSwapStatus !== false,
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { showRangkap: true, showRotationAndMeta: true, showSwapStatus: true };
+  });
+  const updateDisplayOptions = (patch: Partial<OutputDisplayOptions>) => {
+    setDisplayOptions((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem('shift_teknisi_output_display_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [saModalOpen, setSaModalOpen] = useState(false);
   const [editingSa, setEditingSa] = useState<SpecialAssignment | null>(null);
   const [swapModalOpen, setSwapModalOpen] = useState(false);
   const [notesModalOpen, setNotesModalOpen] = useState(false);
-  const [replacePromptOpen, setReplacePromptOpen] = useState(false);
   const [vacantDraft, setVacantDraft] = useState<ScheduleRecord | null>(null);
   const [vacantSlots, setVacantSlots] = useState<VacantSlotInfo[]>([]);
   const [quickEditTarget, setQuickEditTarget] = useState<{
@@ -102,6 +131,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
   const actual = getActualWeekInfo();
   const nextActual = stepWeekPair(actual.week, actual.year, 1);
+
+  const selectableYears = useMemo(() => {
+    const yrs = new Set<number>([actual.year - 1, actual.year, actual.year + 1, actual.year + 2, dashboard.year]);
+    state.history.forEach((h) => yrs.add(h.year));
+    return [...yrs].sort((a, b) => a - b);
+  }, [state.history, actual.year, dashboard.year]);
   const activeSchedule = state.activeScheduleId
     ? state.history.find((h) => h.id === state.activeScheduleId) || null
     : null;
@@ -158,47 +193,37 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   };
 
   const handlePrepareNewWeek = () => {
-    const ex = state.history.find((h) => h.weekNumber === actual.week && h.year === actual.year);
-    if (ex) {
-      setReplacePromptOpen(true);
-      return;
+    let target = { week: actual.week, year: actual.year };
+    while (state.history.some((h) => h.weekNumber === target.week && h.year === target.year)) {
+      target = stepWeekPair(target.week, target.year, 1);
     }
-    loadWeek(actual.week, actual.year);
-    onNotify(`Form siap untuk Minggu #${actual.week}/${actual.year}.`, 'success');
+    loadWeek(target.week, target.year);
+    onNotify(`Form minggu baru siap untuk W#${target.week}/${target.year}.`, 'success');
   };
 
-  const handleReplaceCurrentWeek = () => {
-    setReplacePromptOpen(false);
-    const ex = state.history.find((h) => h.weekNumber === actual.week && h.year === actual.year);
-    if (!ex) {
-      loadWeek(actual.week, actual.year);
-      return;
-    }
+  const handleEditCurrentWeek = () => {
+    if (!existingForWeek) return;
     onUpdateDashboard({
       isReadOnly: false,
-      replaceScheduleId: ex.id,
-      weekNumber: ex.weekNumber,
-      year: ex.year,
-      isCustomPeriod: Boolean(ex.isCustomPeriod),
-      customStartDate: ex.startDate,
-      customStartTime: ex.startTime,
-      customEndDate: ex.endDate,
-      customEndTime: ex.endTime,
-      customPeriodNote: ex.customPeriodNote || '',
-      deptSelections: JSON.parse(JSON.stringify(ex.deptSelections || {})),
-      specialAssignments: JSON.parse(JSON.stringify(ex.specialAssignments || [])),
+      replaceScheduleId: existingForWeek.id,
+      weekNumber: existingForWeek.weekNumber,
+      year: existingForWeek.year,
+      isCustomPeriod: Boolean(existingForWeek.isCustomPeriod),
+      customStartDate: existingForWeek.startDate,
+      customStartTime: existingForWeek.startTime,
+      customEndDate: existingForWeek.endDate,
+      customEndTime: existingForWeek.endTime,
+      customPeriodNote: existingForWeek.customPeriodNote || '',
+      deptSelections: JSON.parse(JSON.stringify(existingForWeek.deptSelections || {})),
+      specialAssignments: JSON.parse(JSON.stringify(existingForWeek.specialAssignments || [])),
     });
-    onNotify(`Mode Edit W#${ex.weekNumber}/${ex.year} aktif.`, 'info');
+    onNotify(`Mode Edit W#${existingForWeek.weekNumber}/${existingForWeek.year} aktif.`, 'info');
   };
 
-  const handlePrepareNextWeek = () => {
-    setReplacePromptOpen(false);
-    let n = stepWeekPair(actual.week, actual.year, 1);
-    while (state.history.some((h) => h.weekNumber === n.week && h.year === n.year)) {
-      n = stepWeekPair(n.week, n.year, 1);
-    }
-    loadWeek(n.week, n.year);
-    onNotify(`Form siap untuk Minggu #${n.week}/${n.year}.`, 'success');
+  const handleCancelEdit = () => {
+    if (!existingForWeek) return;
+    onSelectSchedule(existingForWeek);
+    onNotify(`Mode Edit W#${existingForWeek.weekNumber}/${existingForWeek.year} dibatalkan.`, 'info');
   };
 
   const toggleMatrixCell = (deptIds: string[], shiftId: string) => {
@@ -531,19 +556,41 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               Bagian Prioritas Kritis selalu dijadwalkan lebih dulu sebelum bagian lainnya.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handlePrepareNewWeek}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Siapkan Minggu Baru
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {ro && existingForWeek && (
+              <button
+                type="button"
+                onClick={handleEditCurrentWeek}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Edit Jadwal
+              </button>
+            )}
+            {!ro && dashboard.replaceScheduleId && existingForWeek && (
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+                Batal Edit
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handlePrepareNewWeek}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Siapkan Minggu Baru
+            </button>
+          </div>
         </div>
 
         {ro && existingForWeek && (
           <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
-            <strong>Mode Read-Only:</strong> Jadwal minggu ini sudah tersimpan. Edit melalui menu <strong>Histori</strong> atau klik <strong>Siapkan Minggu Baru</strong>.
+            <strong>Mode Read-Only:</strong> Jadwal minggu ini sudah tersimpan. Klik <strong>Edit Jadwal</strong> untuk mengubah minggu ini, atau <strong>Siapkan Minggu Baru</strong> untuk menambah jadwal minggu baru.
           </div>
         )}
 
@@ -558,15 +605,19 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           <div
             className={`rounded-lg border p-3.5 ${
               isCurActual
-                ? 'border-emerald-300 bg-emerald-50/60'
+                ? 'border-emerald-300 bg-emerald-50/75'
                 : isNxtActual
-                ? 'border-blue-300 bg-blue-50/60'
+                ? 'border-sky-300 bg-sky-50/75'
                 : 'border-slate-200 bg-slate-50'
             }`}
           >
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="text-[11px] font-bold text-slate-500">Tahun &amp; Week Number</span>
-              <span className="text-[11px] font-bold text-blue-900">
+              <span
+                className={`text-[11px] font-bold ${
+                  isCurActual ? 'text-emerald-800' : isNxtActual ? 'text-sky-800' : 'text-blue-900'
+                }`}
+              >
                 {isCurActual
                   ? `Minggu Ini (W#${actual.week})`
                   : isNxtActual
@@ -575,22 +626,34 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={2020}
-                max={2099}
+              <select
                 value={dashboard.year}
-                onChange={(e) => loadWeek(dashboard.weekNumber, Math.min(2099, Math.max(2020, parseInt(e.target.value, 10) || actual.year)))}
-                className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center text-sm font-bold font-mono-data"
-              />
-              <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white p-0.5">
+                onChange={(e) => loadWeek(dashboard.weekNumber, parseInt(e.target.value, 10) || actual.year)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-bold font-mono-data tabular-nums"
+                aria-label="Pilih Tahun"
+              >
+                {selectableYears.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+              <div
+                className={`inline-flex items-center rounded-lg border p-0.5 ${
+                  isCurActual
+                    ? 'border-emerald-400 bg-emerald-100/80'
+                    : isNxtActual
+                    ? 'border-sky-400 bg-sky-100/80'
+                    : 'border-slate-300 bg-white'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => {
                     const p = stepWeekPair(dashboard.weekNumber, dashboard.year, -1);
                     loadWeek(p.week, p.year);
                   }}
-                  className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                  className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-white/80"
                 >
                   −
                 </button>
@@ -600,7 +663,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   max={53}
                   value={dashboard.weekNumber}
                   onChange={(e) => loadWeek(Math.min(53, Math.max(1, parseInt(e.target.value, 10) || 1)), dashboard.year)}
-                  className="w-12 bg-transparent text-center text-sm font-extrabold font-mono-data focus:outline-none"
+                  className="w-12 bg-transparent text-center text-sm font-extrabold font-mono-data tabular-nums focus:outline-none"
                 />
                 <button
                   type="button"
@@ -608,7 +671,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     const p = stepWeekPair(dashboard.weekNumber, dashboard.year, 1);
                     loadWeek(p.week, p.year);
                   }}
-                  className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                  className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-white/80"
                 >
                   +
                 </button>
@@ -825,120 +888,139 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </table>
         </div>
 
-        {/* Special Assignments & Leave Panel */}
-        <div className="mt-4 rounded-lg border border-teal-200 bg-teal-50/50 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-bold text-teal-950">Penugasan Khusus &amp; Cuti / Izin Teknisi</h3>
-              <p className="text-[11px] text-teal-800">
-                Teknisi yang ditugaskan khusus atau cuti/izin dikeluarkan dari rotasi reguler dan bisa diisi pengganti otomatis.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={ro}
-                onClick={copyLastWeekSpecials}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                Salin Tugas Minggu Lalu
-              </button>
-              <button
-                type="button"
-                disabled={ro}
-                onClick={() => {
-                  setEditingSa(null);
-                  setSaModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-40"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Tambah Tugas Khusus / Cuti
-              </button>
-            </div>
-          </div>
-
-          {dashboard.specialAssignments.length === 0 ? (
-            <div className="mt-2.5 text-xs italic text-slate-500">
-              Belum ada penugasan khusus atau cuti/izin pada minggu ini.
-            </div>
-          ) : (
-            <div className="mt-3 space-y-2">
-              {dashboard.specialAssignments.map((sa) => {
-                const t = state.technicians.find((x) => x.uid === sa.techUid);
-                const d = state.departments.find((x) => x.id === sa.deptId);
-                const prog = sa.startWeek
-                  ? Math.max(1, getWeekDiff(sa.startWeek, sa.startYear, dashboard.weekNumber, dashboard.year) + 1)
-                  : 1;
-                const timeInfo =
-                  sa.kind === 'leave'
-                    ? sa.leaveReason || 'Cuti / Izin'
-                    : sa.mode === 'shift'
-                    ? formatCompactShiftLabel(state.shifts.find((s) => s.id === sa.shiftId))
-                    : `${sa.manualLabel || 'Tugas Khusus'} (${sa.manualStart}-${sa.manualEnd})`;
-                const repName =
-                  sa.replacementTechUid && sa.replacementTechUid !== 'auto'
-                    ? state.technicians.find((x) => x.uid === sa.replacementTechUid)?.name || '-'
-                    : 'Otomatis';
-
-                return (
-                  <div
-                    key={sa.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
-                      <span className="font-bold text-teal-900">
-                        {sa.kind === 'leave' ? 'Cuti/Izin' : 'Tugas Khusus'}
-                      </span>
-                      <span>·</span>
-                      <strong className="text-slate-900">{t?.name || '-'}</strong>
-                      <span>→</span>
-                      <span className="font-semibold text-blue-900">
-                        {sa.kind === 'leave' ? 'Off Kerja' : `${d?.building || ''} · ${d?.name || '-'}`}
-                      </span>
-                      <span>·</span>
-                      <span className="font-mono-data">{timeInfo}</span>
-                      <span>·</span>
-                      <span className="font-mono-data">
-                        Minggu {prog}/{sa.durationWeeks}
-                      </span>
-                      {sa.needReplacement && (
-                        <>
-                          <span>·</span>
-                          <span className="font-semibold text-blue-700">Pengganti: {repName}</span>
-                        </>
-                      )}
-                      {sa.note && <span className="italic text-slate-500">({sa.note})</span>}
-                    </div>
-                    {!ro && (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingSa(sa);
-                            setSaModalOpen(true);
-                          }}
-                          className="rounded border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSpecial(sa.id)}
-                          className="rounded p-1 text-red-600 hover:bg-red-50"
-                          title="Hapus"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+        {/* Special Assignments & Leave Checkbox Toggle */}
+        <div className="mt-4">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-teal-950 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showSpecialPanel}
+              onChange={(e) => setShowSpecialPanel(e.target.checked)}
+              className="h-4 w-4 accent-teal-700"
+            />
+            <span>Penugasan Khusus &amp; Cuti / Izin Teknisi</span>
+            {dashboard.specialAssignments.length > 0 && (
+              <span className="font-mono-data text-[11px] font-bold text-teal-700">
+                ({dashboard.specialAssignments.length} aktif)
+              </span>
+            )}
+          </label>
         </div>
+
+        {showSpecialPanel && (
+          <div className="mt-3 rounded-lg border border-teal-200 bg-teal-50/50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-teal-950">Penugasan Khusus &amp; Cuti / Izin Teknisi</h3>
+                <p className="text-[11px] text-teal-800">
+                  Teknisi yang ditugaskan khusus atau cuti/izin dikeluarkan dari rotasi reguler dan bisa diisi pengganti otomatis.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={ro}
+                  onClick={copyLastWeekSpecials}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Salin Tugas Minggu Lalu
+                </button>
+                <button
+                  type="button"
+                  disabled={ro}
+                  onClick={() => {
+                    setEditingSa(null);
+                    setSaModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Tugas Khusus / Cuti
+                </button>
+              </div>
+            </div>
+
+            {dashboard.specialAssignments.length === 0 ? (
+              <div className="mt-2.5 text-xs italic text-slate-500">
+                Belum ada penugasan khusus atau cuti/izin pada minggu ini.
+              </div>
+            ) : (
+              <div className="mt-3 space-y-2">
+                {dashboard.specialAssignments.map((sa) => {
+                  const t = state.technicians.find((x) => x.uid === sa.techUid);
+                  const d = state.departments.find((x) => x.id === sa.deptId);
+                  const prog = sa.startWeek
+                    ? Math.max(1, getWeekDiff(sa.startWeek, sa.startYear, dashboard.weekNumber, dashboard.year) + 1)
+                    : 1;
+                  const timeInfo =
+                    sa.kind === 'leave'
+                      ? sa.leaveReason || 'Cuti / Izin'
+                      : sa.mode === 'shift'
+                      ? formatCompactShiftLabel(state.shifts.find((s) => s.id === sa.shiftId))
+                      : `${sa.manualLabel || 'Tugas Khusus'} (${sa.manualStart}-${sa.manualEnd})`;
+                  const repName =
+                    sa.replacementTechUid && sa.replacementTechUid !== 'auto'
+                      ? state.technicians.find((x) => x.uid === sa.replacementTechUid)?.name || '-'
+                      : 'Otomatis';
+
+                  return (
+                    <div
+                      key={sa.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                        <span className="font-bold text-teal-900">
+                          {sa.kind === 'leave' ? 'Cuti/Izin' : 'Tugas Khusus'}
+                        </span>
+                        <span>·</span>
+                        <strong className="text-slate-900">{t?.name || '-'}</strong>
+                        <span>→</span>
+                        <span className="font-semibold text-blue-900">
+                          {sa.kind === 'leave' ? 'Off Kerja' : `${d?.building || ''} · ${d?.name || '-'}`}
+                        </span>
+                        <span>·</span>
+                        <span className="font-mono-data">{timeInfo}</span>
+                        <span>·</span>
+                        <span className="font-mono-data">
+                          Minggu {prog}/{sa.durationWeeks}
+                        </span>
+                        {sa.needReplacement && (
+                          <>
+                            <span>·</span>
+                            <span className="font-semibold text-blue-700">Pengganti: {repName}</span>
+                          </>
+                        )}
+                        {sa.note && <span className="italic text-slate-500">({sa.note})</span>}
+                      </div>
+                      {!ro && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSa(sa);
+                              setSaModalOpen(true);
+                            }}
+                            className="rounded border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSpecial(sa.id)}
+                            className="rounded p-1 text-red-600 hover:bg-red-50"
+                            title="Hapus"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Action Footer */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
@@ -1053,6 +1135,38 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </div>
         </div>
 
+        {/* Output Display Visibility Checkboxes */}
+        <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs">
+          <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap">Tampilan Keterangan Output:</span>
+          <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={displayOptions.showRangkap}
+              onChange={(e) => updateDisplayOptions({ showRangkap: e.target.checked })}
+              className="h-3.5 w-3.5 accent-blue-700"
+            />
+            <span>Keterangan Rangkap</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={displayOptions.showRotationAndMeta}
+              onChange={(e) => updateDisplayOptions({ showRotationAndMeta: e.target.checked })}
+              className="h-3.5 w-3.5 accent-blue-700"
+            />
+            <span>Posisi Rotasi &amp; Atribut (Lintas / Fix / Backup)</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 font-semibold text-amber-900 cursor-pointer whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={displayOptions.showSwapStatus}
+              onChange={(e) => updateDisplayOptions({ showSwapStatus: e.target.checked })}
+              className="h-3.5 w-3.5 accent-amber-600"
+            />
+            <span>Status Tukar Shift (⇄)</span>
+          </label>
+        </div>
+
         {/* Summary Metrics */}
         {activeSchedule && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
@@ -1118,10 +1232,25 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
-                <span className="rounded-md bg-[#eef3fa] border border-slate-200 px-3 py-1 text-xs font-bold font-mono-data text-slate-800">
-                  Week #{activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber} (
-                  {activeSchedule ? activeSchedule.year : dashboard.year})
-                </span>
+                {(() => {
+                  const outW = activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber;
+                  const outY = activeSchedule ? activeSchedule.year : dashboard.year;
+                  const isOutCur = outW === actual.week && outY === actual.year;
+                  const isOutNxt = outW === nextActual.week && outY === nextActual.year;
+                  return (
+                    <span
+                      className={`rounded-md border px-3 py-1 text-xs font-bold font-mono-data tabular-nums ${
+                        isOutCur
+                          ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                          : isOutNxt
+                            ? 'bg-sky-100 border-sky-300 text-sky-900'
+                            : 'bg-[#eef3fa] border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      Week #{outW} ({outY})
+                    </span>
+                  );
+                })()}
                 <button
                   type="button"
                   disabled={activeHistIdx === -1 || activeHistIdx >= sortedHistoryAsc.length - 1}
@@ -1147,6 +1276,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             state={state}
             outputMode={outputMode}
             techFilterUid={techFilterUid}
+            displayOptions={displayOptions}
             canQuickEdit={Boolean(activeSchedule)}
             onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
               shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
@@ -1238,11 +1368,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         schedule={activeSchedule}
         state={state}
         outputMode={outputMode}
+        displayOptions={displayOptions}
         onChangeMode={onChangeOutputMode}
         onDownload={async () => {
           if (!activeSchedule) return;
           if (exportPreviewType === 'excel') {
-            await exportScheduleToExcel(activeSchedule, state, outputMode);
+            await exportScheduleToExcel(activeSchedule, state, outputMode, displayOptions);
             onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
           } else if (exportAreaRef.current) {
             await exportElementToPng(
@@ -1253,42 +1384,6 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           }
         }}
       />
-
-      <Modal
-        open={replacePromptOpen}
-        onClose={() => setReplacePromptOpen(false)}
-        title="Jadwal Minggu Ini Sudah Ada"
-        size="sm"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setReplacePromptOpen(false)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              Batal
-            </button>
-            <button
-              type="button"
-              onClick={handlePrepareNextWeek}
-              className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900"
-            >
-              Siapkan Minggu Depan
-            </button>
-            <button
-              type="button"
-              onClick={handleReplaceCurrentWeek}
-              className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
-            >
-              Edit / Ganti Minggu Ini
-            </button>
-          </>
-        }
-      >
-        <p className="text-xs text-slate-700 leading-relaxed">
-          Jadwal untuk <strong>W#{actual.week}/{actual.year}</strong> sudah tersimpan. Apakah Anda ingin mengedit ulang jadwal minggu ini atau langsung menyiapkan minggu berikutnya?
-        </p>
-      </Modal>
     </div>
   );
 };

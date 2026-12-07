@@ -1,6 +1,6 @@
 import React from 'react';
 import { Pencil } from 'lucide-react';
-import type { AppState, OutputMode, ScheduleRecord } from '../types/schedule';
+import type { AppState, OutputDisplayOptions, OutputMode, ScheduleRecord } from '../types/schedule';
 import {
   buildMatrixRowRuns,
   buildModeDeptStructure,
@@ -15,6 +15,7 @@ interface OutputTableProps {
   state: AppState;
   outputMode: OutputMode;
   techFilterUid?: string;
+  displayOptions?: OutputDisplayOptions;
   canQuickEdit?: boolean;
   onQuickEditSlot?: (deptId: string, shiftId: string | null, deptLabel: string, shiftLabel: string) => void;
 }
@@ -24,6 +25,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
   state,
   outputMode,
   techFilterUid = '',
+  displayOptions,
   canQuickEdit = false,
   onQuickEditSlot,
 }) => {
@@ -200,7 +202,14 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                       >
                         <div className="space-y-1">
                           {visibleAsgs.map((a) => {
-                            const info = formatAssignmentTags(a, primaryDept?.id || '', schedule, state, run.span);
+                            const info = formatAssignmentTags(
+                              a,
+                              primaryDept?.id || '',
+                              schedule,
+                              state,
+                              run.span,
+                              displayOptions
+                            );
                             return (
                               <div key={a.slotId} className="text-[11px] xl:text-xs leading-snug">
                                 <div className="font-semibold text-slate-800">
@@ -286,58 +295,122 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                   </tr>
                 );
               }
+
+              // Flatten rows within this shift group so adjacent same-tech cells (e.g. cross-building rangkap) can merge vertically
+              const flatRows: {
+                key: string;
+                firstS: boolean;
+                firstB: boolean;
+                firstD: boolean;
+                bSpan: number;
+                dSpan: number;
+                building: string;
+                deptId: string;
+                deptName: string;
+                asg: (typeof sg.buildingBlocks)[number]['deptBlocks'][number]['assigned'][number] | null;
+                techSig: string | null;
+              }[] = [];
+
               let firstS = true;
-              return sg.buildingBlocks.map((bb) => {
+              sg.buildingBlocks.forEach((bb) => {
                 let firstB = true;
-                return bb.deptBlocks.map((db) => {
+                bb.deptBlocks.forEach((db) => {
                   let firstD = true;
                   const rows = db.assigned.length ? db.assigned : [null];
-                  return rows.map((a, idx) => {
-                    const dim = a && techFilterUid && !matchesFilter(a.techUid);
-                    const info = a ? formatAssignmentTags(a, db.dept.id, schedule, state) : null;
-                    const row = (
-                      <tr
-                        key={`${sg.shiftMeta.key}-${bb.building}-${db.dept.id}-${idx}`}
-                        className={`${band} ${info?.isSwapped ? 'bg-amber-50/85' : ''} ${dim ? 'opacity-30' : ''}`}
-                      >
-                        {firstS && (
-                          <td rowSpan={sg.rowSpan} className="border border-slate-200/90 px-2.5 py-2">
-                            <span
-                              className="inline-block rounded-md px-2 py-1 text-[11px] font-bold font-mono-data leading-tight"
-                              style={{
-                                backgroundColor: `${sg.shiftMeta.color}14`,
-                                color: sg.shiftMeta.color,
-                                border: `1px solid ${sg.shiftMeta.color}38`,
-                              }}
-                            >
-                              {sg.shiftMeta.label}
-                            </span>
-                          </td>
-                        )}
-                        {firstB && (
-                          <td rowSpan={bb.rowSpan} className="border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800">
-                            {bb.building}
-                          </td>
-                        )}
-                        {firstD && (
-                          <td rowSpan={db.rowSpan} className="border border-slate-200/90 px-2.5 py-2 font-semibold text-slate-800">
-                            {db.dept.name}
-                          </td>
-                        )}
-                        <td className="border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800">
-                          {info ? `${info.prefix}${info.techName}` : <span className="italic text-slate-400">Belum ada teknisi</span>}
-                        </td>
-                        <td className="border border-slate-200/90 px-2.5 py-2 text-xs text-slate-600">
-                          {info && info.tags.length ? info.tags.join(' · ') : '-'}
-                        </td>
-                      </tr>
-                    );
+                  rows.forEach((a, idx) => {
+                    flatRows.push({
+                      key: `${sg.shiftMeta.key}-${bb.building}-${db.dept.id}-${idx}`,
+                      firstS,
+                      firstB,
+                      firstD,
+                      bSpan: bb.rowSpan,
+                      dSpan: db.rowSpan,
+                      building: bb.building,
+                      deptId: db.dept.id,
+                      deptName: db.dept.name,
+                      asg: a,
+                      techSig: a ? a.techUid : null,
+                    });
                     firstS = false;
                     firstB = false;
                     firstD = false;
-                    return row;
                   });
                 });
+              });
+
+              const techRowSpans = flatRows.map(() => 0);
+              let rIdx = 0;
+              while (rIdx < flatRows.length) {
+                const sig = flatRows[rIdx].techSig;
+                if (!sig) {
+                  techRowSpans[rIdx] = 1;
+                  rIdx++;
+                  continue;
+                }
+                let j = rIdx + 1;
+                while (j < flatRows.length && flatRows[j].techSig === sig) j++;
+                techRowSpans[rIdx] = j - rIdx;
+                rIdx = j;
+              }
+
+              return flatRows.map((fr, idx) => {
+                const dim = fr.asg && techFilterUid && !matchesFilter(fr.asg.techUid);
+                const tSpan = techRowSpans[idx];
+                const info = fr.asg
+                  ? formatAssignmentTags(
+                      fr.asg,
+                      fr.deptId,
+                      schedule,
+                      state,
+                      tSpan > 1 ? tSpan : 1,
+                      displayOptions
+                    )
+                  : null;
+                return (
+                  <tr
+                    key={fr.key}
+                    className={`${band} ${info?.isSwapped ? 'bg-amber-50/85' : ''} ${dim ? 'opacity-30' : ''}`}
+                  >
+                    {fr.firstS && (
+                      <td rowSpan={sg.rowSpan} className="border border-slate-200/90 px-2.5 py-2">
+                        <span
+                          className="inline-block rounded-md px-2 py-1 text-[11px] font-bold font-mono-data leading-tight"
+                          style={{
+                            backgroundColor: `${sg.shiftMeta.color}14`,
+                            color: sg.shiftMeta.color,
+                            border: `1px solid ${sg.shiftMeta.color}38`,
+                          }}
+                        >
+                          {sg.shiftMeta.label}
+                        </span>
+                      </td>
+                    )}
+                    {fr.firstB && (
+                      <td rowSpan={fr.bSpan} className="border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800">
+                        {fr.building}
+                      </td>
+                    )}
+                    {fr.firstD && (
+                      <td rowSpan={fr.dSpan} className="border border-slate-200/90 px-2.5 py-2 font-semibold text-slate-800">
+                        {fr.deptName}
+                      </td>
+                    )}
+                    {tSpan > 0 && (
+                      <>
+                        <td rowSpan={tSpan} className="border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800 align-middle">
+                          {info ? (
+                            `${info.prefix}${info.techName}`
+                          ) : (
+                            <span className="italic text-slate-400">Belum ada teknisi</span>
+                          )}
+                        </td>
+                        <td rowSpan={tSpan} className="border border-slate-200/90 px-2.5 py-2 text-xs text-slate-600 align-middle">
+                          {info && info.tags.length ? info.tags.join(' · ') : '-'}
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                );
               });
             })}
           </tbody>
@@ -378,7 +451,9 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                 const rows = sb.assigned.length ? sb.assigned : [null];
                 return rows.map((a, aIdx) => {
                   const dim = a && techFilterUid && !matchesFilter(a.techUid);
-                  const info = a ? formatAssignmentTags(a, db.dept.id, schedule, state) : null;
+                  const info = a
+                    ? formatAssignmentTags(a, db.dept.id, schedule, state, 1, displayOptions)
+                    : null;
                   const row = (
                     <tr
                       key={`${bg.building}-${db.dept.id}-${sb.key}-${aIdx}`}

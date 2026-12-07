@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
-import { stepWeekPair } from '../utils/dates';
+import { getActualWeekInfo, stepWeekPair } from '../utils/dates';
 
 interface WeekNavigatorProps {
   week: number;
@@ -8,6 +8,7 @@ interface WeekNavigatorProps {
   onChange: (next: { week: number; year: number }) => void;
   dashboardWeek: number;
   dashboardYear: number;
+  availableYears?: number[];
   showAllToggle?: boolean;
   showAll?: boolean;
   onToggleShowAll?: (all: boolean) => void;
@@ -21,18 +22,42 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
   onChange,
   dashboardWeek,
   dashboardYear,
+  availableYears,
   showAllToggle = false,
   showAll = false,
   onToggleShowAll,
   hasSavedSchedule,
   label = 'Navigasi Minggu',
 }) => {
+  const actual = getActualWeekInfo();
+  const nextActual = stepWeekPair(actual.week, actual.year, 1);
+  const isCurrentWeek = !showAll && week === actual.week && year === actual.year;
+  const isNextWeek = !showAll && week === nextActual.week && year === nextActual.year;
   const isDifferentFromDash = showAll || week !== dashboardWeek || year !== dashboardYear;
+
+  const yearOptions = useMemo(() => {
+    const set = new Set<number>([
+      actual.year - 1,
+      actual.year,
+      actual.year + 1,
+      actual.year + 2,
+      dashboardYear,
+      year,
+      ...(availableYears || []),
+    ]);
+    return [...set].filter((y) => Number.isFinite(y) && y >= 2020 && y <= 2099).sort((a, b) => a - b);
+  }, [availableYears, actual.year, dashboardYear, year]);
 
   const handleStep = (delta: -1 | 1) => {
     if (showAll && onToggleShowAll) onToggleShowAll(false);
     onChange(stepWeekPair(week, year, delta));
   };
+
+  const boxTone = isCurrentWeek
+    ? 'border-emerald-400 bg-emerald-50 text-emerald-950'
+    : isNextWeek
+      ? 'border-sky-400 bg-sky-50 text-sky-950'
+      : 'border-slate-300 bg-white text-slate-900';
 
   return (
     <div className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
@@ -51,35 +76,49 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
 
-        <div className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2 font-mono-data tabular-nums shrink-0">
-          <span className="text-[11px] font-bold text-blue-900">W#</span>
+        <div
+          className={`inline-flex h-7 items-center gap-1 rounded border px-2 font-mono-data tabular-nums shrink-0 transition-colors ${boxTone}`}
+          title={isCurrentWeek ? 'Minggu Ini' : isNextWeek ? 'Minggu Depan' : undefined}
+        >
+          <span
+            className={`text-[11px] font-bold ${
+              isCurrentWeek ? 'text-emerald-800' : isNextWeek ? 'text-sky-800' : 'text-blue-900'
+            }`}
+          >
+            W#
+          </span>
           <input
             type="number"
             min={1}
             max={53}
             value={week}
+            disabled={showAll}
             onChange={(e) => {
               const v = Math.min(53, Math.max(1, parseInt(e.target.value, 10) || 1));
               if (showAll && onToggleShowAll) onToggleShowAll(false);
               onChange({ week: v, year });
             }}
-            className="w-10 text-center text-xs font-bold text-slate-900 focus:outline-none tabular-nums"
+            className={`w-10 bg-transparent text-center text-xs font-bold focus:outline-none tabular-nums ${
+              showAll ? 'opacity-45 cursor-not-allowed' : ''
+            }`}
             aria-label="Week Number"
           />
           <span className="text-slate-300">/</span>
-          <input
-            type="number"
-            min={2020}
-            max={2099}
+          <select
             value={year}
             onChange={(e) => {
               const y = Math.min(2099, Math.max(2020, parseInt(e.target.value, 10) || year));
-              if (showAll && onToggleShowAll) onToggleShowAll(false);
               onChange({ week, year: y });
             }}
-            className="w-12 text-center text-xs font-semibold text-slate-700 focus:outline-none tabular-nums"
-            aria-label="Tahun"
-          />
+            className="bg-transparent pr-0.5 text-xs font-semibold text-slate-800 focus:outline-none tabular-nums cursor-pointer"
+            aria-label="Pilih Tahun"
+          >
+            {yearOptions.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
         </div>
 
         <button
@@ -94,15 +133,27 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
 
       {typeof hasSavedSchedule === 'boolean' && (
         <span
-          className={`inline-block w-[104px] text-center text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+          className={`inline-block w-[112px] text-center text-[11px] font-semibold whitespace-nowrap shrink-0 ${
             showAll
               ? 'text-blue-800'
-              : hasSavedSchedule
+              : isCurrentWeek
                 ? 'text-emerald-700'
-                : 'text-slate-400'
+                : isNextWeek
+                  ? 'text-sky-700'
+                  : hasSavedSchedule
+                    ? 'text-emerald-700'
+                    : 'text-slate-400'
           }`}
         >
-          {showAll ? 'Semua Minggu' : hasSavedSchedule ? 'Tersimpan' : 'Blm Tersimpan'}
+          {showAll
+            ? `Semua (${year})`
+            : isCurrentWeek
+              ? 'Minggu Ini'
+              : isNextWeek
+                ? 'Minggu Depan'
+                : hasSavedSchedule
+                  ? 'Tersimpan'
+                  : 'Blm Tersimpan'}
         </span>
       )}
 
@@ -140,3 +191,4 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
     </div>
   );
 };
+

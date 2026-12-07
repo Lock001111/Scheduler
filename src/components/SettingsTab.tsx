@@ -752,6 +752,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               onChange={setSnapNav}
               dashboardWeek={dashboardWeek}
               dashboardYear={dashboardYear}
+              availableYears={[...new Set([...state.history.map((h) => h.year), dashboardYear])].sort((a, b) => a - b)}
               hasSavedSchedule={state.history.some((h) => h.weekNumber === snapNav.week && h.year === snapNav.year)}
               label="Cek Status Jadwal"
             />

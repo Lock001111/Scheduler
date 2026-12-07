@@ -1815,6 +1815,105 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
     });
   });
 
+  // E2. Default Non-Shift placement for unscheduled active Flexible technicians:
+  // Prioritize active buildings that currently have 0 technicians on Non-Shift.
+  const defaultNsDef =
+    stateRef.shifts.find((s) => isNonShiftObj(s) && s.isActive !== false) ||
+    stateRef.shifts.find((s) => isNonShiftObj(s));
+  if (defaultNsDef && activeDepts.length > 0) {
+    const flexTechs = stateRef.technicians
+      .filter((t) => t.isActive !== false && t.placementMode === 'flexible' && !usedUids.has(t.uid))
+      .sort((a, b) => (a.role === 'leader' ? 1 : b.role === 'leader' ? -1 : a.empId.localeCompare(b.empId)));
+
+    const activeBldgsForNs = [...new Set(activeDepts.map((d) => d.building))].sort((a, b) => {
+      const bw = getBuildingPriorityWeight(b, stateRef) - getBuildingPriorityWeight(a, stateRef);
+      return bw !== 0 ? bw : a.localeCompare(b);
+    });
+
+    const getNsShiftForBuilding = (bn: string): string => {
+      const bDepts = activeDepts.filter((d) => d.building === bn);
+      for (const d of bDepts) {
+        const found = (activeShiftsMap[d.id] || []).find((sid) => {
+          const sh = stateRef.shifts.find((s) => s.id === sid);
+          return isNonShiftObj(sh);
+        });
+        if (found) return found;
+      }
+      return defaultNsDef.id;
+    };
+
+    const countNsTechsInBuilding = (bn: string): number => {
+      const bDeptIds = new Set(activeDepts.filter((d) => d.building === bn).map((d) => d.id));
+      const techSet = new Set<string>();
+      baseAssignments.forEach((a) => {
+        if (!a.shiftId) return;
+        const aSh = stateRef.shifts.find((s) => s.id === a.shiftId);
+        if (!isNonShiftObj(aSh)) return;
+        if (a.buildingName === bn || bDeptIds.has(a.deptId)) {
+          techSet.add(a.techUid);
+        }
+      });
+      return techSet.size;
+    };
+
+    flexTechs.forEach((t) => {
+      if (activeBldgsForNs.length === 0) return;
+      const rankedBldgs = [...activeBldgsForNs].sort((a, b) => {
+        const cntA = countNsTechsInBuilding(a);
+        const cntB = countNsTechsInBuilding(b);
+        const emptyA = cntA === 0 ? 0 : 1;
+        const emptyB = cntB === 0 ? 0 : 1;
+        if (emptyA !== emptyB) return emptyA - emptyB;
+        const homeA = t.homeBuilding && t.homeBuilding !== 'ALL' && a === t.homeBuilding ? 0 : 1;
+        const homeB = t.homeBuilding && t.homeBuilding !== 'ALL' && b === t.homeBuilding ? 0 : 1;
+        if (homeA !== homeB) return homeA - homeB;
+        if (cntA !== cntB) return cntA - cntB;
+        return getBuildingPriorityWeight(b, stateRef) - getBuildingPriorityWeight(a, stateRef);
+      });
+
+      const targetBn = rankedBldgs[0];
+      const nsSid = getNsShiftForBuilding(targetBn);
+      const bDepts = activeDepts
+        .filter((d) => d.building === targetBn)
+        .sort((a, b) => (a.order || 999) - (b.order || 999));
+      if (!bDepts.length) return;
+
+      usedUids.add(t.uid);
+      const isCross = Boolean(t.homeBuilding && t.homeBuilding !== 'ALL' && t.homeBuilding !== targetBn);
+
+      if (isBuildingMerged(targetBn, stateRef)) {
+        pushAssignment({
+          deptId: bDepts[0].id,
+          shiftId: nsSid,
+          techUid: t.uid,
+          isFlexible: true,
+          isMergedBuildingSlot: true,
+          buildingName: targetBn,
+          isCrossBuilding: isCross,
+          logicalShiftGroup: 'nonshift',
+        });
+        return;
+      }
+
+      const explicitNsDepts = bDepts.filter((d) => (activeShiftsMap[d.id] || []).includes(nsSid));
+      const targetDepts = (explicitNsDepts.length > 0 ? explicitNsDepts : bDepts).filter(
+        (d) => getRemainingMaxForDeptShift(d, nsSid) > 0
+      );
+      const isMulti = targetDepts.length > 1;
+      targetDepts.forEach((d) => {
+        pushAssignment({
+          deptId: d.id,
+          shiftId: nsSid,
+          techUid: t.uid,
+          isFlexible: true,
+          isRangkap: isMulti,
+          isCrossBuilding: isCross,
+          logicalShiftGroup: 'nonshift',
+        });
+      });
+    });
+  }
+
   // F. Place Special Assignments (duty only; leave/cuti stays off working roster)
   specials.forEach((sa) => {
     if (sa.kind === 'leave') return;

@@ -10,6 +10,7 @@ import {
   isBuildingMerged,
 } from '../utils/scheduler';
 import { Modal } from './Modal';
+import { PaginationBar, type PageSizeOption } from './PaginationBar';
 import { WeekNavigator } from './WeekNavigator';
 
 interface HistoryTabProps {
@@ -56,15 +57,35 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   const actual = getActualWeekInfo();
   const nextActual = stepWeekPair(actual.week, actual.year, 1);
 
+  const availableYears = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...state.history.map((h) => h.year),
+          ...state.specialLogs.map((l) => l.startYear),
+          ...state.swapLogs.map((l) => l.year),
+          dashboardYear,
+          actual.year,
+        ]),
+      ].sort((a, b) => a - b),
+    [state.history, state.specialLogs, state.swapLogs, dashboardYear, actual.year]
+  );
+
   // Independent week navigators per table, seeded from Dashboard week on menu entry
   const [histNav, setHistNav] = useState({ week: dashboardWeek, year: dashboardYear });
-  const [histShowAll, setHistShowAll] = useState(false);
+  const [histShowAll, setHistShowAll] = useState(true);
+  const [histPage, setHistPage] = useState(1);
+  const [histPageSize, setHistPageSize] = useState<PageSizeOption>(10);
 
   const [specialNav, setSpecialNav] = useState({ week: dashboardWeek, year: dashboardYear });
-  const [specialShowAll, setSpecialShowAll] = useState(false);
+  const [specialShowAll, setSpecialShowAll] = useState(true);
+  const [specialPage, setSpecialPage] = useState(1);
+  const [specialPageSize, setSpecialPageSize] = useState<PageSizeOption>(10);
 
   const [swapNav, setSwapNav] = useState({ week: dashboardWeek, year: dashboardYear });
-  const [swapShowAll, setSwapShowAll] = useState(false);
+  const [swapShowAll, setSwapShowAll] = useState(true);
+  const [swapPage, setSwapPage] = useState(1);
+  const [swapPageSize, setSwapPageSize] = useState<PageSizeOption>(10);
 
   // Detail modal state per section
   const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
@@ -84,9 +105,16 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   );
 
   const displayedHist = useMemo(() => {
-    if (histShowAll) return sortedHist;
+    if (histShowAll) return sortedHist.filter((h) => h.year === histNav.year);
     return sortedHist.filter((h) => h.weekNumber === histNav.week && h.year === histNav.year);
   }, [sortedHist, histShowAll, histNav]);
+
+  const totalHistPages = Math.max(1, Math.ceil(displayedHist.length / histPageSize));
+  const safeHistPage = Math.min(histPage, totalHistPages);
+  const paginatedHist = useMemo(() => {
+    const start = (safeHistPage - 1) * histPageSize;
+    return displayedHist.slice(start, start + histPageSize);
+  }, [displayedHist, safeHistPage, histPageSize]);
 
   const activeDetailSchedule = useMemo(
     () => (detailScheduleId ? state.history.find((h) => h.id === detailScheduleId) || null : null),
@@ -116,12 +144,14 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     }
 
     const map = new Map<string, SpecialLogEntry[]>();
-    rev.forEach((l) => {
-      const k = `${l.startYear}-${l.startWeek}`;
-      const list = map.get(k);
-      if (list) list.push(l);
-      else map.set(k, [l]);
-    });
+    rev
+      .filter((l) => l.startYear === specialNav.year)
+      .forEach((l) => {
+        const k = `${l.startYear}-${l.startWeek}`;
+        const list = map.get(k);
+        if (list) list.push(l);
+        else map.set(k, [l]);
+      });
 
     const groups: WeeklySpecialGroup[] = [];
     map.forEach((entries, key) => {
@@ -145,6 +175,13 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     return groups.sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber);
   }, [state.specialLogs, state.history, state.scheduleSpanConfig, state.shifts, specialShowAll, specialNav, actual.week, actual.year]);
 
+  const totalSpecialPages = Math.max(1, Math.ceil(specialWeeklyGroups.length / specialPageSize));
+  const safeSpecialPage = Math.min(specialPage, totalSpecialPages);
+  const paginatedSpecialGroups = useMemo(() => {
+    const start = (safeSpecialPage - 1) * specialPageSize;
+    return specialWeeklyGroups.slice(start, start + specialPageSize);
+  }, [specialWeeklyGroups, safeSpecialPage, specialPageSize]);
+
   const activeDetailSpecialGroup = useMemo(
     () => (detailSpecialGroupKey ? specialWeeklyGroups.find((g) => g.key === detailSpecialGroupKey) || null : null),
     [detailSpecialGroupKey, specialWeeklyGroups]
@@ -153,7 +190,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   const swapWeeklyGroups = useMemo<WeeklySwapGroup[]>(() => {
     const rev = [...state.swapLogs].reverse();
     const filtered = swapShowAll
-      ? rev
+      ? rev.filter((l) => l.year === swapNav.year)
       : rev.filter((l) => l.weekNumber === swapNav.week && l.year === swapNav.year);
 
     const map = new Map<string, SwapLogEntry[]>();
@@ -188,6 +225,13 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
 
     return groups.sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber);
   }, [state.swapLogs, state.history, state.scheduleSpanConfig, state.shifts, swapShowAll, swapNav]);
+
+  const totalSwapPages = Math.max(1, Math.ceil(swapWeeklyGroups.length / swapPageSize));
+  const safeSwapPage = Math.min(swapPage, totalSwapPages);
+  const paginatedSwapGroups = useMemo(() => {
+    const start = (safeSwapPage - 1) * swapPageSize;
+    return swapWeeklyGroups.slice(start, start + swapPageSize);
+  }, [swapWeeklyGroups, safeSwapPage, swapPageSize]);
 
   const activeDetailSwapGroup = useMemo(
     () => (detailSwapGroupKey ? swapWeeklyGroups.find((g) => g.key === detailSwapGroupKey) || null : null),
@@ -302,7 +346,10 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Histori Jadwal Mingguan</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              Histori Jadwal Mingguan
+              {histShowAll ? ` (Semua Minggu ${histNav.year})` : ` (W#${histNav.week}/${histNav.year})`}
+            </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Dikelompokkan per minggu agar ringkas. Klik baris minggu atau <strong>Lihat Detail</strong> untuk rincian jam kerja, tugas/cuti, dan aksi jadwal.
             </p>
@@ -311,12 +358,19 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
             <WeekNavigator
               week={histNav.week}
               year={histNav.year}
-              onChange={setHistNav}
+              onChange={(next) => {
+                setHistNav(next);
+                setHistPage(1);
+              }}
               dashboardWeek={dashboardWeek}
               dashboardYear={dashboardYear}
+              availableYears={availableYears}
               showAllToggle
               showAll={histShowAll}
-              onToggleShowAll={setHistShowAll}
+              onToggleShowAll={(all) => {
+                setHistShowAll(all);
+                setHistPage(1);
+              }}
               hasSavedSchedule={histHasSaved}
             />
             <button
@@ -344,16 +398,16 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </tr>
             </thead>
             <tbody>
-              {displayedHist.length === 0 ? (
+              {paginatedHist.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
                     {histShowAll
-                      ? 'Belum ada histori jadwal tersimpan.'
+                      ? `Belum ada histori jadwal tersimpan pada tahun ${histNav.year}.`
                       : `Belum ada histori jadwal tersimpan pada W#${histNav.week}/${histNav.year}. Klik "Semua Minggu" atau geser navigasi minggu di atas.`}
                   </td>
                 </tr>
               ) : (
-                displayedHist.map((sch, idx) => {
+                paginatedHist.map((sch, idx) => {
                   const isCur = sch.weekNumber === actual.week && sch.year === actual.year;
                   const isNxt = sch.weekNumber === nextActual.week && sch.year === nextActual.year;
                   const isAct = sch.id === state.activeScheduleId;
@@ -364,21 +418,27 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                   const hasNote = Boolean(sch.generalNote?.trim() || Object.keys(sch.manualNotes || {}).length);
 
                   const rowBg = isCur
-                    ? 'bg-emerald-50/80 hover:bg-emerald-100/70'
+                    ? 'bg-emerald-50/75 hover:bg-emerald-100/70'
                     : isNxt
-                      ? 'bg-blue-50/70 hover:bg-blue-100/70'
+                      ? 'bg-sky-50/75 hover:bg-sky-100/70'
                       : idx % 2 === 0
                         ? 'bg-[#fbfcfe] hover:bg-blue-50/70'
                         : 'bg-[#eff4fa] hover:bg-blue-50/70';
 
+                  const weekCellBg = isCur
+                    ? 'bg-emerald-100/90 text-emerald-950'
+                    : isNxt
+                      ? 'bg-sky-100/90 text-sky-950'
+                      : 'text-blue-900';
+
                   return (
                     <tr key={sch.id} onClick={() => setDetailScheduleId(sch.id)} className={`cursor-pointer transition-colors ${rowBg}`}>
-                      <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
-                        <div className="font-bold font-mono-data text-blue-900">
+                      <td className={`border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap ${weekCellBg}`}>
+                        <div className="font-bold font-mono-data">
                           W#{sch.weekNumber}/{sch.year}
                         </div>
                         {(isCur || isNxt || isAct || sch.isCustomPeriod) && (
-                          <div className="text-[10px] font-semibold text-slate-600 mt-0.5">
+                          <div className="text-[10px] font-semibold mt-0.5">
                             {isCur ? 'Minggu Ini' : isNxt ? 'Minggu Depan' : isAct ? 'Dibuka' : 'Periode Khusus'}
                           </div>
                         )}
@@ -429,6 +489,14 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={displayedHist.length}
+          pageSize={histPageSize}
+          currentPage={safeHistPage}
+          onPageSizeChange={setHistPageSize}
+          onPageChange={setHistPage}
+          itemLabel="minggu"
+        />
       </section>
 
       {/* 2. Special Assignment & Leave Logs (Compact Weekly Summary + Detail Modal) */}
@@ -437,7 +505,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900">
               Log Histori Penugasan Khusus &amp; Cuti / Izin
-              {!specialShowAll && ` (W#${specialNav.week}/${specialNav.year})`}
+              {specialShowAll ? ` (Semua Minggu ${specialNav.year})` : ` (W#${specialNav.week}/${specialNav.year})`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Dikelompokkan per minggu agar ringkas. Klik baris minggu atau <strong>Lihat Detail</strong> untuk melihat seluruh entri penugasan khusus &amp; cuti.
@@ -446,12 +514,19 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           <WeekNavigator
             week={specialNav.week}
             year={specialNav.year}
-            onChange={setSpecialNav}
+            onChange={(next) => {
+              setSpecialNav(next);
+              setSpecialPage(1);
+            }}
             dashboardWeek={dashboardWeek}
             dashboardYear={dashboardYear}
+            availableYears={availableYears}
             showAllToggle
             showAll={specialShowAll}
-            onToggleShowAll={setSpecialShowAll}
+            onToggleShowAll={(all) => {
+              setSpecialShowAll(all);
+              setSpecialPage(1);
+            }}
             hasSavedSchedule={specialHasSaved}
           />
         </div>
@@ -470,58 +545,88 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </tr>
             </thead>
             <tbody>
-              {specialWeeklyGroups.length === 0 ? (
+              {paginatedSpecialGroups.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
                     {specialShowAll
-                      ? 'Belum ada log penugasan khusus atau cuti.'
+                      ? `Belum ada log penugasan khusus atau cuti pada tahun ${specialNav.year}.`
                       : `Tidak ada penugasan khusus atau cuti aktif pada W#${specialNav.week}/${specialNav.year}. Klik "Semua Minggu" untuk melihat seluruh histori.`}
                   </td>
                 </tr>
               ) : (
-                specialWeeklyGroups.map((g, gIdx) => (
-                  <tr
-                    key={g.key}
-                    onClick={() => setDetailSpecialGroupKey(g.key)}
-                    className={`cursor-pointer transition-colors ${
-                      gIdx % 2 === 0 ? 'bg-[#fbfcfe] hover:bg-blue-50/70' : 'bg-[#eff4fa] hover:bg-blue-50/70'
-                    }`}
-                  >
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-bold font-mono-data text-blue-900 whitespace-nowrap">
-                      W#{g.weekNumber}/{g.year}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-slate-700 font-medium">{g.periodLabel}</td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-bold text-slate-900">
-                      {g.entries.length} entri
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-semibold text-teal-800">
-                      {g.specialCount ? `${g.specialCount} tugas` : '-'}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-semibold text-rose-700">
-                      {g.leaveCount ? `${g.leaveCount} cuti` : '-'}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
-                      {g.activeCount > 0 ? `${g.activeCount} Aktif` : 'Selesai / Nonaktif'}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDetailSpecialGroupKey(g.key);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Lihat Detail
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                paginatedSpecialGroups.map((g, gIdx) => {
+                  const isCur = g.weekNumber === actual.week && g.year === actual.year;
+                  const isNxt = g.weekNumber === nextActual.week && g.year === nextActual.year;
+                  const rowBg = isCur
+                    ? 'bg-emerald-50/75 hover:bg-emerald-100/70'
+                    : isNxt
+                      ? 'bg-sky-50/75 hover:bg-sky-100/70'
+                      : gIdx % 2 === 0
+                        ? 'bg-[#fbfcfe] hover:bg-blue-50/70'
+                        : 'bg-[#eff4fa] hover:bg-blue-50/70';
+                  const weekCellBg = isCur
+                    ? 'bg-emerald-100/90 text-emerald-950'
+                    : isNxt
+                      ? 'bg-sky-100/90 text-sky-950'
+                      : 'text-blue-900';
+
+                  return (
+                    <tr
+                      key={g.key}
+                      onClick={() => setDetailSpecialGroupKey(g.key)}
+                      className={`cursor-pointer transition-colors ${rowBg}`}
+                    >
+                      <td className={`border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap ${weekCellBg}`}>
+                        <div className="font-bold font-mono-data">
+                          W#{g.weekNumber}/{g.year}
+                        </div>
+                        {(isCur || isNxt) && (
+                          <div className="text-[10px] font-semibold mt-0.5">
+                            {isCur ? 'Minggu Ini' : 'Minggu Depan'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-slate-700 font-medium">{g.periodLabel}</td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-bold text-slate-900">
+                        {g.entries.length} entri
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-semibold text-teal-800">
+                        {g.specialCount ? `${g.specialCount} tugas` : '-'}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-semibold text-rose-700">
+                        {g.leaveCount ? `${g.leaveCount} cuti` : '-'}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
+                        {g.activeCount > 0 ? `${g.activeCount} Aktif` : 'Selesai / Nonaktif'}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDetailSpecialGroupKey(g.key);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Lihat Detail
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={specialWeeklyGroups.length}
+          pageSize={specialPageSize}
+          currentPage={safeSpecialPage}
+          onPageSizeChange={setSpecialPageSize}
+          onPageChange={setSpecialPage}
+          itemLabel="minggu"
+        />
       </section>
 
       {/* 3. Swap Logs (Compact Weekly Summary + Detail Modal) */}
@@ -530,7 +635,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900">
               Log Histori Tukar Shift Teknisi
-              {!swapShowAll && ` (W#${swapNav.week}/${swapNav.year})`}
+              {swapShowAll ? ` (Semua Minggu ${swapNav.year})` : ` (W#${swapNav.week}/${swapNav.year})`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Dikelompokkan per minggu agar ringkas. Klik baris minggu atau <strong>Lihat Detail</strong> untuk melihat detail peserta pertukaran shift.
@@ -539,12 +644,19 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           <WeekNavigator
             week={swapNav.week}
             year={swapNav.year}
-            onChange={setSwapNav}
+            onChange={(next) => {
+              setSwapNav(next);
+              setSwapPage(1);
+            }}
             dashboardWeek={dashboardWeek}
             dashboardYear={dashboardYear}
+            availableYears={availableYears}
             showAllToggle
             showAll={swapShowAll}
-            onToggleShowAll={setSwapShowAll}
+            onToggleShowAll={(all) => {
+              setSwapShowAll(all);
+              setSwapPage(1);
+            }}
             hasSavedSchedule={swapHasSaved}
           />
         </div>
@@ -562,60 +674,90 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </tr>
             </thead>
             <tbody>
-              {swapWeeklyGroups.length === 0 ? (
+              {paginatedSwapGroups.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
                     {swapShowAll
-                      ? 'Belum ada transaksi tukar shift.'
+                      ? `Belum ada transaksi tukar shift pada tahun ${swapNav.year}.`
                       : `Belum ada transaksi tukar shift pada W#${swapNav.week}/${swapNav.year}. Klik "Semua Minggu" untuk melihat seluruh histori.`}
                   </td>
                 </tr>
               ) : (
-                swapWeeklyGroups.map((g, gIdx) => (
-                  <tr
-                    key={g.key}
-                    onClick={() => setDetailSwapGroupKey(g.key)}
-                    className={`cursor-pointer transition-colors ${
-                      gIdx % 2 === 0 ? 'bg-[#fbfcfe] hover:bg-blue-50/70' : 'bg-[#eff4fa] hover:bg-blue-50/70'
-                    }`}
-                  >
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-bold font-mono-data text-blue-900 whitespace-nowrap">
-                      W#{g.weekNumber}/{g.year}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-slate-700 font-medium">{g.periodLabel}</td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-bold text-slate-900">
-                      {g.entries.length}x tukar
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
-                      {g.participantCount} teknisi
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
-                      {[
-                        g.activeCount ? `${g.activeCount} Aktif` : '',
-                        g.cancelledCount ? `${g.cancelledCount} Dibatalkan` : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || '-'}
-                    </td>
-                    <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDetailSwapGroupKey(g.key);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Lihat Detail
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                paginatedSwapGroups.map((g, gIdx) => {
+                  const isCur = g.weekNumber === actual.week && g.year === actual.year;
+                  const isNxt = g.weekNumber === nextActual.week && g.year === nextActual.year;
+                  const rowBg = isCur
+                    ? 'bg-emerald-50/75 hover:bg-emerald-100/70'
+                    : isNxt
+                      ? 'bg-sky-50/75 hover:bg-sky-100/70'
+                      : gIdx % 2 === 0
+                        ? 'bg-[#fbfcfe] hover:bg-blue-50/70'
+                        : 'bg-[#eff4fa] hover:bg-blue-50/70';
+                  const weekCellBg = isCur
+                    ? 'bg-emerald-100/90 text-emerald-950'
+                    : isNxt
+                      ? 'bg-sky-100/90 text-sky-950'
+                      : 'text-blue-900';
+
+                  return (
+                    <tr
+                      key={g.key}
+                      onClick={() => setDetailSwapGroupKey(g.key)}
+                      className={`cursor-pointer transition-colors ${rowBg}`}
+                    >
+                      <td className={`border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap ${weekCellBg}`}>
+                        <div className="font-bold font-mono-data">
+                          W#{g.weekNumber}/{g.year}
+                        </div>
+                        {(isCur || isNxt) && (
+                          <div className="text-[10px] font-semibold mt-0.5">
+                            {isCur ? 'Minggu Ini' : 'Minggu Depan'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-slate-700 font-medium">{g.periodLabel}</td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-bold text-slate-900">
+                        {g.entries.length}x tukar
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
+                        {g.participantCount} teknisi
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
+                        {[
+                          g.activeCount ? `${g.activeCount} Aktif` : '',
+                          g.cancelledCount ? `${g.cancelledCount} Dibatalkan` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || '-'}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDetailSwapGroupKey(g.key);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Lihat Detail
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={swapWeeklyGroups.length}
+          pageSize={swapPageSize}
+          currentPage={safeSwapPage}
+          onPageSizeChange={setSwapPageSize}
+          onPageChange={setSwapPage}
+          itemLabel="minggu"
+        />
       </section>
 
       {/* Weekly Schedule Detail Pop-up */}

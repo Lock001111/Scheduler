@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import html2canvas from 'html2canvas';
-import type { AppState, OutputMode, ScheduleRecord } from '../types/schedule';
+import type { AppState, OutputDisplayOptions, OutputMode, ScheduleRecord } from '../types/schedule';
 import {
   buildMatrixRowRuns,
   buildModeDeptStructure,
@@ -15,7 +15,8 @@ import { buildTechTransitionLogs } from './transitions';
 export async function exportScheduleToExcel(
   schedule: ScheduleRecord,
   state: AppState,
-  outputMode: OutputMode
+  outputMode: OutputMode,
+  displayOptions?: OutputDisplayOptions
 ): Promise<void> {
   const fileName = `Jadwal_Shift_W${schedule.weekNumber}_${schedule.year}.xlsx`;
   const wb = new ExcelJS.Workbook();
@@ -144,7 +145,7 @@ export async function exportScheduleToExcel(
           const hBk = run.asgs.some((a) => a.isBackup);
           const hFx = run.asgs.some((a) => a.isFixed);
           const lines = run.asgs.map((a) => {
-            const info = formatAssignmentTags(a, run.depts[0]?.id || '', schedule, state, run.span);
+            const info = formatAssignmentTags(a, run.depts[0]?.id || '', schedule, state, run.span, displayOptions);
             return `${info.prefix}${info.techName}${info.tags.length ? ` (${info.tags.join(' · ')})` : ''}`;
           });
           maxL = Math.max(maxL, lines.length);
@@ -206,6 +207,8 @@ export async function exportScheduleToExcel(
           vi++;
           return;
         }
+        let runTechUid: string | null = null;
+        let runStartRow = cRow;
         sg.buildingBlocks.forEach((bb) => {
           const bs = cRow;
           bb.deptBlocks.forEach((db) => {
@@ -214,6 +217,12 @@ export async function exportScheduleToExcel(
               const bg = odd ? (vi % 2 ? 'FFF8FAFC' : 'FFFFFFFF') : vi % 2 ? 'FFE4EEFE' : 'FFEFF6FF';
               const r = ws.getRow(cRow);
               if (!a) {
+                if (runTechUid && cRow - 1 > runStartRow) {
+                  ws.mergeCells(runStartRow, 4, cRow - 1, 4);
+                  ws.mergeCells(runStartRow, 5, cRow - 1, 5);
+                }
+                runTechUid = null;
+                runStartRow = cRow + 1;
                 r.values = [jl, bb.building, db.dept.name, '(Belum ada teknisi)', '-'];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
@@ -222,7 +231,15 @@ export async function exportScheduleToExcel(
                   c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
                 });
               } else {
-                const inf = formatAssignmentTags(a, db.dept.id, schedule, state);
+                if (a.techUid !== runTechUid) {
+                  if (runTechUid && cRow - 1 > runStartRow) {
+                    ws.mergeCells(runStartRow, 4, cRow - 1, 4);
+                    ws.mergeCells(runStartRow, 5, cRow - 1, 5);
+                  }
+                  runTechUid = a.techUid;
+                  runStartRow = cRow;
+                }
+                const inf = formatAssignmentTags(a, db.dept.id, schedule, state, 1, displayOptions);
                 r.values = [jl, bb.building, db.dept.name, `${inf.prefix}${inf.techName}`, inf.tags.join(' | ') || '-'];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
@@ -243,6 +260,10 @@ export async function exportScheduleToExcel(
           });
           if (cRow - 1 > bs) ws.mergeCells(bs, 2, cRow - 1, 2);
         });
+        if (runTechUid && cRow - 1 > runStartRow) {
+          ws.mergeCells(runStartRow, 4, cRow - 1, 4);
+          ws.mergeCells(runStartRow, 5, cRow - 1, 5);
+        }
         if (cRow - 1 > ss) ws.mergeCells(ss, 1, cRow - 1, 1);
       });
       ws.columns = [{ width: 30 }, { width: 20 }, { width: 28 }, { width: 26 }, { width: 42 }];
@@ -270,7 +291,7 @@ export async function exportScheduleToExcel(
                   c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgc } };
                 });
               } else {
-                const inf = formatAssignmentTags(a, db.dept.id, schedule, state);
+                const inf = formatAssignmentTags(a, db.dept.id, schedule, state, 1, displayOptions);
                 r.values = [bg.building, dName, jl, `${inf.prefix}${inf.techName}`, inf.tags.join(' | ') || '-'];
                 r.eachCell((c, cn) => {
                   c.border = bThin;

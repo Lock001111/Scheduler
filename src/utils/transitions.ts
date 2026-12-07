@@ -203,11 +203,16 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
 
 export function buildTechFairnessStats(
   state: AppState,
-  targetPeriod?: { week: number; year: number } | null
+  targetPeriod?: { week?: number; year: number } | null
 ): TechFairnessStats[] {
   const transitions = buildTechTransitionLogs(state);
+  const matchesTargetPeriod = (weekNum: number, yr: number) => {
+    if (!targetPeriod) return true;
+    if (yr !== targetPeriod.year) return false;
+    return targetPeriod.week === undefined ? true : weekNum === targetPeriod.week;
+  };
   const schedules = targetPeriod
-    ? state.history.filter((sch) => sch.weekNumber === targetPeriod.week && sch.year === targetPeriod.year)
+    ? state.history.filter((sch) => matchesTargetPeriod(sch.weekNumber, sch.year))
     : state.history;
   return state.technicians
     .filter((t) => t.isActive !== false)
@@ -246,7 +251,7 @@ export function buildTechFairnessStats(
       (r) =>
         r.techUid === tech.uid &&
         r.shortRestHours !== null &&
-        (!targetPeriod || (r.weekNumber === targetPeriod.week && r.year === targetPeriod.year))
+        matchesTargetPeriod(r.weekNumber, r.year)
     ).length;
 
     return {
