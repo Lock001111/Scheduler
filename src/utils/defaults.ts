@@ -128,9 +128,9 @@ export function createDefaultState(): AppState {
   ];
 
   const buildingSettings = {
-    'Gedung A': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null },
-    'Gedung B': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null },
-    'Gedung C': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null },
+    'Gedung A': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null, priorityTier: 'priority' as PriorityTier },
+    'Gedung B': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null, priorityTier: 'critical' as PriorityTier },
+    'Gedung C': { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null, priorityTier: 'normal' as PriorityTier },
   };
 
   const shifts: ShiftDefinition[] = [
@@ -447,7 +447,7 @@ export function normalizeStateData(raw: unknown): AppState {
         : 'normal';
     const bName = dept.building || 'Gedung A';
     if (!buildingSettings[bName]) {
-      buildingSettings[bName] = { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null };
+      buildingSettings[bName] = { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null, priorityTier: tier };
     }
     return {
       id: dept.id || `dept-${Math.random().toString(36).slice(2, 7)}`,
@@ -468,9 +468,17 @@ export function normalizeStateData(raw: unknown): AppState {
     };
   });
 
-  Object.values(buildingSettings).forEach((bs) => {
+  Object.entries(buildingSettings).forEach(([bName, bs]) => {
     if (bs.minTech === undefined) bs.minTech = 1;
     if (bs.maxTech === undefined) bs.maxTech = null;
+    if (bs.priorityTier !== 'critical' && bs.priorityTier !== 'priority' && bs.priorityTier !== 'normal') {
+      const bDepts = departments.filter((d) => d.building === bName);
+      bs.priorityTier = bDepts.some((d) => d.priorityTier === 'critical')
+        ? 'critical'
+        : bDepts.some((d) => d.priorityTier === 'priority')
+          ? 'priority'
+          : 'normal';
+    }
   });
 
   const shifts = (Array.isArray(p.shifts) ? p.shifts : def.shifts).map((s) => {

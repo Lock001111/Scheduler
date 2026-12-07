@@ -24,6 +24,7 @@ export interface BuildingSetting {
   mergeSchedule: boolean;
   minTech: number | null;
   maxTech: number | null;
+  priorityTier?: PriorityTier;
 }
 
 export interface ShiftDefinition {

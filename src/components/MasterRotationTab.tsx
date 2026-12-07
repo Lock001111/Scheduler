@@ -281,7 +281,9 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
     }
     const bName = dBldg.trim() || 'Gedung A';
     const nextBs = { ...state.buildingSettings };
-    if (!nextBs[bName]) nextBs[bName] = { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null };
+    if (!nextBs[bName]) {
+      nextBs[bName] = { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null, priorityTier: dTier };
+    }
 
     if (editDept) {
       const nextDepts = state.departments.map((d) =>
@@ -1015,6 +1017,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   <thead>
                     <tr className="bg-slate-900 text-white">
                       <th className="border border-slate-700 px-3 py-2 text-left">Lokasi Gedung</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center">Prioritas Gedung</th>
                       <th className="border border-slate-700 px-3 py-2 text-center">Aktif</th>
                       <th className="border border-slate-700 px-3 py-2 text-center">Gabung 1 Kolom</th>
                       <th className="border border-slate-700 px-3 py-2 text-center">Teknisi/Shift</th>
@@ -1024,12 +1027,22 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   </thead>
                   <tbody>
                     {getBuildingGroups(state, false).map(({ building, depts }) => {
+                      const fallbackTier: PriorityTier = depts.some((d) => d.priorityTier === 'critical')
+                        ? 'critical'
+                        : depts.some((d) => d.priorityTier === 'priority')
+                          ? 'priority'
+                          : 'normal';
                       const bs = state.buildingSettings[building] || {
                         isActive: true,
                         mergeSchedule: false,
                         minTech: 1,
                         maxTech: null,
+                        priorityTier: fallbackTier,
                       };
+                      const bPriority: PriorityTier =
+                        bs.priorityTier === 'critical' || bs.priorityTier === 'priority' || bs.priorityTier === 'normal'
+                          ? bs.priorityTier
+                          : fallbackTier;
                       const deptIds = new Set(depts.map((d) => d.id));
                       const assignedTechs = bldgWeekSch
                         ? new Set(bldgWeekEff.filter((a) => a.buildingName === building || deptIds.has(a.deptId)).map((a) => a.techUid)).size
@@ -1041,6 +1054,25 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                       return (
                         <tr key={building}>
                           <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{building}</td>
+                          <td className="border border-slate-200 px-3 py-2 text-center">
+                            <select
+                              value={bPriority}
+                              onChange={(e) =>
+                                onSaveState({
+                                  ...state,
+                                  buildingSettings: {
+                                    ...state.buildingSettings,
+                                    [building]: { ...bs, priorityTier: e.target.value as PriorityTier },
+                                  },
+                                })
+                              }
+                              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                            >
+                              <option value="critical">Kritis</option>
+                              <option value="priority">Prioritas</option>
+                              <option value="normal">Reguler</option>
+                            </select>
+                          </td>
                           <td className="border border-slate-200 px-3 py-2 text-center">
                             <input
                               type="checkbox"
