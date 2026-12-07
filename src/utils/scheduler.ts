@@ -1114,7 +1114,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             entries.length === 1 &&
             eligDepts.every((d) => {
               const pl = soleTech.placements.find((p) => p.deptId === d.id);
-              return Boolean(pl && pl.priority === 3);
+              return !pl || pl.priority === 3;
             });
           const hasPotentialCrossElsewhere =
             allRegularHere &&
@@ -1396,10 +1396,11 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         if (t.homeBuilding === held.building) return;
         const worksProtected = baseAssignments.some((a) => {
           if (a.techUid !== t.uid) return false;
+          const aSh = a.shiftId ? getSh(a.shiftId) : null;
+          if (isNonShiftObj(aSh)) return false;
           const dObj = activeDepts.find((x) => x.id === a.deptId);
           if (!dObj) return false;
           if (dObj.priorityTier === 'critical') return true;
-          const aSh = a.shiftId ? getSh(a.shiftId) : null;
           return Boolean(dObj.isIndependentTech && isShift1Obj(aSh));
         });
         if (worksProtected) return;
