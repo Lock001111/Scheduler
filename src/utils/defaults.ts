@@ -396,7 +396,7 @@ export function createDefaultState(): AppState {
     'dept-asm': ['sh-s1a', 'sh-s2a'],
     'dept-fill': ['sh-s1a', 'sh-s2a', 'sh-s3a'],
     'dept-pkg': ['sh-s1a', 'sh-s2a'],
-    'dept-crt': ['sh-ns'],
+    'dept-crt': ['sh-s1a'],
     'dept-utl': ['sh-s1a', 'sh-s2a'],
     'dept-blr': ['sh-s1a', 'sh-s2a'],
   };

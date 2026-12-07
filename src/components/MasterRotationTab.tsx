@@ -26,16 +26,29 @@ import {
 } from '../utils/scheduler';
 import { Modal } from './Modal';
 
+export type MasterSubTab = 'rotation' | 'tech' | 'dept' | 'shift' | 'skills';
+
 interface MasterRotationTabProps {
   state: AppState;
+  activeSubTab?: MasterSubTab;
+  onChangeSubTab?: (next: MasterSubTab) => void;
   onSaveState: (next: AppState) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-type SubTab = 'rotation' | 'tech' | 'dept' | 'shift' | 'skills';
-
-export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onSaveState, onNotify }) => {
-  const [subTab, setSubTab] = useState<SubTab>('rotation');
+export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
+  state,
+  activeSubTab,
+  onChangeSubTab,
+  onSaveState,
+  onNotify,
+}) => {
+  const [localSubTab, setLocalSubTab] = useState<MasterSubTab>('rotation');
+  const subTab = activeSubTab ?? localSubTab;
+  const setSubTab = (next: MasterSubTab) => {
+    if (onChangeSubTab) onChangeSubTab(next);
+    else setLocalSubTab(next);
+  };
 
   // Tech filters & modal
   const [techSearch, setTechSearch] = useState('');
@@ -374,7 +387,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({ state, onS
             ['dept', 'Gedung & Bagian Prioritas'],
             ['shift', 'Jam Kerja & Rentang Mingguan'],
             ['skills', 'Master Keterampilan'],
-          ] as [SubTab, string][]
+          ] as [MasterSubTab, string][]
         ).map(([key, label]) => (
           <button
             key={key}

@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { AppLockScreen } from './components/AppLockScreen';
 import { HistoryTab } from './components/HistoryTab';
-import { MasterRotationTab } from './components/MasterRotationTab';
+import { MasterRotationTab, type MasterSubTab } from './components/MasterRotationTab';
 import { Modal } from './components/Modal';
 import { ScheduleTab, type DashboardDraft } from './components/ScheduleTab';
 import { SettingsTab } from './components/SettingsTab';
@@ -106,6 +106,7 @@ export default function App() {
 
   const [state, setState] = useState<AppState | null>(null);
   const [activeTab, setActiveTab] = useState<MainTab>('schedule');
+  const [masterSubTab, setMasterSubTab] = useState<MasterSubTab>('rotation');
   const [outputMode, setOutputMode] = useState<OutputMode>('matrix');
   const [dashboard, setDashboard] = useState<DashboardDraft | null>(null);
   const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -116,6 +117,56 @@ export default function App() {
   const pwa = usePWAInstall();
   const activeDekRef = useRef<CryptoKey | null>(null);
   const stateRef = useRef<AppState | null>(null);
+  const menuScrollMapRef = useRef<Record<string, number>>({});
+  const isRestoringScrollRef = useRef(false);
+
+  const currentScrollKey = activeTab === 'master' ? `master:${masterSubTab}` : activeTab;
+  const currentScrollKeyRef = useRef(currentScrollKey);
+
+  useEffect(() => {
+    currentScrollKeyRef.current = currentScrollKey;
+  }, [currentScrollKey]);
+
+  useEffect(() => {
+    const handleScroll = () => {
+      if (isRestoringScrollRef.current) return;
+      menuScrollMapRef.current[currentScrollKeyRef.current] = window.scrollY;
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  useEffect(() => {
+    if (booting || isLocked) return;
+    isRestoringScrollRef.current = true;
+    const savedY = menuScrollMapRef.current[currentScrollKey] ?? 0;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        window.scrollTo({ top: savedY, behavior: 'auto' });
+        window.requestAnimationFrame(() => {
+          isRestoringScrollRef.current = false;
+        });
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [currentScrollKey, booting, isLocked]);
+
+  const switchMainTab = useCallback((nextTab: MainTab) => {
+    menuScrollMapRef.current[currentScrollKeyRef.current] = window.scrollY;
+    isRestoringScrollRef.current = true;
+    setActiveTab(nextTab);
+  }, []);
+
+  const switchMasterSubTab = useCallback((nextSub: MasterSubTab) => {
+    menuScrollMapRef.current[currentScrollKeyRef.current] = window.scrollY;
+    isRestoringScrollRef.current = true;
+    setMasterSubTab(nextSub);
+  }, []);
 
   useEffect(() => {
     activeDekRef.current = activeDek;
@@ -422,7 +473,7 @@ export default function App() {
     if (!state) return;
     await persistState({ ...state, activeScheduleId: sch.id });
     setDashboard(buildDraftFromSchedule(sch));
-    setActiveTab('schedule');
+    switchMainTab('schedule');
   };
 
   const handlePrepareNewWeekFromHistory = async () => {
@@ -434,7 +485,7 @@ export default function App() {
     }
     await persistState({ ...state, activeScheduleId: null });
     setDashboard(buildEmptyDraftForWeek(state, target.week, target.year));
-    setActiveTab('schedule');
+    switchMainTab('schedule');
     notify(`Form jadwal baru dibuka untuk Minggu #${target.week}/${target.year}.`, 'success');
   };
 
@@ -491,7 +542,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => switchMainTab(item.id)}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     active
                       ? 'bg-blue-50 text-blue-800 border border-blue-200'
@@ -544,7 +595,7 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                onClick={() => setActiveTab('settings')}
+                onClick={() => switchMainTab('settings')}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap"
               >
                 <ShieldAlert className="h-3.5 w-3.5" /> Kunci Nonaktif
@@ -584,6 +635,8 @@ export default function App() {
         {activeTab === 'master' && (
           <MasterRotationTab
             state={state}
+            activeSubTab={masterSubTab}
+            onChangeSubTab={switchMasterSubTab}
             onSaveState={(next) => void persistState(next)}
             onNotify={notify}
           />
