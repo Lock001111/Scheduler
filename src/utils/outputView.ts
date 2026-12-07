@@ -1,4 +1,4 @@
-import type { AppState, Department, EffectiveAssignment, ScheduleRecord } from '../types/schedule';
+import type { AppState, Department, EffectiveAssignment, ScheduleRecord, ShiftDefinition } from '../types/schedule';
 import { formatDateID, getDayName } from './dates';
 import {
   computeSpanDatesForWeek,
@@ -9,7 +9,11 @@ import {
   getBuildingGroups,
   getEffectiveAssignments,
   getSlotNote,
+  isNonShiftObj,
   isScheduleBuildingMerged,
+  isShift1Obj,
+  isShift2Obj,
+  isShift3Obj,
   sortShiftIdsByScheduleStart,
   sortShiftMetasByScheduleStart,
   type ShiftMeta,
@@ -152,6 +156,41 @@ export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState
     const m = getAssignmentShiftMeta(a, state);
     if (!map.has(m.key)) map.set(m.key, m);
   });
+
+  // Ensure at least 4 core shift rows (Shift 3, Shift 2, Shift 1, Non-Shift) always appear on output,
+  // falling back to the default shift definition for any missing shift category.
+  const ensureDefaultShiftRow = (
+    shiftMatcher: (sh: ShiftDefinition) => boolean,
+    metaMatcher: (m: ShiftMeta) => boolean
+  ) => {
+    const exists = [...map.values()].some((m) => {
+      if (m.key.startsWith('sh:')) {
+        const sh = state.shifts.find((s) => s.id === m.key.slice(3));
+        if (sh) return shiftMatcher(sh);
+      }
+      return metaMatcher(m);
+    });
+    if (exists) return;
+    const defSh =
+      state.shifts.find((s) => s.isActive !== false && shiftMatcher(s)) ||
+      state.shifts.find((s) => shiftMatcher(s));
+    if (defSh && !map.has('sh:' + defSh.id)) {
+      map.set('sh:' + defSh.id, {
+        key: 'sh:' + defSh.id,
+        label: formatCompactShiftLabel(defSh),
+        groupName: defSh.shiftGroup || defSh.name,
+        start: defSh.start,
+        end: defSh.end,
+        color: defSh.color || '#2563eb',
+      });
+    }
+  };
+
+  ensureDefaultShiftRow(isShift3Obj, (m) => /^(?:shift\s*3\b|s3\b)/i.test((m.groupName || m.label).trim()));
+  ensureDefaultShiftRow(isShift2Obj, (m) => /^(?:shift\s*2\b|s2\b)/i.test((m.groupName || m.label).trim()));
+  ensureDefaultShiftRow(isShift1Obj, (m) => /^(?:shift\s*1\b|s1\b)/i.test((m.groupName || m.label).trim()));
+  ensureDefaultShiftRow(isNonShiftObj, (m) => /^(?:non[-\s]?shift\b|ns\b)/i.test((m.groupName || m.label).trim()));
+
   return sortShiftMetasByScheduleStart([...map.values()], schedule.startTime);
 }
 
@@ -234,13 +273,11 @@ export function buildModeShiftStructure(schedule: ScheduleRecord, state: AppStat
         rowSpan: dBlocks.reduce((s, d) => s + d.rowSpan, 0),
       });
     });
-    if (bBlocks.length) {
-      res.push({
-        shiftMeta: m,
-        buildingBlocks: bBlocks,
-        rowSpan: bBlocks.reduce((s, b) => s + b.rowSpan, 0),
-      });
-    }
+    res.push({
+      shiftMeta: m,
+      buildingBlocks: bBlocks,
+      rowSpan: bBlocks.length ? bBlocks.reduce((s, b) => s + b.rowSpan, 0) : 1,
+    });
   });
 
   return res;

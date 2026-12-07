@@ -191,6 +191,21 @@ export async function exportScheduleToExcel(
         const ss = cRow;
         const odd = (si + 1) % 2 === 1;
         const jl = sg.shiftMeta.label;
+        if (!sg.buildingBlocks.length) {
+          const bg = odd ? (vi % 2 ? 'FFF8FAFC' : 'FFFFFFFF') : vi % 2 ? 'FFE4EEFE' : 'FFEFF6FF';
+          const r = ws.getRow(cRow);
+          r.values = [jl, '—', 'Tidak ada bagian dijadwalkan', '—', '-'];
+          r.eachCell((c, cn) => {
+            c.border = bThin;
+            c.font = { name: 'Calibri', size: cn === 1 ? 12 : 11, bold: cn === 1, italic: cn === 3 };
+            c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
+          });
+          r.height = 24;
+          cRow++;
+          vi++;
+          return;
+        }
         sg.buildingBlocks.forEach((bb) => {
           const bs = cRow;
           bb.deptBlocks.forEach((db) => {

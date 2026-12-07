@@ -262,6 +262,30 @@ export const OutputTable: React.FC<OutputTableProps> = ({
           <tbody>
             {groups.map((sg, si) => {
               const band = si % 2 === 0 ? 'bg-[#fbfcfe]' : 'bg-[#eff4fa]';
+              if (sg.buildingBlocks.length === 0) {
+                return (
+                  <tr key={sg.shiftMeta.key} className={band}>
+                    <td className="border border-slate-200/90 px-2.5 py-2">
+                      <span
+                        className="inline-block rounded-md px-2 py-1 text-[11px] font-bold font-mono-data leading-tight"
+                        style={{
+                          backgroundColor: `${sg.shiftMeta.color}14`,
+                          color: sg.shiftMeta.color,
+                          border: `1px solid ${sg.shiftMeta.color}38`,
+                        }}
+                      >
+                        {sg.shiftMeta.label}
+                      </span>
+                    </td>
+                    <td className="border border-slate-200/90 px-2.5 py-2 text-slate-400 text-center">—</td>
+                    <td className="border border-slate-200/90 px-2.5 py-2 italic text-slate-400">
+                      Tidak ada bagian dijadwalkan
+                    </td>
+                    <td className="border border-slate-200/90 px-2.5 py-2 text-slate-400">—</td>
+                    <td className="border border-slate-200/90 px-2.5 py-2 text-slate-400">-</td>
+                  </tr>
+                );
+              }
               let firstS = true;
               return sg.buildingBlocks.map((bb) => {
                 let firstB = true;

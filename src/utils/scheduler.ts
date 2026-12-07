@@ -249,19 +249,29 @@ export function getDeptTechPlacementsSorted(
     const p = (t.placements || []).find((pl) => pl.deptId === deptId);
     if (!p) return;
     const isCross = Boolean(t.homeBuilding && t.homeBuilding !== 'ALL' && dept.building && t.homeBuilding !== dept.building);
+    const isRegularDept = dept.priorityTier !== 'critical';
+    // Regular/Non-Critical depts prioritize: P1 -> P2 -> Lintas Gedung -> P3
+    // Critical depts prioritize: P1 -> P2 -> P3 -> Lintas Gedung
+    const effectivePriority = isRegularDept
+      ? isCross
+        ? 25 + (p.priority || 3)
+        : (p.priority || 2) * 10
+      : isCross
+        ? 100 + (p.priority || 3)
+        : (p.priority || 2) * 10;
     list.push({
       tech: t,
       placement: p,
       isCrossBuilding: isCross,
       isFixed: false,
-      effectivePriority: isCross ? 100 + (p.priority || 3) : p.priority || 2,
+      effectivePriority,
       order: p.order || 999,
     });
   });
 
   return list.sort((a, b) => {
-    if (a.isCrossBuilding !== b.isCrossBuilding) return a.isCrossBuilding ? 1 : -1;
     if (a.effectivePriority !== b.effectivePriority) return a.effectivePriority - b.effectivePriority;
+    if (a.isCrossBuilding !== b.isCrossBuilding) return a.isCrossBuilding ? 1 : -1;
     if (a.order !== b.order) return a.order - b.order;
     return a.tech.empId.localeCompare(b.tech.empId);
   });
@@ -855,12 +865,23 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       s1LogicalSlots.push('shift1');
       remSlots--;
     }
-    // 7) Explicit Non-Shift slots (when Non-Shift is selected on at least one dept in this building -> 3-2-1-NonShift)
+    // 7) Explicit Non-Shift slots (when Non-Shift is selected on a dept, or 4 techs without independen -> 3-2-1-NonShift)
     if (nsList.length > 0) {
       for (let c = 0; c < minPerShiftQuota && remSlots > 0; c++) {
         nsLogicalSlots.push('nonshift');
         remSlots--;
       }
+    } else if (
+      effectiveNsSid &&
+      remSlots === 1 &&
+      extraIndepS1Slots === 0 &&
+      N === 4 &&
+      s3LogicalSlots.length > 0 &&
+      s2LogicalSlots.length > 0 &&
+      s1LogicalSlots.length > 0
+    ) {
+      nsLogicalSlots.push('nonshift');
+      remSlots--;
     }
     // 8) Remaining surplus technicians prioritize Shift 1 (3-2-1-1-1 / 3-2-1-bagianA-1); only use NS if Shift 1 absent
     while (remSlots > 0) {
@@ -964,10 +985,14 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       entries.forEach((e) => usedUids.add(e.tech.uid));
 
       const shObj = getSh(sid);
-      let deptsIn = bg.depts.filter((d) => activeShiftsMap[d.id].includes(sid));
-      if (!deptsIn.length && isNonShiftObj(shObj)) {
-        const regDepts = bg.depts.filter((d) => d.priorityTier !== 'critical');
-        deptsIn = regDepts.length > 0 ? regDepts : bg.depts.slice(0, 1);
+      const explicitDeptsOnSid = bg.depts.filter((d) => activeShiftsMap[d.id].includes(sid));
+      const isBuildingWideNsFallback = explicitDeptsOnSid.length === 0 && isNonShiftObj(shObj);
+      let deptsIn = explicitDeptsOnSid;
+      if (isBuildingWideNsFallback) {
+        // Non-Shift fallback: if no dept in this building scheduled Non-Shift,
+        // the technician placed on Non-Shift covers ALL active departments in that building.
+        const allBuildingActiveDepts = activeDepts.filter((d) => d.building === bg.building);
+        deptsIn = allBuildingActiveDepts.length > 0 ? allBuildingActiveDepts : bg.depts;
       }
       if (!deptsIn.length) return;
 
@@ -1000,6 +1025,25 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       const logicalMetaByUid = new Map<string, { logical: LogicalSlot; rank: number; total: number }>(
         entries.map((e) => [e.tech.uid, { logical: e.logical, rank: e.rank, total: e.total }])
       );
+
+      if (isBuildingWideNsFallback) {
+        const multiRangkap = eligDepts.length > 1;
+        entries.forEach(({ tech, logical, rank, total }) => {
+          eligDepts.forEach((d) => {
+            if (getRemainingMaxForDeptShift(d, sid) <= 0) return;
+            pushAssignment({
+              deptId: d.id,
+              shiftId: sid,
+              techUid: tech.uid,
+              isRangkap: multiRangkap,
+              logicalShiftGroup: logical,
+              logicalSlotRank: rank,
+              logicalSlotTotal: total,
+            });
+          });
+        });
+        return;
+      }
 
       // Single tech on shift (or Shift 2 / Shift 3):
       if (entries.length === 1 || isShift2Obj(shObj) || isShift3Obj(shObj)) {
@@ -1163,17 +1207,42 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       }
 
       // Step 2d: Uncovered active depts on this shift -> rangkap ONLY with non-independent techs first!
+      // For regular depts where local candidates only have P3/no placement, defer to Section E if a Cross-Building tech is eligible.
       const uncoveredDepts = eligDepts.filter((d) => countInDeptShift(d.id, sid) === 0);
       const nonIndepEntries = entries.map((e) => e.tech).filter((t) => !indepTechUids.has(t.uid));
       uncoveredDepts.forEach((uDept, idx) => {
         if (!nonIndepEntries.length) return;
+        const hasLocalP1P2 = nonIndepEntries.some((t) =>
+          t.placements.some((p) => p.deptId === uDept.id && p.priority <= 2)
+        );
+        if (uDept.priorityTier !== 'critical' && !hasLocalP1P2) {
+          const hasExplicitCrossCand = stateRef.technicians.some((t) => {
+            if (t.isActive === false || t.placementMode === 'flexible') return false;
+            if (t.homeBuilding === uDept.building) return false;
+            if (!t.placements.some((p) => p.deptId === uDept.id)) return false;
+            const worksProtected = baseAssignments.some((a) => {
+              if (a.techUid !== t.uid) return false;
+              const dObj = activeDepts.find((x) => x.id === a.deptId);
+              return dObj?.priorityTier === 'critical' || Boolean(dObj?.isIndependentTech);
+            });
+            if (worksProtected) return false;
+            if (!usedUids.has(t.uid)) return true;
+            return baseAssignments.some((a) => {
+              if (a.techUid !== t.uid || !a.shiftId) return false;
+              const aSh = getSh(a.shiftId);
+              return isSameWorkingShift(aSh, shObj);
+            });
+          });
+          if (hasExplicitCrossCand) return;
+        }
+
         const coverCandidates = [...nonIndepEntries].sort((a, b) => {
+          const aPrio = a.placements.find((p) => p.deptId === uDept.id)?.priority ?? 99;
+          const bPrio = b.placements.find((p) => p.deptId === uDept.id)?.priority ?? 99;
+          if (aPrio !== bPrio) return aPrio - bPrio;
           const aCnt = baseAssignments.filter((x) => x.techUid === a.uid).length;
           const bCnt = baseAssignments.filter((x) => x.techUid === b.uid).length;
-          if (aCnt !== bCnt) return aCnt - bCnt;
-          const aHas = a.placements.some((p) => p.deptId === uDept.id) ? 0 : 1;
-          const bHas = b.placements.some((p) => p.deptId === uDept.id) ? 0 : 1;
-          return aHas - bHas;
+          return aCnt - bCnt;
         });
         const coverTech = coverCandidates[idx % coverCandidates.length];
         if (coverTech) {
@@ -1232,29 +1301,33 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
           return Boolean(dObj?.isIndependentTech);
         });
 
-      // 1) Try unscheduled cross-building tech first
-      const unscheduledCross = getDeptTechPlacementsSorted(dept.id, stateRef, true, usedUids).filter(
-        (c) => c.isCrossBuilding
-      );
-      if (unscheduledCross.length > 0) {
-        const pick = unscheduledCross[0].tech;
-        usedUids.add(pick.uid);
+      // 1) Try unscheduled candidate first (respects P1 -> P2 -> Lintas -> P3 on regular depts)
+      const unscheduledCands = getDeptTechPlacementsSorted(dept.id, stateRef, true, usedUids).filter((c) => {
+        if (c.isCrossBuilding && dept.priorityTier === 'critical') {
+          return isNightOrEvening || (!hasLocalTechOnSameShift && (isShift1Obj(targetSh) || isNonShiftObj(targetSh)));
+        }
+        return true;
+      });
+      if (unscheduledCands.length > 0) {
+        const pickItem = unscheduledCands[0];
+        usedUids.add(pickItem.tech.uid);
         pushAssignment({
           deptId: dept.id,
           shiftId: sid,
-          techUid: pick.uid,
-          isCrossBuilding: true,
+          techUid: pickItem.tech.uid,
+          isCrossBuilding: pickItem.isCrossBuilding,
           logicalShiftGroup: inferLogicalGroup(targetSh),
         });
         return;
       }
 
-      // 2) Same-Building Non-Independent Exact Same Shift Rangkap FIRST (never mix Shift 1 & Non-Shift)
-      if (dept.priorityTier !== 'critical') {
-        const sameBgNonIndep = stateRef.technicians
+      const findSameBgNonIndep = (onlyP1P2: boolean) =>
+        stateRef.technicians
           .filter((t) => {
             if (t.isActive === false || t.homeBuilding !== dept.building) return false;
             if (isTechCoveringIndepDept(t.uid)) return false;
+            const pl = t.placements.find((p) => p.deptId === dept.id);
+            if (onlyP1P2 && (!pl || pl.priority > 2)) return false;
             return baseAssignments.some((a) => {
               if (a.techUid !== t.uid || !a.shiftId) return false;
               const aSh = stateRef.shifts.find((s) => s.id === a.shiftId);
@@ -1262,15 +1335,19 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             });
           })
           .sort((a, b) => {
-            const aHasPl = a.placements.some((p) => p.deptId === dept.id) ? 0 : 1;
-            const bHasPl = b.placements.some((p) => p.deptId === dept.id) ? 0 : 1;
-            if (aHasPl !== bHasPl) return aHasPl - bHasPl;
+            const aPrio = a.placements.find((p) => p.deptId === dept.id)?.priority ?? 99;
+            const bPrio = b.placements.find((p) => p.deptId === dept.id)?.priority ?? 99;
+            if (aPrio !== bPrio) return aPrio - bPrio;
             const aLoad = baseAssignments.filter((x) => x.techUid === a.uid).length;
             const bLoad = baseAssignments.filter((x) => x.techUid === b.uid).length;
             return aLoad - bLoad;
           });
-        if (sameBgNonIndep.length > 0) {
-          const pickLocal = sameBgNonIndep[0];
+
+      // 2a) Same-Building Non-Independent with P1 or P2 placement (outranks Cross-Building on regular depts)
+      if (dept.priorityTier !== 'critical') {
+        const sameBgP1P2 = findSameBgNonIndep(true);
+        if (sameBgP1P2.length > 0) {
+          const pickLocal = sameBgP1P2[0];
           baseAssignments.forEach((a) => {
             if (a.techUid === pickLocal.uid) a.isRangkap = true;
           });
@@ -1285,10 +1362,12 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         }
       }
 
-      // 3) Explicit Cross-Building Placement helper (non-critical & non-independent) on S3/S2 (or S1/NS if local truly zero)
-      const allowCrossHere =
-        isNightOrEvening || (!hasLocalTechOnSameShift && (isShift1Obj(targetSh) || isNonShiftObj(targetSh)));
-      if (allowCrossHere) {
+      // 3) Explicit Cross-Building Placement helper (on regular depts: prioritized ahead of Local P3)
+      const allowExplicitCross =
+        dept.priorityTier !== 'critical' ||
+        isNightOrEvening ||
+        (!hasLocalTechOnSameShift && (isShift1Obj(targetSh) || isNonShiftObj(targetSh)));
+      if (allowExplicitCross) {
         const explicitCrossCands = stateRef.technicians
           .filter((t) => {
             if (t.isActive === false || t.placementMode === 'flexible') return false;
@@ -1302,6 +1381,9 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             });
           })
           .sort((a, b) => {
+            const aPrio = a.placements.find((p) => p.deptId === dept.id)?.priority ?? 99;
+            const bPrio = b.placements.find((p) => p.deptId === dept.id)?.priority ?? 99;
+            if (aPrio !== bPrio) return aPrio - bPrio;
             const aLoad = baseAssignments.filter((x) => x.techUid === a.uid).length;
             const bLoad = baseAssignments.filter((x) => x.techUid === b.uid).length;
             return aLoad - bLoad;
@@ -1318,6 +1400,25 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             techUid: chosenCross.uid,
             isRangkap: true,
             isCrossBuilding: true,
+          });
+          return;
+        }
+      }
+
+      // 2b) Same-Building Non-Independent with P3 or no placement (runs AFTER Explicit Cross-Building on regular depts)
+      if (dept.priorityTier !== 'critical') {
+        const sameBgP3OrAny = findSameBgNonIndep(false);
+        if (sameBgP3OrAny.length > 0) {
+          const pickLocal = sameBgP3OrAny[0];
+          baseAssignments.forEach((a) => {
+            if (a.techUid === pickLocal.uid) a.isRangkap = true;
+          });
+          pushAssignment({
+            deptId: dept.id,
+            shiftId: sid,
+            techUid: pickLocal.uid,
+            isRangkap: true,
+            isCrossBuilding: false,
           });
           return;
         }
@@ -1356,7 +1457,9 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       }
 
       // 5) Last-Resort Cross-Building Rangkap (Non-Critical & Non-Independent on S3/S2, or emergency S1/NS)
-      if (!allowCrossHere) return;
+      const allowLastResortCross =
+        isNightOrEvening || (!hasLocalTechOnSameShift && (isShift1Obj(targetSh) || isNonShiftObj(targetSh)));
+      if (!allowLastResortCross) return;
 
       const crossRangkapCands = stateRef.technicians
         .filter((t) => {
