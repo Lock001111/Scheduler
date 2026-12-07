@@ -47,6 +47,28 @@ export function isSameWorkingShift(shA?: ShiftDefinition | null, shB?: ShiftDefi
   return shA.id === shB.id;
 }
 
+export function formatLogicalSlotLabel(
+  logical?: 'shift1' | 'shift2' | 'shift3' | 'nonshift' | string,
+  rank?: number,
+  total?: number
+): string {
+  if (!logical) return '-';
+  const base =
+    logical === 'shift3'
+      ? 'Shift 3'
+      : logical === 'shift2'
+      ? 'Shift 2'
+      : logical === 'shift1'
+      ? 'Shift 1'
+      : logical === 'nonshift'
+      ? 'Non-Shift'
+      : logical;
+  if (total && total > 1 && rank && rank >= 1) {
+    return `${base} (${rank})`;
+  }
+  return base;
+}
+
 export function priorityTierWeight(tier?: PriorityTier): number {
   if (tier === 'critical') return 3;
   if (tier === 'priority') return 2;
@@ -395,6 +417,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
   const prevEff = getEffectiveAssignments(prevSchedule);
   const prevTechShiftMap = new Map<string, ShiftDefinition>();
   const prevTechLogicalMap = new Map<string, 'shift1' | 'shift2' | 'shift3' | 'nonshift'>();
+  const prevTechLogicalRankMap = new Map<string, { logical: 'shift1' | 'shift2' | 'shift3' | 'nonshift'; rank: number; total: number }>();
   const prevTechDeptMap = new Map<string, string[]>();
 
   const inferLogicalGroup = (sh?: ShiftDefinition | null): 'shift1' | 'shift2' | 'shift3' | 'nonshift' | undefined => {
@@ -413,6 +436,11 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
 
     if (a.logicalShiftGroup && !prevTechLogicalMap.has(a.techUid)) {
       prevTechLogicalMap.set(a.techUid, a.logicalShiftGroup);
+      prevTechLogicalRankMap.set(a.techUid, {
+        logical: a.logicalShiftGroup,
+        rank: a.logicalSlotRank || 1,
+        total: a.logicalSlotTotal || 1,
+      });
     }
 
     if (!a.shiftId || prevTechShiftMap.has(a.techUid)) return;
@@ -421,7 +449,10 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       prevTechShiftMap.set(a.techUid, sh);
       if (!prevTechLogicalMap.has(a.techUid)) {
         const inferred = inferLogicalGroup(sh);
-        if (inferred) prevTechLogicalMap.set(a.techUid, inferred);
+        if (inferred) {
+          prevTechLogicalMap.set(a.techUid, inferred);
+          prevTechLogicalRankMap.set(a.techUid, { logical: inferred, rank: 1, total: 1 });
+        }
       }
     }
   });
@@ -847,40 +878,63 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
 
     const logicalPattern: LogicalSlot[] = [...s3LogicalSlots, ...s2LogicalSlots, ...s1LogicalSlots, ...nsLogicalSlots];
 
-    // Determine rotation offset cleanly from W-1's logicalShiftGroup (Rule 6)
-    let offset = prevSchedule ? (wk - 1) % N : 0;
-    if (prevSchedule && logicalPattern.length === N) {
-      const anchorLogical = logicalPattern[0];
-      let anchorTechIdx = bgPool.findIndex((item) => prevTechLogicalMap.get(item.tech.uid) === anchorLogical);
-      if (anchorTechIdx === -1 && logicalPattern.length > 1) {
-        const secondLogical = logicalPattern[1];
-        const secIdx = bgPool.findIndex((item) => prevTechLogicalMap.get(item.tech.uid) === secondLogical);
-        if (secIdx !== -1) {
-          anchorTechIdx = rotDir === 'backward' ? (secIdx - 1 + N) % N : (secIdx + 1) % N;
-        }
-      }
-      if (anchorTechIdx !== -1) {
-        const prevOffset = rotDir === 'backward' ? (N - anchorTechIdx) % N : anchorTechIdx;
-        offset = (prevOffset + 1) % N;
-      }
-    }
-
-    // Assign each technician a logical role and resolve it to the physical active shiftId
-    const assignedShiftEntries: Record<string, { tech: Technician; logical: LogicalSlot }[]> = {};
-    allActiveSids.forEach((sid) => (assignedShiftEntries[sid] = []));
-
-    const assignedRaw = bgPool.map((item, techIdx) => {
-      const patIdx = rotDir === 'backward' ? (techIdx + offset) % N : (techIdx - offset + N * 100) % N;
-      const targetLogical = logicalPattern[patIdx] || 'shift1';
-      return { tech: item.tech, targetLogical };
+    // Build ranked slots within each group: e.g. Shift 1 (1), Shift 1 (2), Shift 1 (3)
+    const groupTotals: Record<LogicalSlot, number> = { shift3: 0, shift2: 0, shift1: 0, nonshift: 0 };
+    logicalPattern.forEach((l) => {
+      groupTotals[l]++;
+    });
+    const groupSeen: Record<LogicalSlot, number> = { shift3: 0, shift2: 0, shift1: 0, nonshift: 0 };
+    const slotQueue = logicalPattern.map((logical) => {
+      groupSeen[logical]++;
+      return {
+        logical,
+        rank: groupSeen[logical],
+        total: groupTotals[logical],
+      };
     });
 
-    // Place in priority order: Shift 3 -> Shift 2 -> Shift 1 -> Non-Shift (Rules 1, 2, 3, 6)
+    // Deterministic monotonic circular queue rotation:
+    // Order bgPool by previous ring position (Shift 3 -> Shift 2 -> Shift 1 (1..k) -> Non-Shift),
+    // then advance +1 step (backward/mundur) or -1 step (forward/maju) onto slotQueue so NO two techs ever compete!
+    const ringOrderScore = (logical: LogicalSlot, rank: number): number => {
+      const base = logical === 'shift3' ? 0 : logical === 'shift2' ? 100 : logical === 'shift1' ? 200 : 300;
+      return base + rank;
+    };
+
+    let orderedTechSlots: { tech: Technician; targetLogical: LogicalSlot; rank: number; total: number }[];
+    if (prevSchedule && bgPool.some((it) => prevTechLogicalRankMap.has(it.tech.uid))) {
+      const ringSorted = [...bgPool].sort((a, b) => {
+        const ra = prevTechLogicalRankMap.get(a.tech.uid);
+        const rb = prevTechLogicalRankMap.get(b.tech.uid);
+        const sa = ra ? ringOrderScore(ra.logical, ra.rank) : 900;
+        const sb = rb ? ringOrderScore(rb.logical, rb.rank) : 900;
+        if (sa !== sb) return sa - sb;
+        return a.tech.empId.localeCompare(b.tech.empId);
+      });
+      orderedTechSlots = ringSorted.map((item, idx) => {
+        const nextIdx = rotDir === 'backward' ? (idx + 1) % N : (idx - 1 + N) % N;
+        const slot = slotQueue[nextIdx] || slotQueue[0];
+        return { tech: item.tech, targetLogical: slot.logical, rank: slot.rank, total: slot.total };
+      });
+    } else {
+      orderedTechSlots = bgPool.map((item, idx) => {
+        const slot = slotQueue[idx % slotQueue.length];
+        return { tech: item.tech, targetLogical: slot.logical, rank: slot.rank, total: slot.total };
+      });
+    }
+
+    // Assign each technician their physical active shiftId in priority order: Shift 3 -> Shift 2 -> Shift 1 -> Non-Shift
+    const assignedShiftEntries: Record<
+      string,
+      { tech: Technician; logical: LogicalSlot; rank: number; total: number }[]
+    > = {};
+    allActiveSids.forEach((sid) => (assignedShiftEntries[sid] = []));
+
     let s1PhysicalCount = 0;
     const orderRank = (l: LogicalSlot) => (l === 'shift3' ? 0 : l === 'shift2' ? 1 : l === 'shift1' ? 2 : 3);
-    [...assignedRaw]
-      .sort((a, b) => orderRank(a.targetLogical) - orderRank(b.targetLogical))
-      .forEach(({ tech, targetLogical }) => {
+    [...orderedTechSlots]
+      .sort((a, b) => orderRank(a.targetLogical) - orderRank(b.targetLogical) || a.rank - b.rank)
+      .forEach(({ tech, targetLogical, rank, total }) => {
         let physicalSid: string | undefined;
         if (targetLogical === 'shift3') {
           physicalSid = s3List[0] || effectiveNsSid || s1List[0] || s2List[0];
@@ -899,7 +953,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         }
         if (!physicalSid) return;
         if (!assignedShiftEntries[physicalSid]) assignedShiftEntries[physicalSid] = [];
-        assignedShiftEntries[physicalSid].push({ tech, logical: targetLogical });
+        assignedShiftEntries[physicalSid].push({ tech, logical: targetLogical, rank, total });
       });
 
     // Assign technicians inside each physical shift to departments in this building (Rule 1 & Rule 4)
@@ -919,7 +973,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
 
       if (isMerged) {
         const primaryDept = deptsIn[0];
-        entries.forEach(({ tech, logical }) =>
+        entries.forEach(({ tech, logical, rank, total }) =>
           pushAssignment({
             deptId: primaryDept.id,
             shiftId: sid,
@@ -927,6 +981,8 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             isMergedBuildingSlot: true,
             buildingName: bg.building,
             logicalShiftGroup: logical,
+            logicalSlotRank: rank,
+            logicalSlotTotal: total,
           })
         );
         return;
@@ -941,14 +997,14 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         });
       if (!eligDepts.length) return;
 
-      const logicalByUid = new Map<string, LogicalSlot>(entries.map((e) => [e.tech.uid, e.logical]));
+      const logicalMetaByUid = new Map<string, { logical: LogicalSlot; rank: number; total: number }>(
+        entries.map((e) => [e.tech.uid, { logical: e.logical, rank: e.rank, total: e.total }])
+      );
 
       // Single tech on shift (or Shift 2 / Shift 3):
-      // - If no department here is Independen Teknisi: that technician covers/merangkap all active depts on this shift.
-      // - If a department has Independen Teknisi checked: assign soleTech ONLY to its dept first, and leave other
-      //   depts for non-independent compatible/cross helpers in Section E (falling back to soleTech only if no helper exists).
       if (entries.length === 1 || isShift2Obj(shObj) || isShift3Obj(shObj)) {
         const soleTech = entries[0].tech;
+        const soleMeta = logicalMetaByUid.get(soleTech.uid);
         const hasIndepHere = eligDepts.some((d) => Boolean(d.isIndependentTech));
         if (!hasIndepHere || eligDepts.length === 1) {
           const multiRangkap = eligDepts.length > 1;
@@ -959,7 +1015,9 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
               shiftId: sid,
               techUid: soleTech.uid,
               isRangkap: multiRangkap,
-              logicalShiftGroup: logicalByUid.get(soleTech.uid),
+              logicalShiftGroup: soleMeta?.logical,
+              logicalSlotRank: soleMeta?.rank,
+              logicalSlotTotal: soleMeta?.total,
             });
           });
         } else {
@@ -969,10 +1027,12 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             shiftId: sid,
             techUid: soleTech.uid,
             isRangkap: false,
-            logicalShiftGroup: logicalByUid.get(soleTech.uid),
+            logicalShiftGroup: soleMeta?.logical,
+            logicalSlotRank: soleMeta?.rank,
+            logicalSlotTotal: soleMeta?.total,
           });
         }
-        entries.slice(1).forEach(({ tech, logical }, eIdx) => {
+        entries.slice(1).forEach(({ tech, logical, rank, total }, eIdx) => {
           const openTargets = eligDepts.filter((d) => countInDeptShift(d.id, sid) === 0);
           const poolTargets = openTargets.length > 0 ? openTargets : eligDepts;
           const target = poolTargets[eIdx % poolTargets.length];
@@ -982,6 +1042,8 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
               shiftId: sid,
               techUid: tech.uid,
               logicalShiftGroup: logical,
+              logicalSlotRank: rank,
+              logicalSlotTotal: total,
             });
           }
         });
@@ -1000,6 +1062,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         const prio = pl ? pl.priority : 99;
         const prevDepts = prevTechDeptMap.get(tech.uid) || [];
         const didSameLastWeek = prevDepts.includes(dept.id);
+        const meta = logicalMetaByUid.get(tech.uid);
 
         let score = 0;
         if (strictP1Critical && dept.priorityTier === 'critical') {
@@ -1013,8 +1076,8 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
           else if (prio === 2) score += 40;
           else if (prio === 3) score += 20;
         }
-        const tOrder = (tech.empId.charCodeAt(tech.empId.length - 1) + wk) % 10;
-        score += tOrder * 0.1;
+        // Subtle deterministic tie-breaker by rotation slot rank
+        if (meta) score += (10 - meta.rank) * 0.5;
         return score;
       };
 
@@ -1023,12 +1086,15 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         if (!remTechs.length) return;
         remTechs.sort((a, b) => scoreTechForDept(b, d, true) - scoreTechForDept(a, d, true));
         const chosen = remTechs.shift()!;
+        const meta = logicalMetaByUid.get(chosen.uid);
         indepTechUids.add(chosen.uid);
         pushAssignment({
           deptId: d.id,
           shiftId: sid,
           techUid: chosen.uid,
-          logicalShiftGroup: logicalByUid.get(chosen.uid),
+          logicalShiftGroup: meta?.logical,
+          logicalSlotRank: meta?.rank,
+          logicalSlotTotal: meta?.total,
         });
       });
 
@@ -1036,6 +1102,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       if (sharedDepts.length > 0 && remTechs.length > 0) {
         if (remTechs.length === 1 || sharedDepts.length === 1) {
           const chosen = remTechs.shift()!;
+          const meta = logicalMetaByUid.get(chosen.uid);
           const isRangkapGroup = sharedDepts.length > 1;
           sharedDepts.forEach((d) => {
             if (getRemainingMaxForDeptShift(d, sid) <= 0) return;
@@ -1044,7 +1111,9 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
               shiftId: sid,
               techUid: chosen.uid,
               isRangkap: isRangkapGroup,
-              logicalShiftGroup: logicalByUid.get(chosen.uid),
+              logicalShiftGroup: meta?.logical,
+              logicalSlotRank: meta?.rank,
+              logicalSlotTotal: meta?.total,
             });
           });
         } else {
@@ -1056,11 +1125,14 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
                 scoreTechForDept(a, d, d.priorityTier === 'critical')
             );
             const chosen = remTechs.shift()!;
+            const meta = logicalMetaByUid.get(chosen.uid);
             pushAssignment({
               deptId: d.id,
               shiftId: sid,
               techUid: chosen.uid,
-              logicalShiftGroup: logicalByUid.get(chosen.uid),
+              logicalShiftGroup: meta?.logical,
+              logicalSlotRank: meta?.rank,
+              logicalSlotTotal: meta?.total,
             });
           });
         }
@@ -1079,11 +1151,14 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         const targetDept = open[0];
         remTechs.sort((a, b) => scoreTechForDept(b, targetDept, true) - scoreTechForDept(a, targetDept, true));
         const chosen = remTechs.shift()!;
+        const meta = logicalMetaByUid.get(chosen.uid);
         pushAssignment({
           deptId: targetDept.id,
           shiftId: sid,
           techUid: chosen.uid,
-          logicalShiftGroup: logicalByUid.get(chosen.uid),
+          logicalShiftGroup: meta?.logical,
+          logicalSlotRank: meta?.rank,
+          logicalSlotTotal: meta?.total,
         });
       }
 
@@ -1091,7 +1166,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       const uncoveredDepts = eligDepts.filter((d) => countInDeptShift(d.id, sid) === 0);
       const nonIndepEntries = entries.map((e) => e.tech).filter((t) => !indepTechUids.has(t.uid));
       uncoveredDepts.forEach((uDept, idx) => {
-        if (!nonIndepEntries.length) return; // Defer independent fallback to Section E after checking non-indep helpers
+        if (!nonIndepEntries.length) return;
         const coverCandidates = [...nonIndepEntries].sort((a, b) => {
           const aCnt = baseAssignments.filter((x) => x.techUid === a.uid).length;
           const bCnt = baseAssignments.filter((x) => x.techUid === b.uid).length;
@@ -1102,6 +1177,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         });
         const coverTech = coverCandidates[idx % coverCandidates.length];
         if (coverTech) {
+          const meta = logicalMetaByUid.get(coverTech.uid);
           baseAssignments.forEach((a) => {
             if (a.techUid === coverTech.uid && a.shiftId === sid) a.isRangkap = true;
           });
@@ -1110,7 +1186,9 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
             shiftId: sid,
             techUid: coverTech.uid,
             isRangkap: true,
-            logicalShiftGroup: logicalByUid.get(coverTech.uid),
+            logicalShiftGroup: meta?.logical,
+            logicalSlotRank: meta?.rank,
+            logicalSlotTotal: meta?.total,
           });
         }
       });

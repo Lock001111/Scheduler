@@ -7,6 +7,7 @@ import type {
 } from '../types/schedule';
 import {
   computeRestHoursBetweenShifts,
+  formatLogicalSlotLabel,
   getAssignmentShiftMeta,
   getEffectiveAssignments,
   isShift1Obj,
@@ -32,10 +33,13 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
     const prevEff = prevSch ? getEffectiveAssignments(prevSch) : [];
 
     state.technicians.forEach((tech) => {
+      if (tech.isActive === false) return;
       const currAsgs = currEff.filter((a) => a.techUid === tech.uid);
-      const prevAsgs = prevEff.filter((a) => a.techUid === tech.uid);
-
       const currSpecial = (sch.specialAssignments || []).find((sa) => sa.techUid === tech.uid);
+      // Do not list technicians who have no schedule and are not on leave in this week
+      if (!currAsgs.length && currSpecial?.kind !== 'leave') return;
+
+      const prevAsgs = prevEff.filter((a) => a.techUid === tech.uid);
       const prevSpecial = prevSch ? (prevSch.specialAssignments || []).find((sa) => sa.techUid === tech.uid) : undefined;
 
       const formatAsgList = (
@@ -149,11 +153,16 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
       }
 
       const activeLogical = currAsgs[0]?.logicalShiftGroup;
+      const activeRank = currAsgs[0]?.logicalSlotRank;
+      const activeTotal = currAsgs[0]?.logicalSlotTotal;
       if (activeLogical && activeLogical !== 'nonshift' && currInfo.firstShiftId) {
         const currShObj = state.shifts.find((s) => s.id === currInfo.firstShiftId);
         const physGrp = (currShObj?.shiftGroup || currShObj?.name || '').toLowerCase().replace(/\s+/g, '');
+        const slotLbl = formatLogicalSlotLabel(activeLogical, activeRank, activeTotal);
         if (physGrp !== activeLogical) {
-          noteParts.push(`Posisi rotasi dipertahankan sebagai ${activeLogical.replace('shift', 'Shift ')}`);
+          noteParts.push(`Posisi rotasi dipertahankan sebagai ${slotLbl}`);
+        } else if (activeTotal && activeTotal > 1 && activeRank) {
+          noteParts.push(`Urutan rotasi: ${slotLbl}`);
         }
       }
 
@@ -192,25 +201,33 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
   return rows.sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber || a.empId.localeCompare(b.empId));
 }
 
-export function buildTechFairnessStats(state: AppState): TechFairnessStats[] {
+export function buildTechFairnessStats(
+  state: AppState,
+  targetPeriod?: { week: number; year: number } | null
+): TechFairnessStats[] {
   const transitions = buildTechTransitionLogs(state);
-  return state.technicians.map((tech) => {
-    let shift1Count = 0;
-    let shift2Count = 0;
-    let shift3Count = 0;
-    let nonShiftCount = 0;
-    let rangkapCount = 0;
-    let backupCount = 0;
-    let swapCount = 0;
-    let leaveCount = 0;
-    let totalWeeks = 0;
+  const schedules = targetPeriod
+    ? state.history.filter((sch) => sch.weekNumber === targetPeriod.week && sch.year === targetPeriod.year)
+    : state.history;
+  return state.technicians
+    .filter((t) => t.isActive !== false)
+    .map((tech) => {
+      let shift1Count = 0;
+      let shift2Count = 0;
+      let shift3Count = 0;
+      let nonShiftCount = 0;
+      let rangkapCount = 0;
+      let backupCount = 0;
+      let swapCount = 0;
+      let leaveCount = 0;
+      let totalWeeks = 0;
 
-    state.history.forEach((sch) => {
-      const sp = (sch.specialAssignments || []).find((sa) => sa.techUid === tech.uid);
-      if (sp?.kind === 'leave') {
-        leaveCount++;
-        return;
-      }
+      schedules.forEach((sch) => {
+        const sp = (sch.specialAssignments || []).find((sa) => sa.techUid === tech.uid);
+        if (sp?.kind === 'leave') {
+          leaveCount++;
+          return;
+        }
       const eff = getEffectiveAssignments(sch).filter((a) => a.techUid === tech.uid);
       if (!eff.length) return;
       totalWeeks++;
@@ -225,7 +242,12 @@ export function buildTechFairnessStats(state: AppState): TechFairnessStats[] {
       if (eff.some((a) => a.swappedTakenFromUid)) swapCount++;
     });
 
-    const shortRestCount = transitions.filter((r) => r.techUid === tech.uid && r.shortRestHours !== null).length;
+    const shortRestCount = transitions.filter(
+      (r) =>
+        r.techUid === tech.uid &&
+        r.shortRestHours !== null &&
+        (!targetPeriod || (r.weekNumber === targetPeriod.week && r.year === targetPeriod.year))
+    ).length;
 
     return {
       techUid: tech.uid,

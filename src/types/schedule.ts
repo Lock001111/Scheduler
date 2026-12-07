@@ -101,6 +101,8 @@ export interface ScheduleAssignment {
   replacingForName?: string;
   shortRestWarning?: string;
   logicalShiftGroup?: 'shift1' | 'shift2' | 'shift3' | 'nonshift';
+  logicalSlotRank?: number;
+  logicalSlotTotal?: number;
 }
 
 export interface EffectiveAssignment extends ScheduleAssignment {

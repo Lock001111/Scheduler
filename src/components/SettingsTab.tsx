@@ -28,9 +28,12 @@ import { createDefaultState, normalizeStateData } from '../utils/defaults';
 import { formatDateID } from '../utils/dates';
 import { getInternalBackups, saveInternalBackups } from '../utils/storage';
 import { Modal } from './Modal';
+import { WeekNavigator } from './WeekNavigator';
 
 interface SettingsTabProps {
   state: AppState;
+  dashboardWeek: number;
+  dashboardYear: number;
   activeDek: CryptoKey | null;
   dirHandle: FileSystemDirectoryHandle | null;
   onSaveState: (next: AppState, nextDek?: CryptoKey | null) => Promise<void>;
@@ -44,6 +47,8 @@ interface SettingsTabProps {
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   state,
+  dashboardWeek,
+  dashboardYear,
   activeDek,
   dirHandle,
   onSaveState,
@@ -54,6 +59,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onRunBackupNow,
   onNotify,
 }) => {
+  const [snapNav, setSnapNav] = useState({ week: dashboardWeek, year: dashboardYear });
   const [rotDir, setRotDir] = useState<RotationDirection>(state.rotationDirection);
   const [defOut, setDefOut] = useState<OutputMode>(state.defaultOutputMode);
 
@@ -736,9 +742,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
         {/* Snapshot History */}
         <div className="mt-5">
-          <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
-            Snapshot Internal ({snapshots.length})
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Snapshot Internal ({snapshots.length})
+            </h3>
+            <WeekNavigator
+              week={snapNav.week}
+              year={snapNav.year}
+              onChange={setSnapNav}
+              dashboardWeek={dashboardWeek}
+              dashboardYear={dashboardYear}
+              hasSavedSchedule={state.history.some((h) => h.weekNumber === snapNav.week && h.year === snapNav.year)}
+              label="Cek Status Jadwal"
+            />
+          </div>
           {snapshots.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-200 py-5 text-center text-xs text-slate-400">
               Belum ada snapshot internal tersimpan.

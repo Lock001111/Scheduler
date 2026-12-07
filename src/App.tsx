@@ -620,11 +620,20 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'transitions' && <TransitionsTab state={state} onNotify={notify} />}
+        {activeTab === 'transitions' && (
+          <TransitionsTab
+            state={state}
+            dashboardWeek={dashboard.weekNumber}
+            dashboardYear={dashboard.year}
+            onNotify={notify}
+          />
+        )}
 
         {activeTab === 'history' && (
           <HistoryTab
             state={state}
+            dashboardWeek={dashboard.weekNumber}
+            dashboardYear={dashboard.year}
             onViewSchedule={(sch) => void handleSelectSchedule(sch)}
             onPrepareNewWeek={() => void handlePrepareNewWeekFromHistory()}
             onSaveState={(next) => void persistState(next)}
@@ -635,6 +644,8 @@ export default function App() {
         {activeTab === 'master' && (
           <MasterRotationTab
             state={state}
+            dashboardWeek={dashboard.weekNumber}
+            dashboardYear={dashboard.year}
             activeSubTab={masterSubTab}
             onChangeSubTab={switchMasterSubTab}
             onSaveState={(next) => void persistState(next)}
@@ -645,6 +656,8 @@ export default function App() {
         {activeTab === 'settings' && (
           <SettingsTab
             state={state}
+            dashboardWeek={dashboard.weekNumber}
+            dashboardYear={dashboard.year}
             activeDek={activeDek}
             dirHandle={dirHandle}
             onSaveState={persistState}

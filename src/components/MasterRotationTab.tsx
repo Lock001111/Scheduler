@@ -14,6 +14,7 @@ import type {
 import { uid } from '../utils/dates';
 import {
   formatCompactShiftLabel,
+  formatLogicalSlotLabel,
   getBuildingGroups,
   getDepartmentsGroupedOrder,
   getDeptTechPlacementsSorted,
@@ -25,11 +26,14 @@ import {
   isShift3Obj,
 } from '../utils/scheduler';
 import { Modal } from './Modal';
+import { WeekNavigator } from './WeekNavigator';
 
 export type MasterSubTab = 'rotation' | 'tech' | 'dept' | 'shift' | 'skills';
 
 interface MasterRotationTabProps {
   state: AppState;
+  dashboardWeek: number;
+  dashboardYear: number;
   activeSubTab?: MasterSubTab;
   onChangeSubTab?: (next: MasterSubTab) => void;
   onSaveState: (next: AppState) => void;
@@ -38,6 +42,8 @@ interface MasterRotationTabProps {
 
 export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   state,
+  dashboardWeek,
+  dashboardYear,
   activeSubTab,
   onChangeSubTab,
   onSaveState,
@@ -49,6 +55,13 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
     if (onChangeSubTab) onChangeSubTab(next);
     else setLocalSubTab(next);
   };
+
+  // Independent week navigators per table, initialized to Dashboard week upon menu entry
+  const [rotNav, setRotNav] = useState({ week: dashboardWeek, year: dashboardYear });
+  const [techNav, setTechNav] = useState({ week: dashboardWeek, year: dashboardYear });
+  const [bldgNav, setBldgNav] = useState({ week: dashboardWeek, year: dashboardYear });
+  const [deptNav, setDeptNav] = useState({ week: dashboardWeek, year: dashboardYear });
+  const [shiftNav, setShiftNav] = useState({ week: dashboardWeek, year: dashboardYear });
 
   // Tech filters & modal
   const [techSearch, setTechSearch] = useState('');
@@ -406,32 +419,31 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
       {/* 1. ROTATION TAB */}
       {subTab === 'rotation' && (() => {
-        const sortedHist = [...state.history].sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber);
         const refSchedule =
-          (state.activeScheduleId && state.history.find((h) => h.id === state.activeScheduleId)) ||
-          sortedHist[0] ||
-          null;
+          state.history.find((h) => h.weekNumber === rotNav.week && h.year === rotNav.year) || null;
         const refEff = refSchedule ? getEffectiveAssignments(refSchedule) : [];
 
-        const formatVirtualName = (v?: string) => {
-          if (v === 'shift3') return 'Shift 3';
-          if (v === 'shift2') return 'Shift 2';
-          if (v === 'shift1') return 'Shift 1';
-          if (v === 'nonshift') return 'Non-Shift';
-          return '-';
-        };
-
-        const predictNextVirtual = (v?: string) => {
+        const predictNextVirtual = (v?: string, rank?: number, total?: number) => {
           if (!v || v === '-') return '-';
           if (state.rotationDirection === 'backward') {
             if (v === 'shift3') return 'Shift 2';
-            if (v === 'shift2') return 'Shift 1';
-            if (v === 'shift1') return 'Shift 3 / Non-Shift';
+            if (v === 'shift2') return 'Shift 1 (1)';
+            if (v === 'shift1') {
+              if (total && total > 1 && rank && rank < total) {
+                return `Shift 1 (${rank + 1})`;
+              }
+              return 'Shift 3 / Non-Shift';
+            }
             if (v === 'nonshift') return 'Shift 3 / Non-Shift';
           } else {
-            if (v === 'shift1') return 'Shift 2';
+            if (v === 'shift1') {
+              if (total && total > 1 && rank && rank > 1) {
+                return `Shift 1 (${rank - 1})`;
+              }
+              return 'Shift 2';
+            }
             if (v === 'shift2') return 'Shift 3';
-            if (v === 'shift3') return 'Shift 1 / Non-Shift';
+            if (v === 'shift3') return 'Shift 1 (akhir) / Non-Shift';
             if (v === 'nonshift') return 'Shift 1 / Shift 3';
           }
           return '-';
@@ -439,7 +451,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
         const getTechWeekStatus = (techUid: string) => {
           if (!refSchedule) {
-            return { actual: 'Belum ada jadwal', virtual: '-', nextVirtual: '-', deptsText: '-', diverged: false };
+            return { actual: 'Belum tersimpan', virtual: '-', nextVirtual: '-', deptsText: '-', diverged: false };
           }
           const sp = (refSchedule.specialAssignments || []).find((sa) => sa.techUid === techUid);
           if (sp?.kind === 'leave') {
@@ -464,9 +476,10 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               })
             ),
           ];
-          const primarySh = asgs[0].shiftId ? state.shifts.find((s) => s.id === asgs[0].shiftId) : null;
+          const primaryAsg = asgs[0];
+          const primarySh = primaryAsg.shiftId ? state.shifts.find((s) => s.id === primaryAsg.shiftId) : null;
           const inferredLogical =
-            asgs[0].logicalShiftGroup ||
+            primaryAsg.logicalShiftGroup ||
             (isShift3Obj(primarySh)
               ? 'shift3'
               : isShift2Obj(primarySh)
@@ -476,6 +489,8 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               : isNonShiftObj(primarySh)
               ? 'nonshift'
               : undefined);
+          const slotRank = primaryAsg.logicalSlotRank;
+          const slotTotal = primaryAsg.logicalSlotTotal;
           const actualGrpNorm = (primarySh?.shiftGroup || primarySh?.name || '').toLowerCase().replace(/\s+/g, '');
           const diverged = Boolean(inferredLogical && actualGrpNorm && inferredLogical !== actualGrpNorm);
           const deptNames = [
@@ -486,10 +501,13 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               })
             ),
           ];
+          const virtualLabel = inferredLogical
+            ? formatLogicalSlotLabel(inferredLogical, slotRank, slotTotal)
+            : '-';
           return {
             actual: shLabels.join(', '),
-            virtual: formatVirtualName(inferredLogical),
-            nextVirtual: predictNextVirtual(inferredLogical),
+            virtual: virtualLabel,
+            nextVirtual: predictNextVirtual(inferredLogical, slotRank, slotTotal),
             deptsText: deptNames.join(', '),
             diverged,
           };
@@ -501,7 +519,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               <div>
                 <h2 className="text-base font-bold text-slate-900">Skala Prioritas, Arah &amp; Urutan Rotasi Teknisi</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Rotasi mengikuti posisi rotasi virtual minggu sebelumnya (kontinyu lintas tahun). Teknisi/Leader Flexible hanya mengisi kekosongan atau backup.
+                  Rotasi mengikuti urutan virtual minggu sebelumnya termasuk peringkat pada shift yang sama (mis. Shift 1 (1), Shift 1 (2)). Teknisi/Leader Flexible hanya mengisi kekosongan atau backup.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -538,16 +556,25 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div>
                   <h3 className="text-sm font-bold text-blue-950">
-                    Posisi Rotasi Virtual Teknisi{' '}
-                    {refSchedule ? `(Acuan: Minggu #${refSchedule.weekNumber}/${refSchedule.year})` : '(Belum ada histori jadwal)'}
+                    Posisi Rotasi Virtual Teknisi — W#{rotNav.week}/{rotNav.year}
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Menampilkan shift aktual di lapangan dan posisi rotasi virtual yang disimpan sistem untuk pergeseran minggu berikutnya.
+                    Menampilkan shift aktual di lapangan, urutan rotasi virtual pada shift yang sama (Shift 1 (1), Shift 1 (2), dst.), dan arah pergeseran minggu berikutnya.
                   </p>
                 </div>
-                <span className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700">
-                  Mode: {state.rotationDirection === 'backward' ? 'Mundur (3 → 2 → 1)' : 'Maju (1 → 2 → 3)'}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <WeekNavigator
+                    week={rotNav.week}
+                    year={rotNav.year}
+                    onChange={setRotNav}
+                    dashboardWeek={dashboardWeek}
+                    dashboardYear={dashboardYear}
+                    hasSavedSchedule={Boolean(refSchedule)}
+                  />
+                  <span className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                    Mode: {state.rotationDirection === 'backward' ? 'Mundur (3 → 2 → 1)' : 'Maju (1 → 2 → 3)'}
+                  </span>
+                </div>
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
@@ -755,263 +782,101 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       })()}
 
       {/* 2. TECHNICIANS TAB */}
-      {subTab === 'tech' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Daftar Teknisi &amp; Leader</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Mendukung peran Teknisi maupun Leader Flexible lintas seluruh gedung.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => openTechModal(null)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Teknisi
-            </button>
-          </div>
+      {subTab === 'tech' && (() => {
+        const techWeekSch =
+          state.history.find((h) => h.weekNumber === techNav.week && h.year === techNav.year) || null;
+        const techWeekEff = techWeekSch ? getEffectiveAssignments(techWeekSch) : [];
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <input
-              type="text"
-              value={techSearch}
-              onChange={(e) => setTechSearch(e.target.value)}
-              placeholder="Cari nama atau ID..."
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-            />
-            <select
-              value={techFilterBldg}
-              onChange={(e) => setTechFilterBldg(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-            >
-              <option value="">Semua Gedung</option>
-              <option value="ALL">Semua Gedung (Leader / Netral)</option>
-              {buildings.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => {
-                setTechSearch('');
-                setTechFilterBldg('');
-              }}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              Reset Filter
-            </button>
-          </div>
+        const getTechNavStatus = (techUid: string) => {
+          if (!techWeekSch) return 'Belum tersimpan';
+          const sp = (techWeekSch.specialAssignments || []).find((sa) => sa.techUid === techUid);
+          if (sp?.kind === 'leave') return `Cuti (${sp.leaveReason || 'Off'})`;
+          const asgs = techWeekEff.filter((a) => a.techUid === techUid);
+          if (!asgs.length) return 'Stand-by / Kosong';
+          const shNames = [
+            ...new Set(
+              asgs.map((a) => {
+                if (!a.shiftId) return a.manualShiftLabel || 'Khusus';
+                const sh = state.shifts.find((s) => s.id === a.shiftId);
+                return sh?.shiftGroup || sh?.name || '-';
+              })
+            ),
+          ];
+          const rankSuffix =
+            asgs[0].logicalShiftGroup && asgs[0].logicalSlotTotal && asgs[0].logicalSlotTotal > 1
+              ? ` (${formatLogicalSlotLabel(asgs[0].logicalShiftGroup, asgs[0].logicalSlotRank, asgs[0].logicalSlotTotal)})`
+              : '';
+          const locNames = [
+            ...new Set(
+              asgs.map((a) =>
+                a.isMergedBuildingSlot
+                  ? `${a.buildingName} (Gabung)`
+                  : state.departments.find((d) => d.id === a.deptId)?.name || '-'
+              )
+            ),
+          ];
+          return `${shNames.join(', ')}${rankSuffix} · ${locNames.join(', ')}`;
+        };
 
-          <div className="overflow-x-auto rounded-lg border border-slate-200">
-            <table className="w-full border-collapse text-xs bg-white">
-              <thead>
-                <tr className="bg-blue-950 text-white">
-                  <th className="border border-slate-700 px-3 py-2 text-center w-14">Aktif</th>
-                  <th className="border border-slate-700 px-3 py-2 text-left">ID</th>
-                  <th className="border border-slate-700 px-3 py-2 text-left">Nama &amp; Peran</th>
-                  <th className="border border-slate-700 px-3 py-2 text-left">Spesialisasi &amp; Skill</th>
-                  <th className="border border-slate-700 px-3 py-2 text-left">Gedung Utama</th>
-                  <th className="border border-slate-700 px-3 py-2 text-left">Mode &amp; Penempatan</th>
-                  <th className="border border-slate-700 px-3 py-2 text-center">Aksi</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredTechs.map((t) => {
-                  const act = t.isActive !== false;
-                  return (
-                    <tr key={t.uid} className={act ? 'hover:bg-slate-50' : 'bg-slate-50 opacity-60'}>
-                      <td className="border border-slate-200 px-3 py-2 text-center">
-                        <input
-                          type="checkbox"
-                          checked={act}
-                          onChange={(e) => {
-                            const nextTechs = state.technicians.map((x) =>
-                              x.uid === t.uid ? { ...x, isActive: e.target.checked } : x
-                            );
-                            onSaveState({ ...state, technicians: nextTechs });
-                          }}
-                          className="h-4 w-4 accent-emerald-600 cursor-pointer"
-                        />
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2 font-mono-data font-bold">{t.empId}</td>
-                      <td className="border border-slate-200 px-3 py-2">
-                        <div className="font-bold text-slate-900">{t.name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {t.role === 'leader' ? 'Leader (Atur Semua Teknisi)' : 'Teknisi'} · {t.level}
-                        </div>
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2">
-                        <div className="font-semibold text-slate-800">{t.specialty}</div>
-                        <div className="text-[11px] text-slate-500">{t.skills.join(', ') || '-'}</div>
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2 font-semibold">
-                        {t.homeBuilding === 'ALL' ? 'Semua Gedung' : t.homeBuilding}
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2">
-                        {t.placementMode === 'flexible' ? (
-                          <span className="font-semibold text-blue-800">Flexible (Konfirmasi / Leader)</span>
-                        ) : t.placementMode === 'fixed' ? (
-                          <span className="font-semibold text-violet-800">
-                            Fix: {state.departments.find((d) => d.id === t.fixedDeptId)?.name || '-'}
-                          </span>
-                        ) : (
-                          <div className="space-y-0.5">
-                            {t.placements.map((p) => {
-                              const d = state.departments.find((x) => x.id === p.deptId);
-                              if (!d) return null;
-                              const isCross = t.homeBuilding !== 'ALL' && d.building !== t.homeBuilding;
-                              return (
-                                <div key={p.deptId} className="text-[11px]">
-                                  <span className="font-semibold">{d.name}</span>{' '}
-                                  <span className="text-slate-500">
-                                    ({isCross ? `Lintas ${d.building}` : `P${p.priority}`})
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openTechModal(t)}
-                          className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 mr-1"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSaveState({
-                              ...state,
-                              technicians: state.technicians.filter((x) => x.uid !== t.uid),
-                            })
-                          }
-                          className="rounded p-1 text-red-600 hover:bg-red-50"
-                          title="Hapus"
-                        >
-                          <Trash2 className="h-3.5 w-3.5 inline" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* 3. BUILDINGS & DEPARTMENTS TAB */}
-      {subTab === 'dept' && (
-        <div className="space-y-6">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 mb-2">Pengaturan per Lokasi Gedung</h2>
-            <div className="overflow-x-auto rounded-lg border border-slate-200">
-              <table className="w-full border-collapse text-xs bg-white">
-                <thead>
-                  <tr className="bg-slate-900 text-white">
-                    <th className="border border-slate-700 px-3 py-2 text-left">Lokasi Gedung</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Aktif</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Gabung 1 Kolom</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Teknisi/Shift</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Bagian Aktif</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {getBuildingGroups(state, false).map(({ building, depts }) => {
-                    const bs = state.buildingSettings[building] || {
-                      isActive: true,
-                      mergeSchedule: false,
-                      minTech: 1,
-                      maxTech: null,
-                    };
-                    return (
-                      <tr key={building}>
-                        <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{building}</td>
-                        <td className="border border-slate-200 px-3 py-2 text-center">
-                          <input
-                            type="checkbox"
-                            checked={bs.isActive !== false}
-                            onChange={(e) =>
-                              onSaveState({
-                                ...state,
-                                buildingSettings: {
-                                  ...state.buildingSettings,
-                                  [building]: { ...bs, isActive: e.target.checked },
-                                },
-                              })
-                            }
-                            className="h-4 w-4 accent-emerald-600"
-                          />
-                        </td>
-                        <td className="border border-slate-200 px-3 py-2 text-center">
-                          <input
-                            type="checkbox"
-                            checked={bs.mergeSchedule}
-                            onChange={(e) =>
-                              onSaveState({
-                                ...state,
-                                buildingSettings: {
-                                  ...state.buildingSettings,
-                                  [building]: { ...bs, mergeSchedule: e.target.checked },
-                                },
-                              })
-                            }
-                            className="h-4 w-4 accent-blue-700"
-                          />
-                        </td>
-                        <td className="border border-slate-200 px-3 py-2 text-center">
-                          <input
-                            type="number"
-                            min={1}
-                            placeholder="1"
-                            value={bs.minTech === null ? '' : bs.minTech}
-                            onChange={(e) => {
-                              const v = e.target.value === '' ? null : Math.max(1, parseInt(e.target.value, 10) || 1);
-                              onSaveState({
-                                ...state,
-                                buildingSettings: {
-                                  ...state.buildingSettings,
-                                  [building]: { ...bs, minTech: v, maxTech: null },
-                                },
-                              });
-                            }}
-                            className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-data"
-                          />
-                        </td>
-                        <td className="border border-slate-200 px-3 py-2 text-slate-700">
-                          {depts.filter((d) => d.isActive !== false).map((d) => d.name).join(' · ') || '-'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Daftar Bagian Produksi &amp; Tingkat Prioritas</h2>
-                <p className="text-xs text-slate-500">
-                  Tandai <strong>Independen Teknisi</strong> agar teknisi bagian tsb tidak merangkap ke bagian lain pada shift sama maupun lintas gedung (kecuali teknisi kurang).
+                <h2 className="text-base font-bold text-slate-900">Daftar Teknisi &amp; Leader</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Mendukung peran Teknisi maupun Leader Flexible lintas seluruh gedung.
                 </p>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <WeekNavigator
+                  week={techNav.week}
+                  year={techNav.year}
+                  onChange={setTechNav}
+                  dashboardWeek={dashboardWeek}
+                  dashboardYear={dashboardYear}
+                  hasSavedSchedule={Boolean(techWeekSch)}
+                />
+                <button
+                  type="button"
+                  onClick={() => openTechModal(null)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Teknisi
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <input
+                type="text"
+                value={techSearch}
+                onChange={(e) => setTechSearch(e.target.value)}
+                placeholder="Cari nama atau ID..."
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              />
+              <select
+                value={techFilterBldg}
+                onChange={(e) => setTechFilterBldg(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="">Semua Gedung</option>
+                <option value="ALL">Semua Gedung (Leader / Netral)</option>
+                {buildings.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
-                onClick={() => openDeptModal(null)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                onClick={() => {
+                  setTechSearch('');
+                  setTechFilterBldg('');
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
               >
-                <Plus className="h-3.5 w-3.5" />
-                Tambah Bagian
+                Reset Filter
               </button>
             </div>
 
@@ -1020,126 +885,401 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 <thead>
                   <tr className="bg-blue-950 text-white">
                     <th className="border border-slate-700 px-3 py-2 text-center w-14">Aktif</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Gedung</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Bagian Produksi</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Tingkat Prioritas</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Fix Non-Rotasi</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Independen Teknisi</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">ID</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">Nama &amp; Peran</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">Spesialisasi &amp; Skill</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">Gedung Utama</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">Mode &amp; Penempatan</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">Status W#{techNav.week}/{techNav.year}</th>
                     <th className="border border-slate-700 px-3 py-2 text-center">Aksi</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {getDepartmentsGroupedOrder(state, false).map((d) => (
-                    <tr key={d.id} className={d.isActive ? '' : 'opacity-60 bg-slate-50'}>
-                      <td className="border border-slate-200 px-3 py-2 text-center">
-                        <input
-                          type="checkbox"
-                          checked={d.isActive !== false}
-                          onChange={(e) =>
-                            onSaveState({
-                              ...state,
-                              departments: state.departments.map((x) =>
-                                x.id === d.id ? { ...x, isActive: e.target.checked } : x
-                              ),
-                            })
-                          }
-                          className="h-4 w-4 accent-emerald-600"
-                        />
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2 font-semibold">{d.building}</td>
-                      <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{d.name}</td>
-                      <td className="border border-slate-200 px-3 py-2">
-                        <select
-                          value={d.priorityTier}
-                          onChange={(e) =>
-                            onSaveState({
-                              ...state,
-                              departments: state.departments.map((x) =>
-                                x.id === d.id ? { ...x, priorityTier: e.target.value as PriorityTier } : x
-                              ),
-                            })
-                          }
-                          className={`rounded border px-2 py-1 text-xs font-semibold ${
-                            d.priorityTier === 'critical'
-                              ? 'border-amber-400 bg-amber-50 text-amber-900'
-                              : d.priorityTier === 'priority'
-                              ? 'border-blue-300 bg-blue-50 text-blue-900'
-                              : 'border-slate-300 bg-white text-slate-700'
-                          }`}
-                        >
-                          <option value="critical">Prioritas Kritis (Wajib Terisi)</option>
-                          <option value="priority">Prioritas Tinggi</option>
-                          <option value="normal">Reguler</option>
-                        </select>
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2 text-center">
-                        <input
-                          type="checkbox"
-                          checked={d.isFixedNoRotation}
-                          onChange={(e) =>
-                            onSaveState({
-                              ...state,
-                              departments: state.departments.map((x) =>
-                                x.id === d.id ? { ...x, isFixedNoRotation: e.target.checked } : x
-                              ),
-                            })
-                          }
-                          className="h-4 w-4 accent-violet-700"
-                        />
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2 text-center">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  {filteredTechs.map((t) => {
+                    const act = t.isActive !== false;
+                    return (
+                      <tr key={t.uid} className={act ? 'hover:bg-slate-50' : 'bg-slate-50 opacity-60'}>
+                        <td className="border border-slate-200 px-3 py-2 text-center">
                           <input
                             type="checkbox"
-                            checked={Boolean(d.isIndependentTech)}
-                            onChange={(e) =>
+                            checked={act}
+                            onChange={(e) => {
+                              const nextTechs = state.technicians.map((x) =>
+                                x.uid === t.uid ? { ...x, isActive: e.target.checked } : x
+                              );
+                              onSaveState({ ...state, technicians: nextTechs });
+                            }}
+                            className="h-4 w-4 accent-emerald-600 cursor-pointer"
+                          />
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 font-mono-data font-bold">{t.empId}</td>
+                        <td className="border border-slate-200 px-3 py-2">
+                          <div className="font-bold text-slate-900">{t.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {t.role === 'leader' ? 'Leader (Atur Semua Teknisi)' : 'Teknisi'} · {t.level}
+                          </div>
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2">
+                          <div className="font-semibold text-slate-800">{t.specialty}</div>
+                          <div className="text-[11px] text-slate-500">{t.skills.join(', ') || '-'}</div>
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 font-semibold">
+                          {t.homeBuilding === 'ALL' ? 'Semua Gedung' : t.homeBuilding}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2">
+                          {t.placementMode === 'flexible' ? (
+                            <span className="font-semibold text-blue-800">Flexible (Konfirmasi / Leader)</span>
+                          ) : t.placementMode === 'fixed' ? (
+                            <span className="font-semibold text-violet-800">
+                              Fix: {state.departments.find((d) => d.id === t.fixedDeptId)?.name || '-'}
+                            </span>
+                          ) : (
+                            <div className="space-y-0.5">
+                              {t.placements.map((p) => {
+                                const d = state.departments.find((x) => x.id === p.deptId);
+                                if (!d) return null;
+                                const isCross = t.homeBuilding !== 'ALL' && d.building !== t.homeBuilding;
+                                return (
+                                  <div key={p.deptId} className="text-[11px]">
+                                    <span className="font-semibold">{d.name}</span>{' '}
+                                    <span className="text-slate-500">
+                                      ({isCross ? `Lintas ${d.building}` : `P${p.priority}`})
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 text-[11px] font-medium text-blue-950">
+                          {act ? getTechNavStatus(t.uid) : <span className="text-slate-400">Nonaktif</span>}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openTechModal(t)}
+                            className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 mr-1"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
                               onSaveState({
                                 ...state,
-                                departments: state.departments.map((x) =>
-                                  x.id === d.id ? { ...x, isIndependentTech: e.target.checked } : x
-                                ),
+                                technicians: state.technicians.filter((x) => x.uid !== t.uid),
                               })
                             }
-                            className="h-4 w-4 accent-blue-700"
-                          />
-                          <span className="text-[11px] font-semibold text-slate-600">
-                            {d.isIndependentTech ? 'Khusus (Non-Rangkap)' : 'Bisa Rangkap'}
-                          </span>
-                        </label>
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openDeptModal(d)}
-                          className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 mr-1"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (getDeptTechPlacementsSorted(d.id, state).length > 0) {
-                              onNotify('Kosongkan dulu penempatan teknisi di bagian ini.', 'error');
-                              return;
-                            }
-                            onSaveState({
-                              ...state,
-                              departments: state.departments.filter((x) => x.id !== d.id),
-                            });
-                          }}
-                          className="rounded p-1 text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5 inline" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                            className="rounded p-1 text-red-600 hover:bg-red-50"
+                            title="Hapus"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 inline" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* 3. BUILDINGS & DEPARTMENTS TAB */}
+      {subTab === 'dept' && (() => {
+        const bldgWeekSch =
+          state.history.find((h) => h.weekNumber === bldgNav.week && h.year === bldgNav.year) || null;
+        const bldgWeekEff = bldgWeekSch ? getEffectiveAssignments(bldgWeekSch) : [];
+
+        const deptWeekSch =
+          state.history.find((h) => h.weekNumber === deptNav.week && h.year === deptNav.year) || null;
+        const deptWeekEff = deptWeekSch ? getEffectiveAssignments(deptWeekSch) : [];
+
+        return (
+          <div className="space-y-6">
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                <h2 className="text-base font-bold text-slate-900">Pengaturan per Lokasi Gedung</h2>
+                <WeekNavigator
+                  week={bldgNav.week}
+                  year={bldgNav.year}
+                  onChange={setBldgNav}
+                  dashboardWeek={dashboardWeek}
+                  dashboardYear={dashboardYear}
+                  hasSavedSchedule={Boolean(bldgWeekSch)}
+                />
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full border-collapse text-xs bg-white">
+                  <thead>
+                    <tr className="bg-slate-900 text-white">
+                      <th className="border border-slate-700 px-3 py-2 text-left">Lokasi Gedung</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center">Aktif</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center">Gabung 1 Kolom</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center">Teknisi/Shift</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Bagian Aktif</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Status W#{bldgNav.week}/{bldgNav.year}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {getBuildingGroups(state, false).map(({ building, depts }) => {
+                      const bs = state.buildingSettings[building] || {
+                        isActive: true,
+                        mergeSchedule: false,
+                        minTech: 1,
+                        maxTech: null,
+                      };
+                      const deptIds = new Set(depts.map((d) => d.id));
+                      const assignedTechs = bldgWeekSch
+                        ? new Set(bldgWeekEff.filter((a) => a.buildingName === building || deptIds.has(a.deptId)).map((a) => a.techUid)).size
+                        : 0;
+                      const activeShiftsCount = bldgWeekSch
+                        ? new Set(depts.flatMap((d) => bldgWeekSch.deptSelections[d.id] || [])).size
+                        : 0;
+
+                      return (
+                        <tr key={building}>
+                          <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{building}</td>
+                          <td className="border border-slate-200 px-3 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={bs.isActive !== false}
+                              onChange={(e) =>
+                                onSaveState({
+                                  ...state,
+                                  buildingSettings: {
+                                    ...state.buildingSettings,
+                                    [building]: { ...bs, isActive: e.target.checked },
+                                  },
+                                })
+                              }
+                              className="h-4 w-4 accent-emerald-600"
+                            />
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={bs.mergeSchedule}
+                              onChange={(e) =>
+                                onSaveState({
+                                  ...state,
+                                  buildingSettings: {
+                                    ...state.buildingSettings,
+                                    [building]: { ...bs, mergeSchedule: e.target.checked },
+                                  },
+                                })
+                              }
+                              className="h-4 w-4 accent-blue-700"
+                            />
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-center">
+                            <input
+                              type="number"
+                              min={1}
+                              placeholder="1"
+                              value={bs.minTech === null ? '' : bs.minTech}
+                              onChange={(e) => {
+                                const v = e.target.value === '' ? null : Math.max(1, parseInt(e.target.value, 10) || 1);
+                                onSaveState({
+                                  ...state,
+                                  buildingSettings: {
+                                    ...state.buildingSettings,
+                                    [building]: { ...bs, minTech: v, maxTech: null },
+                                  },
+                                });
+                              }}
+                              className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-data"
+                            />
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-slate-700">
+                            {depts.filter((d) => d.isActive !== false).map((d) => d.name).join(' · ') || '-'}
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-[11px] font-medium text-blue-950">
+                            {!bldgWeekSch
+                              ? 'Belum tersimpan'
+                              : `${activeShiftsCount} shift aktif · ${assignedTechs} teknisi`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">Daftar Bagian Produksi &amp; Tingkat Prioritas</h2>
+                  <p className="text-xs text-slate-500">
+                    Tandai <strong>Independen Teknisi</strong> agar teknisi bagian tsb tidak merangkap ke bagian lain pada shift sama maupun lintas gedung (kecuali teknisi kurang).
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <WeekNavigator
+                    week={deptNav.week}
+                    year={deptNav.year}
+                    onChange={setDeptNav}
+                    dashboardWeek={dashboardWeek}
+                    dashboardYear={dashboardYear}
+                    hasSavedSchedule={Boolean(deptWeekSch)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => openDeptModal(null)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Tambah Bagian
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full border-collapse text-xs bg-white">
+                  <thead>
+                    <tr className="bg-blue-950 text-white">
+                      <th className="border border-slate-700 px-3 py-2 text-center w-14">Aktif</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Gedung</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Bagian Produksi</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Tingkat Prioritas</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center">Fix Non-Rotasi</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center">Independen Teknisi</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Status W#{deptNav.week}/{deptNav.year}</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {getDepartmentsGroupedOrder(state, false).map((d) => {
+                      const selShifts = deptWeekSch ? deptWeekSch.deptSelections[d.id] || [] : [];
+                      const asgCount = deptWeekSch
+                        ? new Set(deptWeekEff.filter((a) => a.deptId === d.id).map((a) => a.techUid)).size
+                        : 0;
+                      const shiftCodes = selShifts
+                        .map((sid) => state.shifts.find((s) => s.id === sid)?.code || '?')
+                        .join(', ');
+
+                      return (
+                        <tr key={d.id} className={d.isActive ? '' : 'opacity-60 bg-slate-50'}>
+                          <td className="border border-slate-200 px-3 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={d.isActive !== false}
+                              onChange={(e) =>
+                                onSaveState({
+                                  ...state,
+                                  departments: state.departments.map((x) =>
+                                    x.id === d.id ? { ...x, isActive: e.target.checked } : x
+                                  ),
+                                })
+                              }
+                              className="h-4 w-4 accent-emerald-600"
+                            />
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 font-semibold">{d.building}</td>
+                          <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{d.name}</td>
+                          <td className="border border-slate-200 px-3 py-2">
+                            <select
+                              value={d.priorityTier}
+                              onChange={(e) =>
+                                onSaveState({
+                                  ...state,
+                                  departments: state.departments.map((x) =>
+                                    x.id === d.id ? { ...x, priorityTier: e.target.value as PriorityTier } : x
+                                  ),
+                                })
+                              }
+                              className={`rounded border px-2 py-1 text-xs font-semibold ${
+                                d.priorityTier === 'critical'
+                                  ? 'border-amber-400 bg-amber-50 text-amber-900'
+                                  : d.priorityTier === 'priority'
+                                  ? 'border-blue-300 bg-blue-50 text-blue-900'
+                                  : 'border-slate-300 bg-white text-slate-700'
+                              }`}
+                            >
+                              <option value="critical">Prioritas Kritis (Wajib Terisi)</option>
+                              <option value="priority">Prioritas Tinggi</option>
+                              <option value="normal">Reguler</option>
+                            </select>
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={d.isFixedNoRotation}
+                              onChange={(e) =>
+                                onSaveState({
+                                  ...state,
+                                  departments: state.departments.map((x) =>
+                                    x.id === d.id ? { ...x, isFixedNoRotation: e.target.checked } : x
+                                  ),
+                                })
+                              }
+                              className="h-4 w-4 accent-violet-700"
+                            />
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-center">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(d.isIndependentTech)}
+                                onChange={(e) =>
+                                  onSaveState({
+                                    ...state,
+                                    departments: state.departments.map((x) =>
+                                      x.id === d.id ? { ...x, isIndependentTech: e.target.checked } : x
+                                    ),
+                                  })
+                                }
+                                className="h-4 w-4 accent-blue-700"
+                              />
+                              <span className="text-[11px] font-semibold text-slate-600">
+                                {d.isIndependentTech ? 'Khusus (Non-Rangkap)' : 'Bisa Rangkap'}
+                              </span>
+                            </label>
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-[11px] font-medium text-blue-950">
+                            {!deptWeekSch
+                              ? 'Belum tersimpan'
+                              : selShifts.length === 0 && asgCount === 0
+                              ? 'Off / Kosong'
+                              : `${shiftCodes || '-'} · ${asgCount} teknisi`}
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openDeptModal(d)}
+                              className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 mr-1"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (getDeptTechPlacementsSorted(d.id, state).length > 0) {
+                                  onNotify('Kosongkan dulu penempatan teknisi di bagian ini.', 'error');
+                                  return;
+                                }
+                                onSaveState({
+                                  ...state,
+                                  departments: state.departments.filter((x) => x.id !== d.id),
+                                });
+                              }}
+                              className="rounded p-1 text-red-600 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 inline" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 4. SHIFTS & SPAN CONFIG */}
       {subTab === 'shift' && (
@@ -1269,79 +1409,113 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             </div>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <h2 className="text-base font-bold text-slate-900">Daftar Jam Kerja Fix</h2>
-              <button
-                type="button"
-                onClick={() => openShiftModal(null)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Tambah Jam Kerja
-              </button>
-            </div>
-            <div className="overflow-x-auto rounded-lg border border-slate-200">
-              <table className="w-full border-collapse text-xs bg-white">
-                <thead>
-                  <tr className="bg-blue-950 text-white">
-                    <th className="border border-slate-700 px-3 py-2 text-center w-14">Aktif</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Kode</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Grup</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Nama Jam Kerja</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Mulai</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Selesai</th>
-                    <th className="border border-slate-700 px-3 py-2 text-center">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {state.shifts.map((s) => (
-                    <tr key={s.id} className={s.isActive !== false ? '' : 'opacity-50'}>
-                      <td className="border border-slate-200 px-3 py-2 text-center">
-                        <input
-                          type="checkbox"
-                          checked={s.isActive !== false}
-                          onChange={(e) =>
-                            onSaveState({
-                              ...state,
-                              shifts: state.shifts.map((x) => (x.id === s.id ? { ...x, isActive: e.target.checked } : x)),
-                            })
-                          }
-                          className="h-4 w-4 accent-emerald-600"
-                        />
-                      </td>
-                      <td className="border border-slate-200 px-3 py-2 font-mono-data font-bold">{s.code}</td>
-                      <td className="border border-slate-200 px-3 py-2">{s.shiftGroup}</td>
-                      <td className="border border-slate-200 px-3 py-2 font-semibold">{s.name}</td>
-                      <td className="border border-slate-200 px-3 py-2 text-center font-mono-data font-bold">{s.start}</td>
-                      <td className="border border-slate-200 px-3 py-2 text-center font-mono-data font-bold">{s.end}</td>
-                      <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openShiftModal(s)}
-                          className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold mr-1"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSaveState({
-                              ...state,
-                              shifts: state.shifts.filter((x) => x.id !== s.id),
-                            })
-                          }
-                          className="rounded p-1 text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5 inline" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          {(() => {
+            const shiftWeekSch =
+              state.history.find((h) => h.weekNumber === shiftNav.week && h.year === shiftNav.year) || null;
+            const shiftWeekEff = shiftWeekSch ? getEffectiveAssignments(shiftWeekSch) : [];
+
+            return (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <h2 className="text-base font-bold text-slate-900">Daftar Jam Kerja Fix</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <WeekNavigator
+                      week={shiftNav.week}
+                      year={shiftNav.year}
+                      onChange={setShiftNav}
+                      dashboardWeek={dashboardWeek}
+                      dashboardYear={dashboardYear}
+                      hasSavedSchedule={Boolean(shiftWeekSch)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => openShiftModal(null)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Tambah Jam Kerja
+                    </button>
+                  </div>
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                  <table className="w-full border-collapse text-xs bg-white">
+                    <thead>
+                      <tr className="bg-blue-950 text-white">
+                        <th className="border border-slate-700 px-3 py-2 text-center w-14">Aktif</th>
+                        <th className="border border-slate-700 px-3 py-2 text-left">Kode</th>
+                        <th className="border border-slate-700 px-3 py-2 text-left">Grup</th>
+                        <th className="border border-slate-700 px-3 py-2 text-left">Nama Jam Kerja</th>
+                        <th className="border border-slate-700 px-3 py-2 text-center">Mulai</th>
+                        <th className="border border-slate-700 px-3 py-2 text-center">Selesai</th>
+                        <th className="border border-slate-700 px-3 py-2 text-left">Pemakaian W#{shiftNav.week}/{shiftNav.year}</th>
+                        <th className="border border-slate-700 px-3 py-2 text-center">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {state.shifts.map((s) => {
+                        const deptCount = shiftWeekSch
+                          ? Object.values(shiftWeekSch.deptSelections || {}).filter((arr) => (arr || []).includes(s.id)).length
+                          : 0;
+                        const techCount = shiftWeekSch
+                          ? new Set(shiftWeekEff.filter((a) => a.shiftId === s.id).map((a) => a.techUid)).size
+                          : 0;
+                        return (
+                          <tr key={s.id} className={s.isActive !== false ? '' : 'opacity-50'}>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={s.isActive !== false}
+                                onChange={(e) =>
+                                  onSaveState({
+                                    ...state,
+                                    shifts: state.shifts.map((x) => (x.id === s.id ? { ...x, isActive: e.target.checked } : x)),
+                                  })
+                                }
+                                className="h-4 w-4 accent-emerald-600"
+                              />
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 font-mono-data font-bold">{s.code}</td>
+                            <td className="border border-slate-200 px-3 py-2">{s.shiftGroup}</td>
+                            <td className="border border-slate-200 px-3 py-2 font-semibold">{s.name}</td>
+                            <td className="border border-slate-200 px-3 py-2 text-center font-mono-data font-bold">{s.start}</td>
+                            <td className="border border-slate-200 px-3 py-2 text-center font-mono-data font-bold">{s.end}</td>
+                            <td className="border border-slate-200 px-3 py-2 text-[11px] font-medium text-blue-950">
+                              {!shiftWeekSch
+                                ? 'Belum tersimpan'
+                                : deptCount === 0 && techCount === 0
+                                ? 'Tidak dipakai'
+                                : `${deptCount} bagian · ${techCount} teknisi`}
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openShiftModal(s)}
+                                className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold mr-1"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSaveState({
+                                    ...state,
+                                    shifts: state.shifts.filter((x) => x.id !== s.id),
+                                  })
+                                }
+                                className="rounded p-1 text-red-600 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5 inline" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 

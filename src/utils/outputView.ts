@@ -352,9 +352,15 @@ export function formatAssignmentTags(
   if (asg.logicalShiftGroup && asg.logicalShiftGroup !== 'nonshift') {
     const shObj = asg.shiftId ? state.shifts.find((s) => s.id === asg.shiftId) : null;
     const actualGrp = (shObj?.shiftGroup || shObj?.name || '').toLowerCase().replace(/\s+/g, '');
+    const labelNum = asg.logicalShiftGroup.replace('shift', 'Shift ');
     if (actualGrp !== asg.logicalShiftGroup) {
-      const labelNum = asg.logicalShiftGroup.replace('shift', 'Shift ');
-      tags.push(`Posisi Rotasi: ${labelNum}`);
+      const rankSuffix =
+        asg.logicalSlotTotal && asg.logicalSlotTotal > 1 && asg.logicalSlotRank
+          ? ` (${asg.logicalSlotRank})`
+          : '';
+      tags.push(`Posisi Rotasi: ${labelNum}${rankSuffix}`);
+    } else if (asg.logicalSlotTotal && asg.logicalSlotTotal > 1 && asg.logicalSlotRank) {
+      tags.push(`Rotasi ${labelNum} (${asg.logicalSlotRank})`);
     }
   }
   if (asg.shortRestWarning) tags.push(asg.shortRestWarning);

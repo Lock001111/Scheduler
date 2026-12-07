@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { AppState, ScheduleRecord } from '../types/schedule';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair } from '../utils/dates';
 import { buildScheduleRecord, getBuildingGroups, getShiftGroupKey, isBuildingMerged, sortShiftIdsByScheduleStart } from '../utils/scheduler';
 import { Modal } from './Modal';
+import { WeekNavigator } from './WeekNavigator';
 
 interface HistoryTabProps {
   state: AppState;
+  dashboardWeek: number;
+  dashboardYear: number;
   onViewSchedule: (sch: ScheduleRecord) => void;
   onPrepareNewWeek: () => void;
   onSaveState: (next: AppState) => void;
@@ -15,6 +18,8 @@ interface HistoryTabProps {
 
 export const HistoryTab: React.FC<HistoryTabProps> = ({
   state,
+  dashboardWeek,
+  dashboardYear,
   onViewSchedule,
   onPrepareNewWeek,
   onSaveState,
@@ -22,7 +27,41 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
 }) => {
   const actual = getActualWeekInfo();
   const nextActual = stepWeekPair(actual.week, actual.year, 1);
-  const sortedHist = [...state.history].sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber);
+
+  // Independent week navigators per table, seeded from Dashboard week on menu entry
+  const [histNav, setHistNav] = useState({ week: dashboardWeek, year: dashboardYear });
+  const [histShowAll, setHistShowAll] = useState(false);
+
+  const [specialNav, setSpecialNav] = useState({ week: dashboardWeek, year: dashboardYear });
+  const [specialShowAll, setSpecialShowAll] = useState(false);
+
+  const [swapNav, setSwapNav] = useState({ week: dashboardWeek, year: dashboardYear });
+  const [swapShowAll, setSwapShowAll] = useState(false);
+
+  const sortedHist = useMemo(
+    () => [...state.history].sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber),
+    [state.history]
+  );
+
+  const displayedHist = useMemo(() => {
+    if (histShowAll) return sortedHist;
+    return sortedHist.filter((h) => h.weekNumber === histNav.week && h.year === histNav.year);
+  }, [sortedHist, histShowAll, histNav]);
+
+  const displayedSpecialLogs = useMemo(() => {
+    const rev = [...state.specialLogs].reverse();
+    if (specialShowAll) return rev;
+    return rev.filter((l) => {
+      const diff = getWeekDiff(l.startWeek, l.startYear, specialNav.week, specialNav.year);
+      return diff >= 0 && diff < l.durationWeeks;
+    });
+  }, [state.specialLogs, specialShowAll, specialNav]);
+
+  const displayedSwapLogs = useMemo(() => {
+    const rev = [...state.swapLogs].reverse();
+    if (swapShowAll) return rev;
+    return rev.filter((l) => l.weekNumber === swapNav.week && l.year === swapNav.year);
+  }, [state.swapLogs, swapShowAll, swapNav]);
 
   const [editingSch, setEditingSch] = useState<ScheduleRecord | null>(null);
   const [editWeek, setEditWeek] = useState(1);
@@ -121,6 +160,9 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   });
 
   const editSpan = computeSpanDatesForWeek(editWeek, editYear, state.scheduleSpanConfig, state.shifts);
+  const histHasSaved = state.history.some((h) => h.weekNumber === histNav.week && h.year === histNav.year);
+  const specialHasSaved = state.history.some((h) => h.weekNumber === specialNav.week && h.year === specialNav.year);
+  const swapHasSaved = state.history.some((h) => h.weekNumber === swapNav.week && h.year === swapNav.year);
 
   return (
     <div className="space-y-6">
@@ -133,14 +175,27 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               Baris hijau menandakan minggu berjalan saat ini; biru menandakan minggu depan.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onPrepareNewWeek}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Siapkan Minggu Baru
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <WeekNavigator
+              week={histNav.week}
+              year={histNav.year}
+              onChange={setHistNav}
+              dashboardWeek={dashboardWeek}
+              dashboardYear={dashboardYear}
+              showAllToggle
+              showAll={histShowAll}
+              onToggleShowAll={setHistShowAll}
+              hasSavedSchedule={histHasSaved}
+            />
+            <button
+              type="button"
+              onClick={onPrepareNewWeek}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Siapkan Minggu Baru
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto rounded-lg border border-slate-200">
@@ -157,14 +212,16 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </tr>
             </thead>
             <tbody>
-              {sortedHist.length === 0 ? (
+              {displayedHist.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                    Belum ada histori jadwal.
+                    {histShowAll
+                      ? 'Belum ada histori jadwal.'
+                      : `Belum ada histori jadwal tersimpan pada W#${histNav.week}/${histNav.year}. Klik "Lihat Semua" untuk melihat seluruh minggu.`}
                   </td>
                 </tr>
               ) : (
-                sortedHist.map((sch, idx) => {
+                displayedHist.map((sch, idx) => {
                   const isCur = sch.weekNumber === actual.week && sch.year === actual.year;
                   const isNxt = sch.weekNumber === nextActual.week && sch.year === nextActual.year;
                   const isAct = sch.id === state.activeScheduleId;
@@ -186,7 +243,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                       }
                     >
                       <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data">
-                        {sortedHist.length - idx}
+                        {displayedHist.length - idx}
                       </td>
                       <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
                         <div className="font-bold font-mono-data text-blue-900">
@@ -273,8 +330,22 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
 
       {/* Special Assignment & Leave Logs */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="border-b border-slate-200 pb-3 mb-4">
-          <h2 className="text-base font-bold text-slate-900">Log Histori Penugasan Khusus &amp; Cuti / Izin</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 mb-4">
+          <h2 className="text-base font-bold text-slate-900">
+            Log Histori Penugasan Khusus &amp; Cuti / Izin
+            {!specialShowAll && ` (Aktif pada W#${specialNav.week}/${specialNav.year})`}
+          </h2>
+          <WeekNavigator
+            week={specialNav.week}
+            year={specialNav.year}
+            onChange={setSpecialNav}
+            dashboardWeek={dashboardWeek}
+            dashboardYear={dashboardYear}
+            showAllToggle
+            showAll={specialShowAll}
+            onToggleShowAll={setSpecialShowAll}
+            hasSavedSchedule={specialHasSaved}
+          />
         </div>
         <div className="overflow-x-auto rounded-lg border border-slate-200">
           <table className="w-full border-collapse text-xs bg-white">
@@ -293,22 +364,26 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </tr>
             </thead>
             <tbody>
-              {state.specialLogs.length === 0 ? (
+              {displayedSpecialLogs.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="px-4 py-6 text-center text-slate-500">
-                    Belum ada log penugasan khusus atau cuti.
+                    {specialShowAll
+                      ? 'Belum ada log penugasan khusus atau cuti.'
+                      : `Tidak ada penugasan khusus atau cuti aktif pada W#${specialNav.week}/${specialNav.year}.`}
                   </td>
                 </tr>
               ) : (
-                [...state.specialLogs].reverse().map((l, i) => {
+                displayedSpecialLogs.map((l, i) => {
+                  const refW = specialShowAll ? actual.week : specialNav.week;
+                  const refY = specialShowAll ? actual.year : specialNav.year;
                   let status = l.status;
-                  if (status === 'Aktif' && getWeekDiff(l.startWeek, l.startYear, actual.week, actual.year) >= l.durationWeeks) {
+                  if (status === 'Aktif' && getWeekDiff(l.startWeek, l.startYear, refW, refY) >= l.durationWeeks) {
                     status = 'Selesai';
                   }
                   return (
                     <tr key={l.id} className={status === 'Dihapus' ? 'opacity-60' : ''}>
                       <td className="border border-slate-200 px-3 py-2 text-center font-mono-data">
-                        {state.specialLogs.length - i}
+                        {displayedSpecialLogs.length - i}
                       </td>
                       <td className="border border-slate-200 px-3 py-2 whitespace-nowrap font-mono-data text-slate-600">
                         {new Date(l.timestamp).toLocaleString('id-ID')}
@@ -334,10 +409,24 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         </div>
       </section>
 
-      {/* Swap Logs (Safe Structured JSX Rendering — Zero raw HTML!) */}
+      {/* Swap Logs */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="border-b border-slate-200 pb-3 mb-4">
-          <h2 className="text-base font-bold text-slate-900">Log Histori Tukar Shift Teknisi</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 mb-4">
+          <h2 className="text-base font-bold text-slate-900">
+            Log Histori Tukar Shift Teknisi
+            {!swapShowAll && ` (W#${swapNav.week}/${swapNav.year})`}
+          </h2>
+          <WeekNavigator
+            week={swapNav.week}
+            year={swapNav.year}
+            onChange={setSwapNav}
+            dashboardWeek={dashboardWeek}
+            dashboardYear={dashboardYear}
+            showAllToggle
+            showAll={swapShowAll}
+            onToggleShowAll={setSwapShowAll}
+            hasSavedSchedule={swapHasSaved}
+          />
         </div>
         <div className="overflow-x-auto rounded-lg border border-slate-200">
           <table className="w-full border-collapse text-xs bg-white">
@@ -352,17 +441,19 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </tr>
             </thead>
             <tbody>
-              {state.swapLogs.length === 0 ? (
+              {displayedSwapLogs.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
-                    Belum ada transaksi tukar shift.
+                    {swapShowAll
+                      ? 'Belum ada transaksi tukar shift.'
+                      : `Belum ada transaksi tukar shift pada W#${swapNav.week}/${swapNav.year}.`}
                   </td>
                 </tr>
               ) : (
-                [...state.swapLogs].reverse().map((l, i) => (
+                displayedSwapLogs.map((l, i) => (
                   <tr key={l.id} className={l.status === 'Dibatalkan' ? 'opacity-60 bg-slate-50' : ''}>
                     <td className="border border-slate-200 px-3 py-2 text-center font-mono-data">
-                      {state.swapLogs.length - i}
+                      {displayedSwapLogs.length - i}
                     </td>
                     <td className="border border-slate-200 px-3 py-2 whitespace-nowrap font-mono-data text-slate-600">
                       {new Date(l.timestamp).toLocaleString('id-ID')}
