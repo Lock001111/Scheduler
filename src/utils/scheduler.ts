@@ -1434,18 +1434,6 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
           );
           if (homeHasShiftHere) return;
 
-          const nsSidHome = techAsgs[0].shiftId!;
-          const homeExplicitNsDepts = activeDepts.filter(
-            (d) => d.building === t.homeBuilding && (activeShiftsMap[d.id] || []).includes(nsSidHome)
-          );
-          const wouldStrandExplicitNs = homeExplicitNsDepts.some(
-            (hd) =>
-              !baseAssignments.some(
-                (a) => a.deptId === hd.id && a.shiftId === nsSidHome && a.techUid !== t.uid
-              )
-          );
-          if (wouldStrandExplicitNs) return;
-
           const isVirtualShiftMatch = Boolean(
             heldLogical && techAsgs.some((a) => a.logicalShiftGroup === heldLogical)
           );
@@ -1781,9 +1769,9 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         }
       }
 
-      // 5) Last-Resort Cross-Building Rangkap (Non-Critical & Non-S1-Independent on S3/S2, or emergency S1/NS)
+      // 5) Last-Resort Cross-Building Rangkap (Non-Critical & Non-S1-Independent on S3/S2, or emergency S1)
       const allowLastResortCross =
-        isNightOrEvening || (!hasLocalTechOnSameShift && (isShift1Obj(targetSh) || isNonShiftObj(targetSh)));
+        isNightOrEvening || (!hasLocalTechOnSameShift && isShift1Obj(targetSh));
       if (!allowLastResortCross) return;
 
       const crossRangkapCands = stateRef.technicians
@@ -1894,6 +1882,7 @@ export function findVacantMinSlots(draft: ScheduleRecord, sr: AppState): VacantS
       const seenMergedSids = new Set<string>();
       sortShiftIdsByScheduleStart(draft.deptSelections[refD.id] || [], draft.startTime, sr).forEach((rawShId) => {
         const rawSh = sr.shifts.find((s) => s.id === rawShId);
+        if (isNonShiftObj(rawSh)) return;
         const shId = isShift1Obj(rawSh) && latestS1Sid ? latestS1Sid : rawShId;
         if (seenMergedSids.has(shId)) return;
         seenMergedSids.add(shId);
@@ -1922,6 +1911,7 @@ export function findVacantMinSlots(draft: ScheduleRecord, sr: AppState): VacantS
         const seenDeptSids = new Set<string>();
         sortShiftIdsByScheduleStart(draft.deptSelections[d.id] || [], draft.startTime, sr).forEach((rawShId) => {
           const rawSh = sr.shifts.find((s) => s.id === rawShId);
+          if (isNonShiftObj(rawSh)) return;
           const shId = isShift1Obj(rawSh) && latestS1Sid ? latestS1Sid : rawShId;
           if (seenDeptSids.has(shId)) return;
           seenDeptSids.add(shId);
