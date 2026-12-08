@@ -341,12 +341,12 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   const swapHasSaved = state.history.some((h) => h.weekNumber === swapNav.week && h.year === swapNav.year);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* 1. Weekly Schedule History (Compact Weekly Summary + Detail Modal) */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">
               Histori Jadwal Mingguan
               {histShowAll ? ` (Semua Minggu ${histNav.year})` : ` (W#${histNav.week}/${histNav.year})`}
             </h2>
@@ -354,7 +354,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               Dikelompokkan per minggu agar ringkas. Klik baris minggu atau <strong>Lihat Detail</strong> untuk rincian jam kerja, tugas/cuti, dan aksi jadwal.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
             <WeekNavigator
               week={histNav.week}
               year={histNav.year}
@@ -376,7 +376,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
             <button
               type="button"
               onClick={onPrepareNewWeek}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
+              className="w-full sm:w-auto justify-center inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
             >
               <Plus className="h-3.5 w-3.5" />
               Siapkan Minggu Baru
@@ -385,7 +385,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         </div>
 
         <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
-          <table className="w-full border-collapse text-xs bg-[#fbfcfe]">
+          <table className="w-full min-w-[680px] lg:min-w-0 border-collapse text-xs bg-[#fbfcfe]">
             <thead>
               <tr className="bg-slate-800 text-slate-50">
                 <th className="border border-slate-300/40 px-3 py-2.5 text-center w-28">Minggu</th>
@@ -500,10 +500,10 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       </section>
 
       {/* 2. Special Assignment & Leave Logs (Compact Weekly Summary + Detail Modal) */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">
               Log Histori Penugasan Khusus &amp; Cuti / Izin
               {specialShowAll ? ` (Semua Minggu ${specialNav.year})` : ` (W#${specialNav.week}/${specialNav.year})`}
             </h2>
@@ -532,7 +532,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         </div>
 
         <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
-          <table className="w-full border-collapse text-xs bg-[#fbfcfe]">
+          <table className="w-full min-w-[680px] lg:min-w-0 border-collapse text-xs bg-[#fbfcfe]">
             <thead>
               <tr className="bg-slate-800 text-slate-50">
                 <th className="border border-slate-300/40 px-3 py-2.5 text-center w-28">Minggu</th>
@@ -630,10 +630,10 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       </section>
 
       {/* 3. Swap Logs (Compact Weekly Summary + Detail Modal) */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">
               Log Histori Tukar Shift Teknisi
               {swapShowAll ? ` (Semua Minggu ${swapNav.year})` : ` (W#${swapNav.week}/${swapNav.year})`}
             </h2>
@@ -662,7 +662,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         </div>
 
         <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
-          <table className="w-full border-collapse text-xs bg-[#fbfcfe]">
+          <table className="w-full min-w-[640px] lg:min-w-0 border-collapse text-xs bg-[#fbfcfe]">
             <thead>
               <tr className="bg-slate-800 text-slate-50">
                 <th className="border border-slate-300/40 px-3 py-2.5 text-center w-28">Minggu</th>

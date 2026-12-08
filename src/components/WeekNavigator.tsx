@@ -60,7 +60,7 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
       : 'border-slate-300 bg-white text-slate-900';
 
   return (
-    <div className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
+    <div className="w-full sm:w-auto inline-flex flex-wrap items-center gap-1.5 sm:gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
         <Calendar className="h-3.5 w-3.5 text-blue-800 shrink-0" />
         <span>{label}:</span>
@@ -70,14 +70,14 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
         <button
           type="button"
           onClick={() => handleStep(-1)}
-          className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 shrink-0"
+          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 shrink-0"
           title="Minggu sebelumnya"
         >
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
 
         <div
-          className={`inline-flex h-7 items-center gap-1 rounded border px-2 font-mono-data tabular-nums shrink-0 transition-colors ${boxTone}`}
+          className={`inline-flex h-8 sm:h-7 items-center gap-1 rounded border px-2 font-mono-data tabular-nums shrink-0 transition-colors ${boxTone}`}
           title={isCurrentWeek ? 'Minggu Ini' : isNextWeek ? 'Minggu Depan' : undefined}
         >
           <span
@@ -124,7 +124,7 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
         <button
           type="button"
           onClick={() => handleStep(1)}
-          className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 shrink-0"
+          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 shrink-0"
           title="Minggu berikutnya"
         >
           <ChevronRight className="h-3.5 w-3.5" />
@@ -133,7 +133,7 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
 
       {typeof hasSavedSchedule === 'boolean' && (
         <span
-          className={`inline-block w-[112px] text-center text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+          className={`inline-block w-auto sm:w-[112px] px-1 text-center text-[11px] font-semibold whitespace-nowrap shrink-0 ${
             showAll
               ? 'text-blue-800'
               : isCurrentWeek
@@ -161,7 +161,7 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
         <button
           type="button"
           onClick={() => onToggleShowAll(!showAll)}
-          className={`inline-flex h-7 w-[106px] items-center justify-center rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+          className={`inline-flex h-8 sm:h-7 px-2.5 sm:w-[106px] items-center justify-center rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
             showAll
               ? 'border-blue-800 bg-blue-800 text-white'
               : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
@@ -178,7 +178,7 @@ export const WeekNavigator: React.FC<WeekNavigatorProps> = ({
           if (showAll && onToggleShowAll) onToggleShowAll(false);
           onChange({ week: dashboardWeek, year: dashboardYear });
         }}
-        className={`inline-flex h-7 min-w-[68px] items-center justify-center gap-1 rounded border px-2 text-[11px] font-semibold font-mono-data tabular-nums whitespace-nowrap shrink-0 transition-colors ${
+        className={`inline-flex h-8 sm:h-7 min-w-[68px] items-center justify-center gap-1 rounded border px-2 text-[11px] font-semibold font-mono-data tabular-nums whitespace-nowrap shrink-0 transition-colors ${
           isDifferentFromDash
             ? 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100 cursor-pointer'
             : 'border-slate-200 bg-slate-100 text-slate-400 cursor-default'

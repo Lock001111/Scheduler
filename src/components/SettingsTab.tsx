@@ -363,11 +363,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* General Settings */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs">
         <div className="mb-4">
-          <h2 className="text-base font-bold text-slate-900">Pengaturan Umum Penjadwalan</h2>
+          <h2 className="text-sm sm:text-base font-bold text-slate-900">Pengaturan Umum Penjadwalan</h2>
           <p className="text-xs text-slate-500">Atur arah rotasi shift default dan tampilan tabel hasil jadwal.</p>
         </div>
 
@@ -409,18 +409,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       </div>
 
       {/* Security & AES-GCM Encryption */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="flex items-start gap-3">
             <div
-              className={`flex h-9 w-9 items-center justify-center rounded-lg ${
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
                 state.appLock.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
               }`}
             >
               {state.appLock.enabled ? <Shield className="h-5 w-5" /> : <ShieldAlert className="h-5 w-5" />}
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900">Keamanan Brankas &amp; Enkripsi Lokal</h2>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900">Keamanan Brankas &amp; Enkripsi Lokal</h2>
               <p className="text-xs text-slate-500">
                 Melindungi data jadwal &amp; identitas teknisi di browser dengan enkripsi AES-GCM-256 &amp; PBKDF2-SHA256.
               </p>
@@ -561,14 +561,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       </div>
 
       {/* Auto Backup & Local Directory */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-start sm:justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
               <HardDrive className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900">Backup Otomatis &amp; Folder Lokal</h2>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900">Backup Otomatis &amp; Folder Lokal</h2>
               <p className="text-xs text-slate-500">
                 Simpan snapshot lokal otomatis ke browser dan folder komputer agar aman saat penggunaan offline penuh.
               </p>
@@ -577,7 +577,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           <button
             type="button"
             onClick={() => void onRunBackupNow('Manual')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+            className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Backup Sekarang
           </button>
@@ -657,16 +657,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
 
         {/* Folder Status */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
-          <div className="text-xs text-slate-600">
-            <span className="font-semibold text-slate-800">Folder Target:</span>{' '}
-            {dirHandle ? (
-              <span className="font-mono-data font-semibold text-emerald-700">{dirHandle.name}</span>
-            ) : (
-              <span>Belum terhubung (Browser Storage saja)</span>
-            )}
+        <div className="mt-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 sm:px-3.5 py-2.5">
+          <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              <span className="font-semibold text-slate-800">Folder Target:</span>{' '}
+              {dirHandle ? (
+                <span className="font-mono-data font-semibold text-emerald-700">{dirHandle.name}</span>
+              ) : (
+                <span>Belum terhubung (Browser Storage saja)</span>
+              )}
+            </span>
             {state.backupConfig.lastBackupAt && (
-              <span className="ml-3 text-slate-400">
+              <span className="text-slate-400">
                 Terakhir: {new Date(state.backupConfig.lastBackupAt).toLocaleString('id-ID')}
               </span>
             )}
@@ -763,7 +765,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           ) : (
             <div className="overflow-x-auto rounded-lg border border-slate-200">
-              <table className="w-full border-collapse text-xs">
+              <table className="w-full min-w-[600px] lg:min-w-0 border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 text-left text-slate-600 border-b border-slate-200">
                     <th className="px-3 py-2 font-semibold">Waktu</th>

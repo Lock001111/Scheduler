@@ -243,19 +243,19 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
   const fairHasSaved = state.history.some((h) => h.weekNumber === fairNav.week && h.year === fairNav.year);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Log Pergeseran Mingguan (Grouped Compact View + Detail Modal) */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">
               Log Histori Pergeseran Shift per Minggu
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Dikelompokkan per minggu agar ringkas. Klik baris minggu atau <strong>Lihat Detail</strong> untuk membuka rincian pergeseran tiap teknisi aktif &amp; terjadwal.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
             <WeekNavigator
               week={logNav.week}
               year={logNav.year}
@@ -278,7 +278,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
               type="button"
               disabled={!filteredRows.length}
               onClick={() => void exportTransitionsExcel(filteredRows)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+              className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               Export Log (.xlsx)
@@ -365,7 +365,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
         </div>
 
         <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
-          <table className="w-full border-collapse text-xs bg-[#fbfcfe]">
+          <table className="w-full min-w-[700px] lg:min-w-0 border-collapse text-xs bg-[#fbfcfe]">
             <thead>
               <tr className="bg-slate-800 text-slate-50">
                 <th className="border border-slate-300/40 px-3 py-2.5 text-center w-28">Minggu</th>
@@ -482,10 +482,10 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
       </section>
 
       {/* Rekap Keadilan & Beban Kerja Teknisi */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 mb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3 mb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">
               Rekap Distribusi Shift &amp; Keadilan Rotasi Teknisi
               {fairShowAll ? ` (Semua Minggu ${fairNav.year})` : ` (W#${fairNav.week}/${fairNav.year})`}
             </h2>
@@ -508,7 +508,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
         </div>
 
         <div className="overflow-x-auto rounded-lg border border-slate-200">
-          <table className="w-full border-collapse text-xs bg-white">
+          <table className="w-full min-w-[760px] lg:min-w-0 border-collapse text-xs bg-white">
             <thead>
               <tr className="bg-slate-900 text-white">
                 <th className="border border-slate-700 px-3 py-2 text-left">ID</th>
@@ -578,7 +578,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
         }
         size="xl"
         footer={
-          <div className="flex w-full items-center justify-between gap-2">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => activeDetailGroup && void exportTransitionsExcel(activeDetailGroup.rows)}

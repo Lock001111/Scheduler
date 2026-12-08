@@ -518,24 +518,24 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
-      {/* Top Bar — 3 Clean Zones */}
+      {/* Top Bar — Clean Responsive Zones */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
+        <div className="mx-auto flex h-12 sm:h-14 max-w-[1440px] items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6">
           {/* Brand Wordmark */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <img src="./pwa-192x192.png" alt="ShiftTeknisi" className="h-7 w-7 rounded-md" />
-            <div className="leading-tight">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0">
+            <img src="./pwa-192x192.png" alt="ShiftTeknisi" className="h-6 w-6 sm:h-7 sm:w-7 rounded-md shrink-0" />
+            <div className="leading-tight truncate">
               <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap">
                 ShiftTeknisi
               </span>
-              <span className="hidden md:inline-block ml-2 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+              <span className="hidden lg:inline-block ml-2 text-[11px] font-medium text-slate-400 whitespace-nowrap">
                 Admin Console
               </span>
             </div>
           </div>
 
-          {/* Navigation Links */}
-          <nav className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          {/* Desktop Navigation Links */}
+          <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
             {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
@@ -557,10 +557,14 @@ export default function App() {
           </nav>
 
           {/* Right Utility Zone */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {!isOnline && (
-              <span className="hidden sm:inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
-                <WifiOff className="h-3.5 w-3.5" /> Offline
+              <span
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 whitespace-nowrap"
+                title="Mode Offline"
+              >
+                <WifiOff className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Offline</span>
               </span>
             )}
 
@@ -568,9 +572,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void pwa.install()}
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
               >
-                <Download className="h-3.5 w-3.5" /> Install App
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Install App</span>
+                <span className="sm:hidden">Install</span>
               </button>
             )}
 
@@ -578,9 +584,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIosGuideOpen(true)}
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
               >
-                <Download className="h-3.5 w-3.5" /> Install iOS
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Install iOS</span>
+                <span className="sm:hidden">iOS</span>
               </button>
             )}
 
@@ -588,7 +596,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => lockNow('Aplikasi dikunci manual oleh admin.')}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
               >
                 <Lock className="h-3.5 w-3.5" /> Kunci
               </button>
@@ -596,17 +604,43 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => switchMainTab('settings')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap"
               >
-                <ShieldAlert className="h-3.5 w-3.5" /> Kunci Nonaktif
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Kunci Nonaktif</span>
+                <span className="sm:hidden">Nonaktif</span>
               </button>
             )}
           </div>
         </div>
+
+        {/* Mobile Navigation Strip (fits cleanly on 360px+ viewports) */}
+        <nav className="md:hidden grid grid-cols-5 gap-1 border-t border-slate-200 bg-slate-50/90 px-1.5 py-1.5">
+          {navItems.map((item) => {
+            const active = activeTab === item.id;
+            const mobileLabel =
+              item.id === 'master' ? 'Master' : item.id === 'transitions' ? 'Geser' : item.label;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => switchMainTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 px-0.5 text-[10.5px] font-semibold transition-colors ${
+                  active
+                    ? 'bg-white text-blue-800 border border-blue-200 shadow-xs'
+                    : 'text-slate-600 hover:bg-white/70 border border-transparent'
+                }`}
+              >
+                {item.icon}
+                <span className="truncate max-w-full leading-tight">{mobileLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6">
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-2.5 py-3.5 sm:px-6 sm:py-5">
         {activeTab === 'schedule' && (
           <ScheduleTab
             state={state}
@@ -698,7 +732,7 @@ export default function App() {
       </Modal>
 
       {/* Toast Stack */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+      <div className="fixed bottom-3 left-3 right-3 sm:left-auto sm:right-4 sm:bottom-4 z-50 flex flex-col gap-2 sm:max-w-sm">
         {toasts.map((t) => (
           <div
             key={t.id}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type {
   AppState,
   OutputMode,
@@ -176,11 +177,11 @@ export const SpecialAssignModal: React.FC<SpecialAssignModalProps> = ({
     >
       <div className="space-y-3.5 text-sm">
         {err && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">{err}</div>}
-        <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-100 p-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">
           <button
             type="button"
             onClick={() => setKind('special')}
-            className={`rounded-md py-1.5 text-xs font-semibold transition-colors ${
+            className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
               kind === 'special' ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
             }`}
           >
@@ -278,7 +279,7 @@ export const SpecialAssignModal: React.FC<SpecialAssignModalProps> = ({
                 </select>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Label Tugas</label>
                   <input
@@ -678,9 +679,9 @@ export const SwapModal: React.FC<SwapModalProps> = ({
       }
     >
       <div className="space-y-3.5 text-sm">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-bold text-slate-700">Peserta Tukar (Berantai / Berpasangan):</span>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => setParticipants([...participants].reverse())}
@@ -1055,6 +1056,8 @@ interface ExportPreviewModalProps {
   state: AppState;
   outputMode: OutputMode;
   displayOptions?: import('../types/schedule').OutputDisplayOptions;
+  isCompact?: boolean;
+  onToggleCompact?: () => void;
   onChangeMode: (m: OutputMode) => void;
   onDownload: () => void;
 }
@@ -1067,6 +1070,8 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   state,
   outputMode,
   displayOptions,
+  isCompact = false,
+  onToggleCompact,
   onChangeMode,
   onDownload,
 }) => {
@@ -1098,35 +1103,62 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
       }
     >
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-mono-data text-slate-500">File: {fileName}</span>
-          <div className="inline-flex rounded-lg bg-slate-100 p-1">
-            {(['matrix', 'dept', 'shift'] as OutputMode[]).map((m) => (
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+          <span className="text-xs font-mono-data text-slate-500 break-all">File: {fileName}</span>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            {onToggleCompact && (
               <button
-                key={m}
                 type="button"
-                onClick={() => onChangeMode(m)}
-                className={`rounded-md px-3 py-1 text-xs font-semibold ${
-                  outputMode === m ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
+                onClick={onToggleCompact}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isCompact
+                    ? 'border-blue-700 bg-blue-800 text-white hover:bg-blue-900'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
                 }`}
+                title={
+                  isCompact
+                    ? 'Mode Compact aktif: hanya Gedung, Jam Kerja, Teknisi (kecuali bagian Independen). Klik untuk Standar.'
+                    : 'Mode Standar aktif. Klik untuk ubah ke tampilan Compact.'
+                }
               >
-                {m === 'matrix' ? 'Matriks Shift × Gedung' : m === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
+                <RefreshCw className={`h-3.5 w-3.5 transition-transform duration-200 ${isCompact ? 'rotate-180' : ''}`} />
+                <span>{isCompact ? 'Compact' : 'Standar'}</span>
               </button>
-            ))}
+            )}
+            <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-lg bg-slate-100 p-1">
+              {(['matrix', 'dept', 'shift'] as OutputMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onChangeMode(m)}
+                  className={`rounded-md px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold truncate ${
+                    outputMode === m ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  {m === 'matrix' ? 'Matriks' : m === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-blue-950 pb-3 mb-3">
             <div>
-              <h4 className="text-base font-extrabold text-blue-950">JADWAL SHIFT TEKNISI PRODUKSI</h4>
+              <h4 className="text-sm sm:text-base font-extrabold text-blue-950">JADWAL SHIFT TEKNISI PRODUKSI</h4>
               <p className="text-xs font-semibold text-slate-700 mt-0.5">{formatSchedulePeriodText(schedule, state)}</p>
             </div>
             <span className="text-xs font-bold font-mono-data text-blue-900">
               Week #{schedule.weekNumber} ({schedule.year})
             </span>
           </div>
-          <OutputTable schedule={schedule} state={state} outputMode={outputMode} displayOptions={displayOptions} />
+          <OutputTable
+            schedule={schedule}
+            state={state}
+            outputMode={outputMode}
+            displayOptions={displayOptions}
+            isCompact={isCompact}
+          />
         </div>
       </div>
     </Modal>

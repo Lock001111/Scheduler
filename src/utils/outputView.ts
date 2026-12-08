@@ -33,7 +33,11 @@ export interface DeptShiftBlock {
 }
 
 export interface DeptBlock {
-  dept: Department & { isMergedPlaceholder?: boolean };
+  dept: Department & {
+    isMergedPlaceholder?: boolean;
+    isCompactCombined?: boolean;
+    compactDeptIds?: string[];
+  };
   shiftBlocks: DeptShiftBlock[];
   totalRowsInDept: number;
 }
@@ -253,10 +257,91 @@ function optimizeBuildingAndDeptAdjacency(groups: BuildingOutputGroup[]): Buildi
   });
 }
 
-export function buildModeDeptStructure(schedule: ScheduleRecord, state: AppState): BuildingOutputGroup[] {
+function dedupeAssignmentsByTech(
+  items: { deptName: string; asgs: EffectiveAssignment[] }[]
+): (EffectiveAssignment & { mergedDeptNames?: string[] })[] {
+  const mm = new Map<string, EffectiveAssignment & { mergedDeptNames?: string[] }>();
+  items.forEach((x) =>
+    x.asgs.forEach((a) => {
+      if (!mm.has(a.techUid)) {
+        mm.set(a.techUid, { ...a, mergedDeptNames: x.deptName ? [x.deptName] : [] });
+      } else {
+        const c = mm.get(a.techUid)!;
+        if (x.deptName && c.mergedDeptNames && !c.mergedDeptNames.includes(x.deptName)) {
+          c.mergedDeptNames.push(x.deptName);
+        }
+        if (a.isSpecial) c.isSpecial = true;
+        if (a.isBackup) c.isBackup = true;
+        if (a.isFixed) c.isFixed = true;
+        if (a.isFlexible) c.isFlexible = true;
+        if (a.swappedTakenFromUid) {
+          c.swappedTakenFromUid = a.swappedTakenFromUid;
+          c.swappedFromDeptId = a.swappedFromDeptId;
+          c.swapNote = a.swapNote;
+        }
+      }
+    })
+  );
+  return [...mm.values()];
+}
+
+export function buildModeDeptStructure(
+  schedule: ScheduleRecord,
+  state: AppState,
+  compact = false
+): BuildingOutputGroup[] {
   const eff = getEffectiveAssignments(schedule);
   const bGroups = getBuildingGroups(state, false);
   const res: BuildingOutputGroup[] = [];
+
+  const buildShiftBlocksForDepts = (depts: Department[]): DeptShiftBlock[] => {
+    const deptIds = new Set(depts.map((d) => d.id));
+    const map = new Map<string, { meta: Omit<DeptShiftBlock, 'assigned'>; byDept: Map<string, EffectiveAssignment[]> }>();
+
+    depts.forEach((d) => {
+      sortShiftIdsByScheduleStart(schedule.deptSelections[d.id] || [], schedule.startTime, state).forEach((sid) => {
+        const sh = state.shifts.find((s) => s.id === sid);
+        if (sh && !map.has('sh:' + sid)) {
+          map.set('sh:' + sid, {
+            meta: {
+              key: 'sh:' + sid,
+              label: formatCompactShiftLabel(sh),
+              groupName: sh.shiftGroup || sh.name,
+              start: sh.start,
+              color: sh.color || '#2563eb',
+            },
+            byDept: new Map(),
+          });
+        }
+      });
+    });
+
+    eff
+      .filter((a) => deptIds.has(a.deptId))
+      .forEach((a) => {
+        const m = getAssignmentShiftMeta(a, state);
+        if (!map.has(m.key)) {
+          map.set(m.key, {
+            meta: { key: m.key, label: m.label, groupName: m.groupName, start: m.start, color: m.color },
+            byDept: new Map(),
+          });
+        }
+        const entry = map.get(m.key)!;
+        const dName = state.departments.find((x) => x.id === a.deptId)?.name || '';
+        const list = entry.byDept.get(dName);
+        if (list) list.push(a);
+        else entry.byDept.set(dName, [a]);
+      });
+
+    const blocks: DeptShiftBlock[] = [...map.values()].map((val) => ({
+      ...val.meta,
+      assigned: dedupeAssignmentsByTech(
+        [...val.byDept.entries()].map(([deptName, asgs]) => ({ deptName, asgs }))
+      ),
+    }));
+
+    return sortShiftMetasByScheduleStart(blocks, schedule.startTime);
+  };
 
   bGroups.forEach((bg) => {
     if (isScheduleBuildingMerged(schedule, bg.building, state)) {
@@ -283,7 +368,13 @@ export function buildModeDeptStructure(schedule: ScheduleRecord, state: AppState
         if (!map.has(m.key)) map.set(m.key, { ...m, assigned: [] });
         map.get(m.key)!.assigned.push(a);
       });
-      const sBlocks = sortShiftMetasByScheduleStart([...map.values()], schedule.startTime);
+      const sBlocksRaw = sortShiftMetasByScheduleStart([...map.values()], schedule.startTime);
+      const sBlocks = compact
+        ? sBlocksRaw.map((sb) => ({
+            ...sb,
+            assigned: dedupeAssignmentsByTech([{ deptName: bg.building, asgs: sb.assigned }]),
+          }))
+        : sBlocksRaw;
       if (sBlocks.length) {
         const rows = sBlocks.reduce((s, b) => s + Math.max(1, b.assigned.length), 0);
         res.push({
@@ -291,12 +382,92 @@ export function buildModeDeptStructure(schedule: ScheduleRecord, state: AppState
           isMergedBuilding: true,
           deptBlocks: [
             {
-              dept: { ...refD, name: bg.building, isMergedPlaceholder: true },
+              dept: {
+                ...refD,
+                name: bg.building,
+                isMergedPlaceholder: true,
+                isCompactCombined: compact,
+                compactDeptIds: bg.depts.map((d) => d.id),
+              },
               shiftBlocks: sBlocks,
               totalRowsInDept: rows,
             },
           ],
           totalRowsInBuilding: rows,
+        });
+      }
+      return;
+    }
+
+    if (compact) {
+      const nonIndepDepts = bg.depts.filter((d) => !d.isIndependentTech);
+      const indepDepts = bg.depts.filter((d) => Boolean(d.isIndependentTech));
+
+      const indepBlocks: DeptBlock[] = [];
+      indepDepts.forEach((d) => {
+        const sBlocks = buildShiftBlocksForDepts([d]);
+        if (sBlocks.length) {
+          indepBlocks.push({
+            dept: d,
+            shiftBlocks: sBlocks,
+            totalRowsInDept: sBlocks.reduce((s, b) => s + Math.max(1, b.assigned.length), 0),
+          });
+        }
+      });
+
+      const nonIndepShifts = nonIndepDepts.length ? buildShiftBlocksForDepts(nonIndepDepts) : [];
+      if (nonIndepShifts.length && indepBlocks.length === 0) {
+        const refD = nonIndepDepts[0];
+        const rows = nonIndepShifts.reduce((s, b) => s + Math.max(1, b.assigned.length), 0);
+        res.push({
+          building: bg.building,
+          isMergedBuilding: true,
+          deptBlocks: [
+            {
+              dept: {
+                ...refD,
+                id: `${refD.id}__compact`,
+                name: bg.building,
+                priorityTier: nonIndepDepts.some((d) => d.priorityTier === 'critical') ? 'critical' : refD.priorityTier,
+                isFixedNoRotation: nonIndepDepts.every((d) => d.isFixedNoRotation),
+                isMergedPlaceholder: true,
+                isCompactCombined: true,
+                compactDeptIds: nonIndepDepts.map((d) => d.id),
+              },
+              shiftBlocks: nonIndepShifts,
+              totalRowsInDept: rows,
+            },
+          ],
+          totalRowsInBuilding: rows,
+        });
+        return;
+      }
+
+      const dBlocks: DeptBlock[] = [];
+      if (nonIndepShifts.length) {
+        const refD = nonIndepDepts[0];
+        dBlocks.push({
+          dept: {
+            ...refD,
+            id: `${refD.id}__compact`,
+            name: 'Umum / Reguler',
+            priorityTier: nonIndepDepts.some((d) => d.priorityTier === 'critical') ? 'critical' : refD.priorityTier,
+            isFixedNoRotation: nonIndepDepts.every((d) => d.isFixedNoRotation),
+            isCompactCombined: true,
+            compactDeptIds: nonIndepDepts.map((d) => d.id),
+          },
+          shiftBlocks: nonIndepShifts,
+          totalRowsInDept: nonIndepShifts.reduce((s, b) => s + Math.max(1, b.assigned.length), 0),
+        });
+      }
+      dBlocks.push(...indepBlocks);
+
+      if (dBlocks.length) {
+        res.push({
+          building: bg.building,
+          isMergedBuilding: false,
+          deptBlocks: dBlocks,
+          totalRowsInBuilding: dBlocks.reduce((s, d) => s + d.totalRowsInDept, 0),
         });
       }
       return;
@@ -410,7 +581,7 @@ export interface ShiftOutputBuildingBlock {
   building: string;
   isMergedBuilding: boolean;
   deptBlocks: {
-    dept: { id: string; name: string };
+    dept: { id: string; name: string; isIndependentTech?: boolean; isCompactCombined?: boolean };
     assigned: EffectiveAssignment[];
     rowSpan: number;
   }[];
@@ -423,10 +594,14 @@ export interface ShiftOutputGroup {
   rowSpan: number;
 }
 
-export function buildModeShiftStructure(schedule: ScheduleRecord, state: AppState): ShiftOutputGroup[] {
+export function buildModeShiftStructure(
+  schedule: ScheduleRecord,
+  state: AppState,
+  compact = false
+): ShiftOutputGroup[] {
   const eff = getEffectiveAssignments(schedule);
   const metas = getAllSortedShiftMetas(schedule, state);
-  const deptOrdered = buildModeDeptStructure(schedule, state);
+  const deptOrdered = buildModeDeptStructure(schedule, state, compact);
   const buildingOrderIdx = new Map(deptOrdered.map((b, i) => [b.building, i]));
   const bGroups = [...getBuildingGroups(state, false)].sort(
     (a, b) => (buildingOrderIdx.get(a.building) ?? 999) - (buildingOrderIdx.get(b.building) ?? 999)
@@ -441,19 +616,88 @@ export function buildModeShiftStructure(schedule: ScheduleRecord, state: AppStat
         const refD = bg.depts[0];
         if (!refD) return;
         const chk = m.key.startsWith('sh:') && (schedule.deptSelections[refD.id] || []).includes(m.key.slice(3));
-        const asg = eff.filter(
+        const rawAsg = eff.filter(
           (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state).key === m.key
         );
+        const asg = compact ? dedupeAssignmentsByTech([{ deptName: bg.building, asgs: rawAsg }]) : rawAsg;
         if (chk || asg.length) {
           bBlocks.push({
             building: bg.building,
             isMergedBuilding: true,
-            deptBlocks: [{ dept: { id: refD.id, name: 'Semua Bagian (Gabungan)' }, assigned: asg, rowSpan: Math.max(1, asg.length) }],
+            deptBlocks: [
+              {
+                dept: {
+                  id: refD.id,
+                  name: compact ? '' : 'Semua Bagian (Gabungan)',
+                  isCompactCombined: compact,
+                },
+                assigned: asg,
+                rowSpan: Math.max(1, asg.length),
+              },
+            ],
             rowSpan: Math.max(1, asg.length),
           });
         }
         return;
       }
+
+      if (compact) {
+        const nonIndepDepts = bg.depts.filter((d) => !d.isIndependentTech);
+        const indepDepts = bg.depts.filter((d) => Boolean(d.isIndependentTech));
+
+        const compactDeptBlocks: ShiftOutputBuildingBlock['deptBlocks'] = [];
+
+        if (nonIndepDepts.length) {
+          const nonIndepIds = new Set(nonIndepDepts.map((d) => d.id));
+          const chkNonIndep =
+            m.key.startsWith('sh:') &&
+            nonIndepDepts.some((d) => (schedule.deptSelections[d.id] || []).includes(m.key.slice(3)));
+          const byDeptItems = nonIndepDepts
+            .map((d) => ({
+              deptName: d.name,
+              asgs: eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state).key === m.key),
+            }))
+            .filter((x) => x.asgs.length > 0);
+          const rawAny = eff.filter((a) => nonIndepIds.has(a.deptId) && getAssignmentShiftMeta(a, state).key === m.key);
+          const deduped = dedupeAssignmentsByTech(
+            byDeptItems.length ? byDeptItems : [{ deptName: bg.building, asgs: rawAny }]
+          );
+          if (chkNonIndep || deduped.length) {
+            compactDeptBlocks.push({
+              dept: {
+                id: `${nonIndepDepts[0].id}__compact`,
+                name: '',
+                isCompactCombined: true,
+              },
+              assigned: deduped,
+              rowSpan: Math.max(1, deduped.length),
+            });
+          }
+        }
+
+        indepDepts.forEach((d) => {
+          const chk = m.key.startsWith('sh:') && (schedule.deptSelections[d.id] || []).includes(m.key.slice(3));
+          const asg = eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state).key === m.key);
+          if (!chk && !asg.length) return;
+          const deduped = dedupeAssignmentsByTech([{ deptName: d.name, asgs: asg }]);
+          compactDeptBlocks.push({
+            dept: { id: d.id, name: d.name, isIndependentTech: true },
+            assigned: deduped,
+            rowSpan: Math.max(1, deduped.length),
+          });
+        });
+
+        if (compactDeptBlocks.length) {
+          bBlocks.push({
+            building: bg.building,
+            isMergedBuilding: false,
+            deptBlocks: compactDeptBlocks,
+            rowSpan: compactDeptBlocks.reduce((s, d) => s + d.rowSpan, 0),
+          });
+        }
+        return;
+      }
+
       const deptEntries: { dept: Department; assigned: EffectiveAssignment[]; sig: string }[] = [];
       bg.depts.forEach((d) => {
         const chk = m.key.startsWith('sh:') && (schedule.deptSelections[d.id] || []).includes(m.key.slice(3));
@@ -502,34 +746,18 @@ export function buildModeShiftStructure(schedule: ScheduleRecord, state: AppStat
 export interface MatrixRun {
   span: number;
   sig: string;
-  depts: (Department & { isMergedPlaceholder?: boolean })[];
+  depts: (Department & {
+    isMergedPlaceholder?: boolean;
+    isCompactCombined?: boolean;
+    compactDeptIds?: string[];
+  })[];
   asgs: (EffectiveAssignment & { mergedDeptNames?: string[] })[];
 }
 
 function mergeRunAssignments(
   items: { deptName: string; asgs: EffectiveAssignment[] }[]
 ): (EffectiveAssignment & { mergedDeptNames?: string[] })[] {
-  const mm = new Map<string, EffectiveAssignment & { mergedDeptNames?: string[] }>();
-  items.forEach((x) =>
-    x.asgs.forEach((a) => {
-      if (!mm.has(a.techUid)) {
-        mm.set(a.techUid, { ...a, mergedDeptNames: [x.deptName] });
-      } else {
-        const c = mm.get(a.techUid)!;
-        if (c.mergedDeptNames && !c.mergedDeptNames.includes(x.deptName)) c.mergedDeptNames.push(x.deptName);
-        if (a.isSpecial) c.isSpecial = true;
-        if (a.isBackup) c.isBackup = true;
-        if (a.isFixed) c.isFixed = true;
-        if (a.isFlexible) c.isFlexible = true;
-        if (a.swappedTakenFromUid) {
-          c.swappedTakenFromUid = a.swappedTakenFromUid;
-          c.swappedFromDeptId = a.swappedFromDeptId;
-          c.swapNote = a.swapNote;
-        }
-      }
-    })
-  );
-  return [...mm.values()];
+  return dedupeAssignmentsByTech(items);
 }
 
 export function buildMatrixRowRuns(
@@ -543,11 +771,20 @@ export function buildMatrixRowRuns(
   buildingData.forEach((bg) => {
     if (bg.isMergedBuilding) {
       const refD = bg.deptBlocks[0].dept;
-      const deptIds = new Set(state.departments.filter((d) => d.building === bg.building).map((d) => d.id));
-      const chk = meta.key.startsWith('sh:') && (schedule.deptSelections[refD.id] || []).includes(meta.key.slice(3));
-      const asgs = effective.filter(
+      const deptIds = new Set(
+        refD.compactDeptIds && refD.compactDeptIds.length
+          ? refD.compactDeptIds
+          : state.departments.filter((d) => d.building === bg.building).map((d) => d.id)
+      );
+      const chk =
+        meta.key.startsWith('sh:') &&
+        (refD.compactDeptIds && refD.compactDeptIds.length
+          ? refD.compactDeptIds.some((did) => (schedule.deptSelections[did] || []).includes(meta.key.slice(3)))
+          : (schedule.deptSelections[refD.id] || []).includes(meta.key.slice(3)));
+      const rawAsgs = effective.filter(
         (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state).key === meta.key
       );
+      const asgs = refD.isCompactCombined ? mergeRunAssignments([{ deptName: refD.name, asgs: rawAsgs }]) : rawAsgs;
       const sig = !chk && !asgs.length ? 'INACTIVE' : !asgs.length ? 'EMPTY' : 'TECHS:' + [...new Set(asgs.map((a) => a.techUid))].sort().join(',');
       runs.push({ span: 1, sig, depts: [refD], asgs: mergeRunAssignments([{ deptName: refD.name, asgs }]) });
       return;
@@ -555,8 +792,12 @@ export function buildMatrixRowRuns(
 
     const descList = bg.deptBlocks.map((db) => {
       const d = db.dept;
-      const chk = meta.key.startsWith('sh:') && (schedule.deptSelections[d.id] || []).includes(meta.key.slice(3));
-      const asgs = effective.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state).key === meta.key);
+      const targetIds = d.compactDeptIds && d.compactDeptIds.length ? d.compactDeptIds : [d.id];
+      const targetSet = new Set(targetIds);
+      const chk =
+        meta.key.startsWith('sh:') &&
+        targetIds.some((did) => (schedule.deptSelections[did] || []).includes(meta.key.slice(3)));
+      const asgs = effective.filter((a) => targetSet.has(a.deptId) && getAssignmentShiftMeta(a, state).key === meta.key);
       const sig = !chk && !asgs.length ? 'INACTIVE' : !asgs.length ? 'EMPTY' : 'TECHS:' + [...new Set(asgs.map((a) => a.techUid))].sort().join(',');
       return { dept: d, chk, asgs, sig };
     });

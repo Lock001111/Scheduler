@@ -27,7 +27,7 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
   const endIdx = Math.min(totalItems, safePage * pageSize);
 
   return (
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+    <div className="mt-3 flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center justify-between gap-2.5 sm:gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
       <div className="font-mono-data tabular-nums">
         {totalItems === 0 ? (
           <span>0 {itemLabel}</span>
@@ -39,7 +39,7 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 sm:gap-3 w-full sm:w-auto">
         <label className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <span className="text-[11px] font-semibold text-slate-500">Tampilkan:</span>
           <select

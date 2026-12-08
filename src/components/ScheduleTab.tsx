@@ -11,6 +11,7 @@ import {
   NotebookPen,
   Pencil,
   Plus,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -114,6 +115,21 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       }
       return next;
     });
+  };
+  const [isCompactOutput, setIsCompactOutput] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('shift_teknisi_output_compact_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const updateCompactOutput = (next: boolean) => {
+    setIsCompactOutput(next);
+    try {
+      localStorage.setItem('shift_teknisi_output_compact_v1', String(next));
+    } catch {
+      // ignore storage errors
+    }
   };
   const [saModalOpen, setSaModalOpen] = useState(false);
   const [editingSa, setEditingSa] = useState<SpecialAssignment | null>(null);
@@ -546,22 +562,22 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const bDataActive = activeSchedule ? buildModeDeptStructure(activeSchedule, state) : [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* 1. INPUT MINGGUAN */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">1. Input Jadwal Jam Kerja Bagian Produksi (Mingguan)</h2>
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">1. Input Jadwal Jam Kerja Bagian Produksi (Mingguan)</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Bagian Prioritas Kritis selalu dijadwalkan lebih dulu sebelum bagian lainnya.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {ro && existingForWeek && (
               <button
                 type="button"
                 onClick={handleEditCurrentWeek}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+                className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 sm:px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
               >
                 <Pencil className="h-3.5 w-3.5" />
                 Edit Jadwal
@@ -571,7 +587,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               <button
                 type="button"
                 onClick={handleCancelEdit}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
               >
                 <X className="h-3.5 w-3.5" />
                 Batal Edit
@@ -580,7 +596,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             <button
               type="button"
               onClick={handlePrepareNewWeek}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
+              className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
             >
               <Plus className="h-3.5 w-3.5" />
               Siapkan Minggu Baru
@@ -790,22 +806,22 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           <table className="w-full border-collapse text-xs bg-white">
             <thead>
               <tr>
-                <th rowSpan={2} className="border border-slate-700 bg-blue-950 px-3 py-2 text-left text-white min-w-[190px]">
+                <th rowSpan={2} className="border border-slate-700 bg-blue-950 px-2 sm:px-3 py-2 text-left text-white min-w-[130px] sm:min-w-[180px]">
                   Jam Kerja Fix
                 </th>
-                <th rowSpan={2} className="border border-slate-700 bg-blue-950 px-3 py-2 text-center text-white min-w-[115px]">
+                <th rowSpan={2} className="border border-slate-700 bg-blue-950 px-2 sm:px-3 py-2 text-center text-white min-w-[88px] sm:min-w-[115px]">
                   Waktu
                 </th>
                 {bGroups.map((g) =>
                   isBuildingMerged(g.building, state) ? (
-                    <th key={g.building} className="border border-slate-700 bg-slate-900 px-3 py-2 text-center text-white">
+                    <th key={g.building} className="border border-slate-700 bg-slate-900 px-2 sm:px-3 py-2 text-center text-white">
                       {g.building} · Gabung
                     </th>
                   ) : (
                     <th
                       key={g.building}
                       colSpan={g.depts.length}
-                      className="border border-slate-700 bg-slate-900 px-3 py-2 text-center text-white"
+                      className="border border-slate-700 bg-slate-900 px-2 sm:px-3 py-2 text-center text-white"
                     >
                       {g.building}
                     </th>
@@ -818,7 +834,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   return (
                     <th
                       key={col.deptIds.join(',')}
-                      className={`border border-blue-900 px-3 py-2 text-center text-white min-w-[125px] ${
+                      className={`border border-blue-900 px-2 sm:px-3 py-2 text-center text-white min-w-[96px] sm:min-w-[125px] ${
                         col.isCritical ? 'bg-amber-700' : 'bg-blue-900'
                       }`}
                     >
@@ -837,8 +853,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 const grp = getShiftGroupKey(sh);
                 return (
                   <tr key={sh.id} className="hover:bg-slate-50/70">
-                    <td className="border border-slate-200 px-3 py-2">
-                      <div className="flex items-center gap-2">
+                    <td className="border border-slate-200 px-2 sm:px-3 py-1.5 sm:py-2">
+                      <div className="flex items-center gap-1.5 sm:gap-2">
                         <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: sh.color }} />
                         <div>
                           <div className="font-bold text-slate-900">{sh.name}</div>
@@ -848,7 +864,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                         </div>
                       </div>
                     </td>
-                    <td className="border border-slate-200 px-3 py-2 text-center font-bold font-mono-data text-blue-950 whitespace-nowrap">
+                    <td className="border border-slate-200 px-2 sm:px-3 py-1.5 sm:py-2 text-center font-bold font-mono-data text-blue-950 whitespace-nowrap">
                       {sh.start} - {sh.end}
                     </td>
                     {matrixCols.map((col) => {
@@ -1023,7 +1039,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         )}
 
         {/* Action Footer */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
+        <div className="mt-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 border-t border-slate-200 pt-4">
           <div className="text-xs font-semibold text-slate-600">
             {ro && existingForWeek
               ? `Mode Read-Only (W#${dashboard.weekNumber}/${dashboard.year})`
@@ -1031,12 +1047,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               ? `Mode Edit W#${dashboard.weekNumber}/${dashboard.year}`
               : `Input Baru W#${dashboard.weekNumber}/${dashboard.year}`}
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full sm:w-auto">
             <button
               type="button"
               disabled={ro}
               onClick={copyLastWeekShifts}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
             >
               <Copy className="h-3.5 w-3.5" />
               Salin Pilihan Minggu Lalu
@@ -1045,7 +1061,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               type="button"
               disabled={ro}
               onClick={handleGenerateAndSave}
-              className="rounded-lg bg-blue-800 px-5 py-2 text-xs font-bold text-white hover:bg-blue-900 disabled:opacity-40"
+              className="rounded-lg bg-blue-800 px-5 py-2 text-xs font-bold text-white hover:bg-blue-900 disabled:opacity-40 text-center"
             >
               OK — Generate &amp; Simpan Jadwal
             </button>
@@ -1054,19 +1070,19 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       </section>
 
       {/* 2. OUTPUT SCHEDULE */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">2. Hasil Output Jadwal Shift Teknisi</h2>
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">2. Hasil Output Jadwal Shift Teknisi</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Arahkan kursor ke sel matriks untuk edit cepat, atau filter per teknisi untuk melihat jadwal individunya.
+              Ketuk ikon pensil pada sel matriks untuk edit cepat, atau filter per teknisi untuk melihat jadwal individunya.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="w-full sm:w-auto">
             <select
               value={techFilterUid}
               onChange={(e) => setTechFilterUid(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+              className="w-full sm:w-auto max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 sm:py-1.5 text-xs font-semibold text-slate-700"
             >
               <option value="">Semua Teknisi (100%)</option>
               {state.technicians.map((t) => (
@@ -1079,89 +1095,89 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         </div>
 
         {/* Mode & Action Toolbar */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
-          <div className="inline-flex rounded-lg bg-slate-200/80 p-1">
+        <div className="mb-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5 sm:px-3.5 sm:py-2.5">
+          <div className="grid grid-cols-3 sm:inline-flex rounded-lg bg-slate-200/80 p-1 w-full sm:w-auto gap-0.5">
             {(['matrix', 'dept', 'shift'] as OutputMode[]).map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => onChangeOutputMode(m)}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`rounded-md px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-center leading-tight transition-colors ${
                   outputMode === m ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {m === 'matrix' ? 'Matriks Shift × Gedung' : m === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
+                {m === 'matrix' ? 'Matriks Shift' : m === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
               </button>
             ))}
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
             <button
               type="button"
               disabled={!activeSchedule}
               onClick={() => setNotesModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
             >
-              <NotebookPen className="h-3.5 w-3.5" />
-              Keterangan Manual
+              <NotebookPen className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Keterangan Manual</span>
             </button>
             <button
               type="button"
               disabled={!activeSchedule}
               onClick={() => setSwapModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
             >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
-              Tukar Shift
+              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
+              <span>Tukar Shift</span>
             </button>
             <button
               type="button"
               disabled={!activeSchedule}
               onClick={() => setExportPreviewType('excel')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-              Excel (.xlsx)
+              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+              <span>Excel (.xlsx)</span>
             </button>
             <button
               type="button"
               disabled={!activeSchedule}
               onClick={() => setExportPreviewType('image')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-800 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-40"
             >
-              <ImageIcon className="h-3.5 w-3.5" />
-              Gambar (.png)
+              <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>Gambar (.png)</span>
             </button>
           </div>
         </div>
 
         {/* Output Display Visibility Checkboxes */}
-        <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs">
-          <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap">Tampilan Keterangan Output:</span>
-          <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer whitespace-nowrap">
+        <div className="mb-4 flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-y-2 sm:gap-x-5 rounded-lg border border-slate-200 bg-white px-3 sm:px-3.5 py-2.5 sm:py-2 text-xs">
+          <span className="text-[11px] font-bold text-slate-500">Tampilan Keterangan Output:</span>
+          <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
             <input
               type="checkbox"
               checked={displayOptions.showRangkap}
               onChange={(e) => updateDisplayOptions({ showRangkap: e.target.checked })}
-              className="h-3.5 w-3.5 accent-blue-700"
+              className="h-3.5 w-3.5 accent-blue-700 shrink-0"
             />
             <span>Keterangan Rangkap</span>
           </label>
-          <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer whitespace-nowrap">
+          <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
             <input
               type="checkbox"
               checked={displayOptions.showRotationAndMeta}
               onChange={(e) => updateDisplayOptions({ showRotationAndMeta: e.target.checked })}
-              className="h-3.5 w-3.5 accent-blue-700"
+              className="h-3.5 w-3.5 accent-blue-700 shrink-0"
             />
             <span>Posisi Rotasi &amp; Atribut (Lintas / Fix / Backup)</span>
           </label>
-          <label className="inline-flex items-center gap-1.5 font-semibold text-amber-900 cursor-pointer whitespace-nowrap">
+          <label className="inline-flex items-center gap-1.5 font-semibold text-amber-900 cursor-pointer">
             <input
               type="checkbox"
               checked={displayOptions.showSwapStatus}
               onChange={(e) => updateDisplayOptions({ showSwapStatus: e.target.checked })}
-              className="h-3.5 w-3.5 accent-amber-600"
+              className="h-3.5 w-3.5 accent-amber-600 shrink-0"
             />
             <span>Status Tukar Shift (⇄)</span>
           </label>
@@ -1169,26 +1185,26 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
         {/* Summary Metrics */}
         {activeSchedule && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 mb-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 sm:px-3.5 sm:py-2.5">
               <div className="text-[11px] font-semibold text-slate-500">Gedung Aktif</div>
-              <div className="text-lg font-extrabold text-blue-950 font-mono-data">{bDataActive.length}</div>
+              <div className="text-base sm:text-lg font-extrabold text-blue-950 font-mono-data">{bDataActive.length}</div>
             </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 sm:px-3.5 sm:py-2.5">
               <div className="text-[11px] font-semibold text-slate-500">Bagian / Unit Aktif</div>
-              <div className="text-lg font-extrabold text-blue-950 font-mono-data">
+              <div className="text-base sm:text-lg font-extrabold text-blue-950 font-mono-data">
                 {bDataActive.reduce((s, b) => s + b.deptBlocks.length, 0)}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 sm:px-3.5 sm:py-2.5">
               <div className="text-[11px] font-semibold text-slate-500">Teknisi Bertugas</div>
-              <div className="text-lg font-extrabold text-blue-950 font-mono-data">
+              <div className="text-base sm:text-lg font-extrabold text-blue-950 font-mono-data">
                 {new Set(effActive.map((a) => a.techUid)).size} / {state.technicians.filter((t) => t.isActive !== false).length}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 sm:px-3.5 sm:py-2.5">
               <div className="text-[11px] font-semibold text-slate-500">Tugas Khusus · Tukar</div>
-              <div className="text-lg font-extrabold text-blue-950 font-mono-data">
+              <div className="text-base sm:text-lg font-extrabold text-blue-950 font-mono-data">
                 {activeSchedule.specialAssignments.length} · {activeSchedule.swaps.length}
               </div>
             </div>
@@ -1197,7 +1213,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
         {/* Short Rest Warnings */}
         {activeSchedule?.warnings && activeSchedule.warnings.length > 0 && (
-          <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 space-y-1">
+          <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 space-y-1">
             <div className="flex items-center gap-1.5 font-bold">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               Peringatan Transisi Jam Istirahat Singkat (&lt; 8 jam dari minggu lalu):
@@ -1211,23 +1227,23 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         )}
 
         {/* Exportable Printable Banner + Table */}
-        <div ref={exportAreaRef} className="rounded-lg border border-slate-200 bg-[#f8fafd] p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-slate-800 pb-3 mb-3">
+        <div ref={exportAreaRef} className="rounded-lg border border-slate-200 bg-[#f8fafd] p-2.5 sm:p-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b-2 border-slate-800 pb-3 mb-3">
             <div>
-              <h3 className="text-lg font-extrabold text-slate-900">JADWAL SHIFT TEKNISI PRODUKSI</h3>
-              <div className="mt-1 inline-block rounded-md border border-slate-200 bg-[#eef3fa] px-3 py-1 text-xs font-bold text-slate-800">
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-900">JADWAL SHIFT TEKNISI PRODUKSI</h3>
+              <div className="mt-1 inline-block rounded-md border border-slate-200 bg-[#eef3fa] px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-bold text-slate-800">
                 {activeSchedule
                   ? formatSchedulePeriodText(activeSchedule, state)
                   : `W#${dashboard.weekNumber}/${dashboard.year} — Belum ada jadwal tersimpan`}
               </div>
             </div>
-            <div className="text-right">
-              <div className="inline-flex items-center gap-1.5">
+            <div className="text-left sm:text-right w-full sm:w-auto">
+              <div className="inline-flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   disabled={activeHistIdx <= 0}
                   onClick={() => activeHistIdx > 0 && onSelectSchedule(sortedHistoryAsc[activeHistIdx - 1])}
-                  className="no-export rounded-md border border-slate-300 bg-white p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                  className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
                   title="Jadwal Tersimpan Sebelumnya"
                 >
                   <ChevronLeft className="h-4 w-4" />
@@ -1239,7 +1255,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   const isOutNxt = outW === nextActual.week && outY === nextActual.year;
                   return (
                     <span
-                      className={`rounded-md border px-3 py-1 text-xs font-bold font-mono-data tabular-nums ${
+                      className={`rounded-md border px-2.5 sm:px-3 py-1 text-xs font-bold font-mono-data tabular-nums ${
                         isOutCur
                           ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
                           : isOutNxt
@@ -1259,10 +1275,27 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     activeHistIdx < sortedHistoryAsc.length - 1 &&
                     onSelectSchedule(sortedHistoryAsc[activeHistIdx + 1])
                   }
-                  className="no-export rounded-md border border-slate-300 bg-white p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                  className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
                   title="Jadwal Tersimpan Berikutnya"
                 >
                   <ChevronRight className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateCompactOutput(!isCompactOutput)}
+                  className={`no-export inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    isCompactOutput
+                      ? 'border-blue-800 bg-blue-800 text-white hover:bg-blue-900'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                  title={
+                    isCompactOutput
+                      ? 'Tabel Compact aktif (hanya Gedung, Jam Kerja, Teknisi kecuali Independen) — klik untuk kembali ke Tabel Standar'
+                      : 'Tabel Standar aktif — klik untuk beralih ke Tabel Compact'
+                  }
+                >
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                  <span>{isCompactOutput ? 'Compact' : 'Standar'}</span>
                 </button>
               </div>
               <div className="mt-1 text-[11px] text-slate-500">
@@ -1275,6 +1308,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             schedule={activeSchedule}
             state={state}
             outputMode={outputMode}
+            isCompact={isCompactOutput}
             techFilterUid={techFilterUid}
             displayOptions={displayOptions}
             canQuickEdit={Boolean(activeSchedule)}
@@ -1368,12 +1402,14 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         schedule={activeSchedule}
         state={state}
         outputMode={outputMode}
+        isCompact={isCompactOutput}
         displayOptions={displayOptions}
         onChangeMode={onChangeOutputMode}
+        onToggleCompact={() => updateCompactOutput(!isCompactOutput)}
         onDownload={async () => {
           if (!activeSchedule) return;
           if (exportPreviewType === 'excel') {
-            await exportScheduleToExcel(activeSchedule, state, outputMode, displayOptions);
+            await exportScheduleToExcel(activeSchedule, state, outputMode, displayOptions, isCompactOutput);
             onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
           } else if (exportAreaRef.current) {
             await exportElementToPng(

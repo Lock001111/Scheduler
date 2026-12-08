@@ -36,7 +36,7 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, size = 'md',
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 sm:p-4 backdrop-blur-[1px]"
       onMouseDown={(e) => {
         backdropMouseDown.current = e.target === e.currentTarget;
       }}
@@ -51,22 +51,22 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, size = 'md',
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${SIZE_CLASSES[size]} max-h-[90vh] flex flex-col rounded-xl border border-slate-200 bg-white shadow-xl`}
+        className={`w-full ${SIZE_CLASSES[size]} max-h-[92vh] sm:max-h-[90vh] flex flex-col rounded-xl border border-slate-200 bg-white shadow-xl`}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-          <h3 className="text-base font-bold text-slate-900">{title}</h3>
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 sm:px-5 sm:py-3.5">
+          <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">{title}</h3>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+            className="rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 shrink-0"
             aria-label="Tutup"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        <div className="overflow-y-auto px-3.5 py-3 sm:px-5 sm:py-4">{children}</div>
         {footer && (
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3 rounded-b-xl">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 sm:px-5 sm:py-3 rounded-b-xl">
             {footer}
           </div>
         )}

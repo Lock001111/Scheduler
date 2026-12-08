@@ -789,9 +789,9 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
     .sort((a, b) => (a.role === 'leader' ? -1 : b.role === 'leader' ? 1 : a.empId.localeCompare(b.empId)));
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-5">
+    <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
       {/* Sub-navigation */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3.5 mb-5">
+      <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5 sm:gap-2 border-b border-slate-200 pb-3.5 mb-4 sm:mb-5">
         {(
           [
             ['rotation', 'Urutan Rotasi'],
@@ -805,7 +805,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             key={key}
             type="button"
             onClick={() => setSubTab(key)}
-            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+            className={`rounded-lg px-2.5 sm:px-3.5 py-2 text-[11px] sm:text-xs font-semibold transition-colors text-center truncate ${
               subTab === key
                 ? 'bg-blue-800 text-white'
                 : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
@@ -1052,21 +1052,21 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
         return (
           <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Skala Prioritas, Arah &amp; Urutan Rotasi Teknisi</h2>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900">Skala Prioritas, Arah &amp; Urutan Rotasi Teknisi</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Rotasi mengikuti urutan virtual minggu sebelumnya termasuk antrean Shift 1 dalam tanda kurung (Shift 1 (1), Shift 1 (2), dst.) sesuai jumlah teknisi terbanyak pada gedung. Teknisi/Leader Flexible hanya mengisi kekosongan atau Non-Shift.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                 <select
                   value={state.rotationDirection}
                   onChange={(e) => {
                     onSaveState({ ...state, rotationDirection: e.target.value as RotationDirection });
                     onNotify(`Arah rotasi diubah ke ${e.target.value === 'forward' ? 'Maju' : 'Mundur'}.`, 'success');
                   }}
-                  className="max-w-md rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
+                  className="w-full sm:w-auto max-w-full sm:max-w-md rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
                 >
                   <option value="forward">{forwardSelectLabel}</option>
                   <option value="backward">{backwardSelectLabel}</option>
@@ -1139,8 +1139,8 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             )}
 
             {/* Virtual Rotation Monitor Table */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 sm:p-4">
+              <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2 mb-3">
                 <div>
                   <h3 className="text-sm font-bold text-blue-950">
                     Posisi Rotasi Virtual Teknisi — W#{rotNav.week}/{rotNav.year}
@@ -1149,7 +1149,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     Menampilkan shift aktual di lapangan, urutan rotasi virtual pada shift yang sama (Shift 1 (1), Shift 1 (2), dst.), dan arah pergeseran minggu berikutnya. Klik judul kolom untuk mengurutkan.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                   <WeekNavigator
                     week={rotNav.week}
                     year={rotNav.year}
@@ -1159,14 +1159,14 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     availableYears={availableYears}
                     hasSavedSchedule={Boolean(refSchedule)}
                   />
-                  <span className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                  <span className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 break-words">
                     Mode: {state.rotationDirection === 'backward' ? 'Mundur' : 'Maju'} ({activeModeChain})
                   </span>
                 </div>
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-                <table className="w-full border-collapse text-xs">
+                <table className="w-full min-w-[680px] lg:min-w-0 border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-900 text-white">
                       <SortableTh label="Gedung" col="building" sort={rotSort} onSort={(c) => setRotSort((s) => nextSort(s, c))} />
@@ -1403,14 +1403,14 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
         return (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Daftar Teknisi &amp; Leader</h2>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900">Daftar Teknisi &amp; Leader</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Mendukung peran Teknisi maupun Leader Flexible lintas seluruh gedung.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
                 <WeekNavigator
                   week={techNav.week}
                   year={techNav.year}
@@ -1423,7 +1423,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 <button
                   type="button"
                   onClick={() => openTechModal(null)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                  className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Tambah Teknisi
@@ -1465,7 +1465,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             </div>
 
             <div className="overflow-x-auto rounded-lg border border-slate-200">
-              <table className="w-full border-collapse text-xs bg-white">
+              <table className="w-full min-w-[760px] lg:min-w-0 border-collapse text-xs bg-white">
                 <thead>
                   <tr className="bg-blue-950 text-white">
                     <SortableTh label="Aktif" col="active" sort={techSort} onSort={(c) => setTechSort((s) => nextSort(s, c))} align="center" className="w-14" />
@@ -1616,8 +1616,8 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         return (
           <div className="space-y-6">
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-                <h2 className="text-base font-bold text-slate-900">Pengaturan per Lokasi Gedung</h2>
+              <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 mb-2">
+                <h2 className="text-sm sm:text-base font-bold text-slate-900">Pengaturan per Lokasi Gedung</h2>
                 <WeekNavigator
                   week={bldgNav.week}
                   year={bldgNav.year}
@@ -1629,7 +1629,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 />
               </div>
               <div className="overflow-x-auto rounded-lg border border-slate-200">
-                <table className="w-full border-collapse text-xs bg-white">
+                <table className="w-full min-w-[680px] lg:min-w-0 border-collapse text-xs bg-white">
                   <thead>
                     <tr className="bg-slate-900 text-white">
                       <SortableTh label="Lokasi Gedung" col="building" sort={bldgSort} onSort={(c) => setBldgSort((s) => nextSort(s, c))} />
@@ -1783,14 +1783,14 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             </div>
 
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+              <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 mb-2">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">Daftar Bagian Produksi &amp; Tingkat Prioritas</h2>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">Daftar Bagian Produksi &amp; Tingkat Prioritas</h2>
                   <p className="text-xs text-slate-500">
                     Tandai <strong>Independen Teknisi</strong> agar teknisi bagian tsb tidak merangkap ke bagian lain pada shift sama maupun lintas gedung (kecuali teknisi kurang).
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
                   <WeekNavigator
                     week={deptNav.week}
                     year={deptNav.year}
@@ -1803,7 +1803,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   <button
                     type="button"
                     onClick={() => openDeptModal(null)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                    className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Tambah Bagian
@@ -1812,7 +1812,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-slate-200">
-                <table className="w-full border-collapse text-xs bg-white">
+                <table className="w-full min-w-[740px] lg:min-w-0 border-collapse text-xs bg-white">
                   <thead>
                     <tr className="bg-blue-950 text-white">
                       <SortableTh label="Aktif" col="active" sort={deptSort} onSort={(c) => setDeptSort((s) => nextSort(s, c))} align="center" className="w-14" />
@@ -1992,7 +1992,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                 <div className="font-bold text-blue-950">Batas Mulai Minggu</div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <select
                     value={state.scheduleSpanConfig.startDayOffset}
                     onChange={(e) =>
@@ -2051,7 +2051,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
               <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                 <div className="font-bold text-blue-950">Batas Selesai Minggu</div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <select
                     value={state.scheduleSpanConfig.endDayOffset}
                     onChange={(e) =>
@@ -2117,9 +2117,9 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
             return (
               <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <h2 className="text-base font-bold text-slate-900">Daftar Jam Kerja Fix</h2>
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2 mb-2">
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">Daftar Jam Kerja Fix</h2>
+                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
                     <WeekNavigator
                       week={shiftNav.week}
                       year={shiftNav.year}
@@ -2132,7 +2132,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     <button
                       type="button"
                       onClick={() => openShiftModal(null)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                      className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Tambah Jam Kerja
@@ -2140,7 +2140,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   </div>
                 </div>
                 <div className="overflow-x-auto rounded-lg border border-slate-200">
-                  <table className="w-full border-collapse text-xs bg-white">
+                  <table className="w-full min-w-[680px] lg:min-w-0 border-collapse text-xs bg-white">
                     <thead>
                       <tr className="bg-blue-950 text-white">
                         <th className="border border-slate-700 px-3 py-2 text-center w-14">Aktif</th>
@@ -2224,15 +2224,15 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       {/* 5. SKILLS TAB */}
       {subTab === 'skills' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-bold text-slate-900">Master Kategori &amp; Keterampilan Teknisi</h2>
-            <div className="flex gap-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">Master Kategori &amp; Keterampilan Teknisi</h2>
+            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
               <input
                 type="text"
                 value={newSkillCat}
                 onChange={(e) => setNewSkillCat(e.target.value)}
                 placeholder="Nama kategori baru..."
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                className="w-full sm:w-auto rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
               />
               <button
                 type="button"
@@ -2242,7 +2242,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   onSaveState({ ...state, skillCategories: { ...state.skillCategories, [cl]: [] } });
                   setNewSkillCat('');
                 }}
-                className="rounded-lg bg-blue-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-900"
+                className="w-full sm:w-auto rounded-lg bg-blue-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap"
               >
                 + Tambah Kategori
               </button>
@@ -2642,7 +2642,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               <RotateCcw className="h-3.5 w-3.5" />
               Reset ke Urutan Otomatis
             </button>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setRotModalOpen(false)}
