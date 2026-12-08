@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Lock, Plus, Trash2, Unlock } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Lock, Plus, RotateCcw, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
 import type {
   AppState,
   Department,
+  ManualRotationSlotEntry,
   PlacementMode,
   PriorityTier,
   RotationDirection,
@@ -13,9 +14,13 @@ import type {
 } from '../types/schedule';
 import { uid } from '../utils/dates';
 import {
+  applyManualRotationToSavedSchedule,
+  computeBuildingRotationCycles,
+  findPreviousSchedule,
   formatCompactShiftLabel,
   formatLogicalSlotLabel,
   getBuildingGroups,
+  getBuildingMinMax,
   getDepartmentsGroupedOrder,
   getDeptTechPlacementsSorted,
   getEffectiveAssignments,
@@ -24,9 +29,75 @@ import {
   isShift1Obj,
   isShift2Obj,
   isShift3Obj,
+  priorityTierWeight,
 } from '../utils/scheduler';
 import { Modal } from './Modal';
 import { WeekNavigator } from './WeekNavigator';
+
+type SortDir = 'asc' | 'desc';
+interface SortState<T extends string> {
+  col: T | null;
+  dir: SortDir;
+}
+function nextSort<T extends string>(cur: SortState<T>, col: T): SortState<T> {
+  if (cur.col !== col) return { col, dir: 'asc' };
+  if (cur.dir === 'asc') return { col, dir: 'desc' };
+  return { col: null, dir: 'asc' };
+}
+
+interface SortableThProps<T extends string> {
+  label: string;
+  col: T;
+  sort: SortState<T>;
+  onSort: (col: T) => void;
+  align?: 'left' | 'center' | 'right';
+  className?: string;
+}
+
+function SortableTh<T extends string>({
+  label,
+  col,
+  sort,
+  onSort,
+  align = 'left',
+  className = '',
+}: SortableThProps<T>) {
+  const active = sort.col === col;
+  return (
+    <th className={`border border-slate-700 px-3 py-2 ${align === 'center' ? 'text-center' : 'text-left'} ${className}`}>
+      <button
+        type="button"
+        onClick={() => onSort(col)}
+        className={`group inline-flex w-full items-center gap-1 font-bold hover:text-blue-200 cursor-pointer select-none whitespace-nowrap ${
+          align === 'center' ? 'justify-center' : 'justify-start'
+        }`}
+        title={`Urutkan berdasarkan ${label}`}
+      >
+        <span>{label}</span>
+        {active ? (
+          sort.dir === 'asc' ? (
+            <ArrowUp className="h-3 w-3 text-blue-300 shrink-0" />
+          ) : (
+            <ArrowDown className="h-3 w-3 text-blue-300 shrink-0" />
+          )
+        ) : (
+          <ArrowUpDown className="h-3 w-3 opacity-45 group-hover:opacity-90 shrink-0" />
+        )}
+      </button>
+    </th>
+  );
+}
+
+interface ManualRotRow {
+  slotKey: string;
+  logicalShiftGroup: 'shift1' | 'shift2' | 'shift3' | 'nonshift';
+  logicalSlotRank: number;
+  logicalSlotTotal: number;
+  slotLabel: string;
+  physicalInfo: string;
+  origTechUid: string;
+  selectedTechUid: string;
+}
 
 export type MasterSubTab = 'rotation' | 'tech' | 'dept' | 'shift' | 'skills';
 
@@ -106,6 +177,27 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   // Skill Category
   const [newSkillCat, setNewSkillCat] = useState('');
 
+  // Table Sorting States
+  const [rotSort, setRotSort] = useState<SortState<'building' | 'tech' | 'depts' | 'actual' | 'virtual' | 'next'>>({
+    col: null,
+    dir: 'asc',
+  });
+  const [techSort, setTechSort] = useState<
+    SortState<'active' | 'empId' | 'name' | 'specialty' | 'building' | 'mode' | 'status'>
+  >({ col: null, dir: 'asc' });
+  const [bldgSort, setBldgSort] = useState<
+    SortState<'building' | 'priority' | 'active' | 'merge' | 'minTech' | 'depts' | 'status'>
+  >({ col: null, dir: 'asc' });
+  const [deptSort, setDeptSort] = useState<
+    SortState<'active' | 'building' | 'name' | 'priority' | 'fixed' | 'indep' | 'status'>
+  >({ col: null, dir: 'asc' });
+
+  // Manual Rotation Editor Modal State
+  const [rotModalOpen, setRotModalOpen] = useState(false);
+  const [rotEditBuilding, setRotEditBuilding] = useState('');
+  const [rotEditScope, setRotEditScope] = useState<'this_week' | 'future'>('this_week');
+  const [rotEditRows, setRotEditRows] = useState<ManualRotRow[]>([]);
+
   const buildings = [...new Set(state.departments.map((d) => d.building).filter(Boolean))];
   const skillCategories = Object.keys(state.skillCategories || {});
   const availableYears = [...new Set([...state.history.map((h) => h.year), dashboardYear])].sort((a, b) => a - b);
@@ -168,6 +260,310 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       };
     });
     onSaveState({ ...state, technicians: nextTechs });
+  };
+
+  /* --- MANUAL ROTATION OVERRIDE MODAL HANDLERS --- */
+  const buildManualRowsForBuilding = (bn: string): { rows: ManualRotRow[]; initialScope: 'this_week' | 'future' } => {
+    const refSch = state.history.find((h) => h.weekNumber === rotNav.week && h.year === rotNav.year) || null;
+    const bDepts = state.departments.filter((d) => d.building === bn && isDeptActive(d, state));
+    const bDeptIds = new Set(bDepts.map((d) => d.id));
+    const regularMap = new Map<string, Technician>();
+    bDepts.forEach((d) => {
+      getDeptTechPlacementsSorted(d.id, state, true).forEach((it) => {
+        if (!it.isCrossBuilding && !it.isFixed && it.tech.placementMode === 'regular') {
+          regularMap.set(it.tech.uid, it.tech);
+        }
+      });
+    });
+
+    const ringScore = (l: string, r: number) =>
+      (l === 'shift3' ? 0 : l === 'shift2' ? 100 : l === 'shift1' ? 200 : 300) + r;
+
+    if (refSch) {
+      const slotByTech = new Map<
+        string,
+        {
+          logical: 'shift1' | 'shift2' | 'shift3' | 'nonshift';
+          rank: number;
+          total: number;
+          shLabels: Set<string>;
+          deptNames: Set<string>;
+        }
+      >();
+      getEffectiveAssignments(refSch).forEach((a) => {
+        if (a.isSpecial || a.isFixed || a.isFlexible) return;
+        if (!regularMap.has(a.techUid)) return;
+        if (!(a.buildingName === bn || bDeptIds.has(a.deptId))) return;
+        if (!a.logicalShiftGroup) return;
+        const sh = a.shiftId ? state.shifts.find((s) => s.id === a.shiftId) : null;
+        const shTxt = sh ? formatCompactShiftLabel(sh) : a.manualShiftLabel || '-';
+        const dTxt = a.isMergedBuildingSlot
+          ? `${a.buildingName} (Gabung)`
+          : state.departments.find((d) => d.id === a.deptId)?.name || '-';
+        const cur = slotByTech.get(a.techUid);
+        if (!cur) {
+          slotByTech.set(a.techUid, {
+            logical: a.logicalShiftGroup,
+            rank: a.logicalSlotRank || 1,
+            total: a.logicalSlotTotal || 1,
+            shLabels: new Set([shTxt]),
+            deptNames: new Set([dTxt]),
+          });
+        } else {
+          cur.shLabels.add(shTxt);
+          cur.deptNames.add(dTxt);
+        }
+      });
+
+      const entries = [...slotByTech.entries()].sort(
+        (a, b) => ringScore(a[1].logical, a[1].rank) - ringScore(b[1].logical, b[1].rank)
+      );
+      const hasCanon = [...regularMap.keys()].some((u) => Boolean(refSch.canonicalRotation?.[u]));
+      return {
+        initialScope: hasCanon ? 'this_week' : 'future',
+        rows: entries.map(([tUid, info], idx) => ({
+          slotKey: `${info.logical}-${info.rank}-${idx}`,
+          logicalShiftGroup: info.logical,
+          logicalSlotRank: info.rank,
+          logicalSlotTotal: info.total,
+          slotLabel: formatLogicalSlotLabel(info.logical, info.rank, info.total),
+          physicalInfo: `${[...info.shLabels].join(', ')} · ${[...info.deptNames].join(', ')}`,
+          origTechUid: tUid,
+          selectedTechUid: tUid,
+        })),
+      };
+    }
+
+    // Upcoming/Unsaved week: predict slots and read any pending manualRotationOverrides
+    const prevSch = findPreviousSchedule(state, rotNav.week, rotNav.year);
+    const { buildings: bCycles } = computeBuildingRotationCycles(state, prevSch);
+    const cycleInfo = bCycles.find((b) => b.building === bn);
+    const slots = cycleInfo?.slots || [];
+    const poolTechs = [...regularMap.values()];
+
+    const prevMap = new Map<string, { logical: string; rank: number }>();
+    if (prevSch) {
+      getEffectiveAssignments(prevSch).forEach((a) => {
+        if (!regularMap.has(a.techUid) || prevMap.has(a.techUid)) return;
+        const canon = prevSch.canonicalRotation?.[a.techUid];
+        if (canon) prevMap.set(a.techUid, { logical: canon.logicalShiftGroup, rank: canon.logicalSlotRank });
+        else if (a.logicalShiftGroup) prevMap.set(a.techUid, { logical: a.logicalShiftGroup, rank: a.logicalSlotRank || 1 });
+      });
+    }
+
+    let autoTechs = [...poolTechs].sort((a, b) => a.empId.localeCompare(b.empId));
+    if (prevSch && poolTechs.some((t) => prevMap.has(t.uid))) {
+      const ringSorted = [...poolTechs].sort((a, b) => {
+        const ra = prevMap.get(a.uid);
+        const rb = prevMap.get(b.uid);
+        const sa = ra ? ringScore(ra.logical, ra.rank) : 900;
+        const sb = rb ? ringScore(rb.logical, rb.rank) : 900;
+        return sa !== sb ? sa - sb : a.empId.localeCompare(b.empId);
+      });
+      const n = ringSorted.length;
+      const mapped: Technician[] = new Array(n);
+      ringSorted.forEach((t, idx) => {
+        const nextIdx = state.rotationDirection === 'backward' ? (idx + 1) % n : (idx - 1 + n) % n;
+        mapped[nextIdx] = t;
+      });
+      autoTechs = mapped.filter(Boolean);
+    }
+
+    const weekKey = `${rotNav.year}-${rotNav.week}`;
+    const pendingOv = state.manualRotationOverrides?.[weekKey];
+    let detectedScope: 'this_week' | 'future' = 'this_week';
+    const slotSelectedUids: string[] = slots.map((_, idx) => autoTechs[idx]?.uid || '');
+
+    if (pendingOv) {
+      const assigned = new Set<string>();
+      const usedSlots = new Set<number>();
+      Object.entries(pendingOv).forEach(([tUid, ov]) => {
+        if (ov.building !== bn || !regularMap.has(tUid)) return;
+        detectedScope = ov.scope;
+        let idx = slots.findIndex(
+          (s, i) => !usedSlots.has(i) && s.logical === ov.logicalShiftGroup && s.rank === ov.logicalSlotRank
+        );
+        if (idx === -1) idx = slots.findIndex((s, i) => !usedSlots.has(i) && s.logical === ov.logicalShiftGroup);
+        if (idx !== -1) {
+          usedSlots.add(idx);
+          slotSelectedUids[idx] = tUid;
+          assigned.add(tUid);
+        }
+      });
+      const leftovers = autoTechs.map((t) => t.uid).filter((u) => !assigned.has(u));
+      let li = 0;
+      slots.forEach((_, i) => {
+        if (!usedSlots.has(i) && leftovers[li]) {
+          slotSelectedUids[i] = leftovers[li++];
+        }
+      });
+    }
+
+    return {
+      initialScope: detectedScope,
+      rows: slots.map((s, idx) => ({
+        slotKey: `${s.logical}-${s.rank}-${idx}`,
+        logicalShiftGroup: s.logical,
+        logicalSlotRank: s.rank,
+        logicalSlotTotal: s.total,
+        slotLabel: s.label,
+        physicalInfo: 'Prediksi slot minggu belum tersimpan',
+        origTechUid: autoTechs[idx]?.uid || slotSelectedUids[idx] || '',
+        selectedTechUid: slotSelectedUids[idx] || autoTechs[idx]?.uid || '',
+      })),
+    };
+  };
+
+  const openManualRotModal = (targetBn?: string) => {
+    const fallbackBn = targetBn || buildings[0] || 'Gedung A';
+    const { rows, initialScope } = buildManualRowsForBuilding(fallbackBn);
+    setRotEditBuilding(fallbackBn);
+    setRotEditScope(initialScope);
+    setRotEditRows(rows);
+    setRotModalOpen(true);
+  };
+
+  const handleSelectTechInRotRow = (rowIdx: number, nextTechUid: string) => {
+    setRotEditRows((prev) => {
+      const next = prev.map((r) => ({ ...r }));
+      const curUid = next[rowIdx]?.selectedTechUid;
+      if (!curUid || curUid === nextTechUid) return prev;
+      const otherIdx = next.findIndex((r, i) => i !== rowIdx && r.selectedTechUid === nextTechUid);
+      next[rowIdx].selectedTechUid = nextTechUid;
+      if (otherIdx !== -1) {
+        next[otherIdx].selectedTechUid = curUid;
+      }
+      return next;
+    });
+  };
+
+  const handleMoveTechInRotRows = (rowIdx: number, delta: -1 | 1) => {
+    const targetIdx = rowIdx + delta;
+    setRotEditRows((prev) => {
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = prev.map((r) => ({ ...r }));
+      const tmp = next[rowIdx].selectedTechUid;
+      next[rowIdx].selectedTechUid = next[targetIdx].selectedTechUid;
+      next[targetIdx].selectedTechUid = tmp;
+      return next;
+    });
+  };
+
+  const handleSaveManualRotation = () => {
+    if (!rotEditBuilding || !rotEditRows.length) return;
+    const weekKey = `${rotNav.year}-${rotNav.week}`;
+    const refSch = state.history.find((h) => h.weekNumber === rotNav.week && h.year === rotNav.year) || null;
+
+    if (refSch) {
+      const updatedSch = applyManualRotationToSavedSchedule(
+        state,
+        refSch,
+        rotEditBuilding,
+        rotEditRows.map((r) => ({
+          oldTechUid: r.origTechUid,
+          newTechUid: r.selectedTechUid,
+          logicalShiftGroup: r.logicalShiftGroup,
+          logicalSlotRank: r.logicalSlotRank,
+          logicalSlotTotal: r.logicalSlotTotal,
+        })),
+        rotEditScope
+      );
+      const nextHistory = state.history.map((h) => (h.id === refSch.id ? updatedSch : h));
+      const nextOverrides = { ...(state.manualRotationOverrides || {}) };
+      if (nextOverrides[weekKey]) {
+        const filtered = Object.fromEntries(
+          Object.entries(nextOverrides[weekKey]).filter(([, v]) => v.building !== rotEditBuilding)
+        );
+        if (Object.keys(filtered).length > 0) nextOverrides[weekKey] = filtered;
+        else delete nextOverrides[weekKey];
+      }
+      onSaveState({ ...state, history: nextHistory, manualRotationOverrides: nextOverrides });
+      setRotModalOpen(false);
+      onNotify(
+        rotEditScope === 'this_week'
+          ? `Urutan rotasi ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} diperbarui (khusus minggu ini).`
+          : `Urutan rotasi ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} diperbarui dan menjadi dasar minggu berikutnya.`,
+        'success'
+      );
+    } else {
+      const nextOverrides = { ...(state.manualRotationOverrides || {}) };
+      const existingWeek = { ...(nextOverrides[weekKey] || {}) };
+      Object.keys(existingWeek).forEach((u) => {
+        if (existingWeek[u]?.building === rotEditBuilding) delete existingWeek[u];
+      });
+      rotEditRows.forEach((r) => {
+        if (!r.selectedTechUid) return;
+        const entry: ManualRotationSlotEntry = {
+          logicalShiftGroup: r.logicalShiftGroup,
+          logicalSlotRank: r.logicalSlotRank,
+          logicalSlotTotal: r.logicalSlotTotal,
+          building: rotEditBuilding,
+          scope: rotEditScope,
+        };
+        existingWeek[r.selectedTechUid] = entry;
+      });
+      nextOverrides[weekKey] = existingWeek;
+      onSaveState({ ...state, manualRotationOverrides: nextOverrides });
+      setRotModalOpen(false);
+      onNotify(
+        rotEditScope === 'this_week'
+          ? `Override rotasi ${rotEditBuilding} untuk W#${rotNav.week}/${rotNav.year} disimpan (khusus minggu ini saat jadwal dibuat).`
+          : `Override rotasi ${rotEditBuilding} untuk W#${rotNav.week}/${rotNav.year} disimpan & diterapkan untuk minggu berikutnya.`,
+        'success'
+      );
+    }
+  };
+
+  const handleResetManualRotation = () => {
+    const weekKey = `${rotNav.year}-${rotNav.week}`;
+    const refSch = state.history.find((h) => h.weekNumber === rotNav.week && h.year === rotNav.year) || null;
+    let nextHistory = state.history;
+    const nextOverrides = { ...(state.manualRotationOverrides || {}) };
+
+    if (nextOverrides[weekKey]) {
+      const filtered = Object.fromEntries(
+        Object.entries(nextOverrides[weekKey]).filter(([, v]) => v.building !== rotEditBuilding)
+      );
+      if (Object.keys(filtered).length > 0) nextOverrides[weekKey] = filtered;
+      else delete nextOverrides[weekKey];
+    }
+
+    if (refSch && refSch.canonicalRotation) {
+      const bDeptIds = new Set(state.departments.filter((d) => d.building === rotEditBuilding).map((d) => d.id));
+      const canonEntries = Object.entries(refSch.canonicalRotation).filter(([u]) =>
+        refSch.baseAssignments.some(
+          (a) => a.techUid === u && (a.buildingName === rotEditBuilding || bDeptIds.has(a.deptId))
+        )
+      );
+      if (canonEntries.length > 0) {
+        // Restore each canonical tech back onto the row holding that canonical slot
+        const restoreMapping = rotEditRows
+          .map((r) => {
+            const matchCanon = canonEntries.find(
+              ([, c]) =>
+                c.logicalShiftGroup === r.logicalShiftGroup && (c.logicalSlotRank || 1) === (r.logicalSlotRank || 1)
+            );
+            if (!matchCanon) return null;
+            return {
+              oldTechUid: r.origTechUid,
+              newTechUid: matchCanon[0],
+              logicalShiftGroup: r.logicalShiftGroup,
+              logicalSlotRank: r.logicalSlotRank,
+              logicalSlotTotal: r.logicalSlotTotal,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+        if (restoreMapping.length > 0) {
+          const restored = applyManualRotationToSavedSchedule(state, refSch, rotEditBuilding, restoreMapping, 'future');
+          nextHistory = state.history.map((h) => (h.id === refSch.id ? restored : h));
+        }
+      }
+    }
+
+    onSaveState({ ...state, history: nextHistory, manualRotationOverrides: nextOverrides });
+    setRotModalOpen(false);
+    onNotify(`Override rotasi manual ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} direset ke otomatis.`, 'info');
   };
 
   /* --- TECH MODAL HANDLERS --- */
@@ -424,20 +820,44 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       {subTab === 'rotation' && (() => {
         const refSchedule =
           state.history.find((h) => h.weekNumber === rotNav.week && h.year === rotNav.year) || null;
+        const latestHistory =
+          state.history.length > 0
+            ? [...state.history].sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber)[0]
+            : null;
         const refEff = refSchedule ? getEffectiveAssignments(refSchedule) : [];
+        const weekOverrideMap = state.manualRotationOverrides?.[`${rotNav.year}-${rotNav.week}`] || {};
+        const cycleSummary = computeBuildingRotationCycles(state, refSchedule || latestHistory);
+        const cycleByBuilding = new Map(cycleSummary.buildings.map((b) => [b.building, b]));
+        const domCycle = cycleSummary.dominant;
 
-        const predictNextVirtual = (v?: string, rank?: number, total?: number) => {
+        const predictNextVirtual = (
+          building: string,
+          v?: string,
+          rank?: number,
+          total?: number
+        ) => {
           if (!v || v === '-') return '-';
+          const bCycle = cycleByBuilding.get(building) || domCycle;
+          if (bCycle && bCycle.slots.length > 1) {
+            const idx = bCycle.slots.findIndex(
+              (s) => s.logical === v && (s.rank === (rank || 1) || (s.total === 1 && (!rank || rank === 1)))
+            );
+            if (idx !== -1) {
+              const n = bCycle.slots.length;
+              const nextIdx = state.rotationDirection === 'backward' ? (idx + 1) % n : (idx - 1 + n) % n;
+              return bCycle.slots[nextIdx].label;
+            }
+          }
           if (state.rotationDirection === 'backward') {
             if (v === 'shift3') return 'Shift 2';
-            if (v === 'shift2') return 'Shift 1 (1)';
+            if (v === 'shift2') return domCycle && domCycle.shift1Count > 1 ? 'Shift 1 (1)' : 'Shift 1';
             if (v === 'shift1') {
               if (total && total > 1 && rank && rank < total) {
                 return `Shift 1 (${rank + 1})`;
               }
-              return 'Shift 3 / Non-Shift';
+              return domCycle?.hasNonShift ? 'Non-Shift' : 'Shift 3';
             }
-            if (v === 'nonshift') return 'Shift 3 / Non-Shift';
+            if (v === 'nonshift') return 'Shift 3';
           } else {
             if (v === 'shift1') {
               if (total && total > 1 && rank && rank > 1) {
@@ -446,29 +866,86 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               return 'Shift 2';
             }
             if (v === 'shift2') return 'Shift 3';
-            if (v === 'shift3') return 'Shift 1 (akhir) / Non-Shift';
-            if (v === 'nonshift') return 'Shift 1 / Shift 3';
+            if (v === 'shift3') {
+              if (domCycle?.hasNonShift) return 'Non-Shift';
+              return domCycle && domCycle.shift1Count > 1 ? `Shift 1 (${domCycle.shift1Count})` : 'Shift 1';
+            }
+            if (v === 'nonshift') {
+              return domCycle && domCycle.shift1Count > 1 ? `Shift 1 (${domCycle.shift1Count})` : 'Shift 1';
+            }
           }
           return '-';
         };
 
-        const getTechWeekStatus = (techUid: string) => {
+        const getTechWeekStatus = (tech: Technician) => {
+          const techUid = tech.uid;
+          const pendingOv = !refSchedule ? weekOverrideMap[techUid] : undefined;
           if (!refSchedule) {
-            return { actual: 'Belum tersimpan', virtual: '-', nextVirtual: '-', deptsText: '-', diverged: false };
+            if (pendingOv) {
+              const virt = formatLogicalSlotLabel(
+                pendingOv.logicalShiftGroup,
+                pendingOv.logicalSlotRank,
+                pendingOv.logicalSlotTotal
+              );
+              return {
+                actual: 'Belum tersimpan',
+                virtual: virt,
+                virtualRankWeight:
+                  (pendingOv.logicalShiftGroup === 'shift3'
+                    ? 0
+                    : pendingOv.logicalShiftGroup === 'shift2'
+                      ? 100
+                      : pendingOv.logicalShiftGroup === 'shift1'
+                        ? 200
+                        : 300) + (pendingOv.logicalSlotRank || 1),
+                nextVirtual:
+                  pendingOv.scope === 'this_week'
+                    ? 'Rotasi normal (Override W ini saja)'
+                    : predictNextVirtual(
+                        tech.homeBuilding,
+                        pendingOv.logicalShiftGroup,
+                        pendingOv.logicalSlotRank,
+                        pendingOv.logicalSlotTotal
+                      ),
+                deptsText: '-',
+                diverged: true,
+                overrideNote:
+                  pendingOv.scope === 'this_week' ? 'Manual (Minggu Ini)' : 'Manual (Kedepannya)',
+              };
+            }
+            return {
+              actual: 'Belum tersimpan',
+              virtual: '-',
+              virtualRankWeight: 999,
+              nextVirtual: '-',
+              deptsText: '-',
+              diverged: false,
+              overrideNote: '',
+            };
           }
           const sp = (refSchedule.specialAssignments || []).find((sa) => sa.techUid === techUid);
           if (sp?.kind === 'leave') {
             return {
               actual: `Cuti / Izin (${sp.leaveReason || 'Off'})`,
               virtual: '-',
+              virtualRankWeight: 998,
               nextVirtual: '-',
               deptsText: '-',
               diverged: false,
+              overrideNote: '',
             };
           }
           const asgs = refEff.filter((a) => a.techUid === techUid);
           if (!asgs.length) {
-            return { actual: 'Stand-by / Kosong', virtual: '-', nextVirtual: '-', deptsText: '-', diverged: false };
+            return {
+              actual: 'Stand-by / Kosong',
+              virtual: '-',
+              virtualRankWeight: 999,
+              nextVirtual: '-',
+              deptsText: '-',
+              diverged: false,
+              overrideNote: '',
+            };
           }
           const shLabels = [
             ...new Set(
@@ -507,14 +984,71 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
           const virtualLabel = inferredLogical
             ? formatLogicalSlotLabel(inferredLogical, slotRank, slotTotal)
             : '-';
+          const canon = refSchedule.canonicalRotation?.[techUid];
+          const nextVirtual = canon
+            ? `${predictNextVirtual(tech.homeBuilding, canon.logicalShiftGroup, canon.logicalSlotRank, canon.logicalSlotTotal)} (rotasi normal)`
+            : predictNextVirtual(tech.homeBuilding, inferredLogical, slotRank, slotTotal);
+          const virtualRankWeight = inferredLogical
+            ? (inferredLogical === 'shift3'
+                ? 0
+                : inferredLogical === 'shift2'
+                  ? 100
+                  : inferredLogical === 'shift1'
+                    ? 200
+                    : 300) + (slotRank || 1)
+            : 999;
+
           return {
             actual: shLabels.join(', '),
             virtual: virtualLabel,
-            nextVirtual: predictNextVirtual(inferredLogical, slotRank, slotTotal),
+            virtualRankWeight,
+            nextVirtual,
             deptsText: deptNames.join(', '),
             diverged,
+            overrideNote: canon ? 'Manual (Minggu Ini)' : '',
           };
         };
+
+        const rotRows = state.technicians
+          .filter((t) => t.isActive !== false)
+          .map((t) => ({ tech: t, status: getTechWeekStatus(t) }))
+          .sort((a, b) => {
+            if (!rotSort.col) {
+              const bCmp = a.tech.homeBuilding.localeCompare(b.tech.homeBuilding);
+              return bCmp !== 0 ? bCmp : a.tech.empId.localeCompare(b.tech.empId);
+            }
+            const mul = rotSort.dir === 'asc' ? 1 : -1;
+            switch (rotSort.col) {
+              case 'building':
+                return mul * a.tech.homeBuilding.localeCompare(b.tech.homeBuilding);
+              case 'tech':
+                return mul * a.tech.name.localeCompare(b.tech.name);
+              case 'depts':
+                return mul * a.status.deptsText.localeCompare(b.status.deptsText);
+              case 'actual':
+                return mul * a.status.actual.localeCompare(b.status.actual);
+              case 'virtual':
+                return mul * (a.status.virtualRankWeight - b.status.virtualRankWeight);
+              case 'next':
+                return mul * a.status.nextVirtual.localeCompare(b.status.nextVirtual);
+              default:
+                return 0;
+            }
+          });
+
+        const forwardSelectLabel = domCycle
+          ? `Arah Rotasi: Maju (${domCycle.forwardChain})`
+          : 'Arah Rotasi: Maju (Shift 1 → Shift 2 → Shift 3)';
+        const backwardSelectLabel = domCycle
+          ? `Arah Rotasi: Mundur (${domCycle.backwardChain})`
+          : 'Arah Rotasi: Mundur (Shift 3 → Shift 2 → Shift 1)';
+        const activeModeChain = domCycle
+          ? state.rotationDirection === 'backward'
+            ? domCycle.backwardChain
+            : domCycle.forwardChain
+          : state.rotationDirection === 'backward'
+            ? 'Shift 3 → Shift 2 → Shift 1'
+            : 'Shift 1 → Shift 2 → Shift 3';
 
         return (
           <div className="space-y-5">
@@ -522,7 +1056,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               <div>
                 <h2 className="text-base font-bold text-slate-900">Skala Prioritas, Arah &amp; Urutan Rotasi Teknisi</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Rotasi mengikuti urutan virtual minggu sebelumnya termasuk peringkat pada shift yang sama (mis. Shift 1 (1), Shift 1 (2)). Teknisi/Leader Flexible hanya mengisi kekosongan atau backup.
+                  Rotasi mengikuti urutan virtual minggu sebelumnya termasuk antrean Shift 1 dalam tanda kurung (Shift 1 (1), Shift 1 (2), dst.) sesuai jumlah teknisi terbanyak pada gedung. Teknisi/Leader Flexible hanya mengisi kekosongan atau Non-Shift.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -532,27 +1066,77 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     onSaveState({ ...state, rotationDirection: e.target.value as RotationDirection });
                     onNotify(`Arah rotasi diubah ke ${e.target.value === 'forward' ? 'Maju' : 'Mundur'}.`, 'success');
                   }}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
+                  className="max-w-md rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
                 >
-                  <option value="forward">Arah Rotasi: Maju (Shift 1 → 2 → 3)</option>
-                  <option value="backward">Arah Rotasi: Mundur (Shift 3 → 2 → 1)</option>
+                  <option value="forward">{forwardSelectLabel}</option>
+                  <option value="backward">{backwardSelectLabel}</option>
                 </select>
                 <button
                   type="button"
+                  onClick={() => openManualRotModal()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100 whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Edit Urutan Rotasi Manual
+                </button>
+                <button
+                  type="button"
                   onClick={() => setAllLocks(true)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                 >
                   Kunci Semua
                 </button>
                 <button
                   type="button"
                   onClick={() => setAllLocks(false)}
-                  className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900"
+                  className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap"
                 >
                   Buka Semua
                 </button>
               </div>
             </div>
+
+            {/* Dynamic Shift 1 Bracketed Rotation Cycle Info Box */}
+            {cycleSummary.buildings.length > 0 && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 text-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-blue-950">
+                    Keterangan Putaran Rotasi &amp; Posisi Shift 1 ( )
+                  </div>
+                  <div className="text-[11px] font-semibold text-blue-900">
+                    Mode Aktif: {state.rotationDirection === 'backward' ? 'Mundur' : 'Maju'} · Putaran Terpanjang ({domCycle?.building}):{' '}
+                    <span className="font-mono-data">{activeModeChain}</span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Angka dalam tanda kurung seperti <strong>Shift 1 (1)</strong>, <strong>Shift 1 (2)</strong>, <strong>Shift 1 (3)</strong> menunjukkan urutan antrean giliran pada Shift 1 ketika dalam satu gedung tersedia lebih banyak teknisi daripada kuota 1 slot Shift 1. Putaran tidak hanya berhenti di 3 → 2 → 1, melainkan menelusuri semua slot Shift 1 (1..n) dan Non-Shift (jika ada) sesuai jumlah teknisi di gedung tersebut sebelum berputar kembali.
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  {cycleSummary.buildings.map((bc) => {
+                    const isDom = domCycle?.building === bc.building;
+                    const chain = state.rotationDirection === 'backward' ? bc.backwardChain : bc.forwardChain;
+                    return (
+                      <div
+                        key={bc.building}
+                        className={`rounded-lg border px-3 py-2 bg-white ${
+                          isDom ? 'border-blue-300' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-0.5">
+                          <span className="font-bold text-slate-900">{bc.building}</span>
+                          <span className="text-[11px] font-mono-data text-slate-500">
+                            {bc.techCount} teknisi{isDom ? ' · Terbanyak' : ''}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono-data font-semibold text-blue-900 leading-snug">
+                          {chain}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Virtual Rotation Monitor Table */}
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
@@ -562,7 +1146,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     Posisi Rotasi Virtual Teknisi — W#{rotNav.week}/{rotNav.year}
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Menampilkan shift aktual di lapangan, urutan rotasi virtual pada shift yang sama (Shift 1 (1), Shift 1 (2), dst.), dan arah pergeseran minggu berikutnya.
+                    Menampilkan shift aktual di lapangan, urutan rotasi virtual pada shift yang sama (Shift 1 (1), Shift 1 (2), dst.), dan arah pergeseran minggu berikutnya. Klik judul kolom untuk mengurutkan.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -576,7 +1160,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     hasSavedSchedule={Boolean(refSchedule)}
                   />
                   <span className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700">
-                    Mode: {state.rotationDirection === 'backward' ? 'Mundur (3 → 2 → 1)' : 'Maju (1 → 2 → 3)'}
+                    Mode: {state.rotationDirection === 'backward' ? 'Mundur' : 'Maju'} ({activeModeChain})
                   </span>
                 </div>
               </div>
@@ -585,53 +1169,48 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-900 text-white">
-                      <th className="border border-slate-700 px-3 py-2 text-left">Gedung</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Teknisi</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Bagian Ditangani</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Shift Aktual</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Posisi Rotasi Virtual</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Arah Minggu Depan</th>
+                      <SortableTh label="Gedung" col="building" sort={rotSort} onSort={(c) => setRotSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Teknisi" col="tech" sort={rotSort} onSort={(c) => setRotSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Bagian Ditangani" col="depts" sort={rotSort} onSort={(c) => setRotSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Shift Aktual" col="actual" sort={rotSort} onSort={(c) => setRotSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Posisi Rotasi Virtual" col="virtual" sort={rotSort} onSort={(c) => setRotSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Arah Minggu Depan" col="next" sort={rotSort} onSort={(c) => setRotSort((s) => nextSort(s, c))} />
                     </tr>
                   </thead>
                   <tbody>
-                    {state.technicians
-                      .filter((t) => t.isActive !== false)
-                      .sort((a, b) => a.homeBuilding.localeCompare(b.homeBuilding) || a.empId.localeCompare(b.empId))
-                      .map((t) => {
-                        const st = getTechWeekStatus(t.uid);
-                        return (
-                          <tr key={t.uid} className="hover:bg-slate-50">
-                            <td className="border border-slate-200 px-3 py-1.5 font-semibold text-slate-700">
-                              {t.homeBuilding === 'ALL' ? 'Semua Gedung' : t.homeBuilding}
-                            </td>
-                            <td className="border border-slate-200 px-3 py-1.5">
-                              <span className="font-bold text-slate-900">{t.name}</span>{' '}
-                              <span className="font-mono-data text-[10px] text-slate-400">({t.empId})</span>
-                            </td>
-                            <td className="border border-slate-200 px-3 py-1.5 text-slate-700">{st.deptsText}</td>
-                            <td className="border border-slate-200 px-3 py-1.5 font-semibold text-blue-950">{st.actual}</td>
-                            <td className="border border-slate-200 px-3 py-1.5">
-                              {st.virtual === '-' ? (
-                                <span className="text-slate-400">-</span>
-                              ) : (
-                                <span
-                                  className={`inline-block rounded px-2 py-0.5 text-[11px] font-bold ${
-                                    st.diverged
-                                      ? 'border border-amber-300 bg-amber-50 text-amber-900'
-                                      : 'border border-slate-200 bg-slate-100 text-slate-800'
-                                  }`}
-                                >
-                                  {st.virtual}
-                                  {st.diverged ? ' (Virtual)' : ''}
-                                </span>
-                              )}
-                            </td>
-                            <td className="border border-slate-200 px-3 py-1.5 text-slate-600 font-medium">
-                              {st.nextVirtual}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                    {rotRows.map(({ tech: t, status: st }) => (
+                      <tr key={t.uid} className="hover:bg-slate-50">
+                        <td className="border border-slate-200 px-3 py-1.5 font-semibold text-slate-700">
+                          {t.homeBuilding === 'ALL' ? 'Semua Gedung' : t.homeBuilding}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-1.5">
+                          <span className="font-bold text-slate-900">{t.name}</span>{' '}
+                          <span className="font-mono-data text-[10px] text-slate-400">({t.empId})</span>
+                        </td>
+                        <td className="border border-slate-200 px-3 py-1.5 text-slate-700">{st.deptsText}</td>
+                        <td className="border border-slate-200 px-3 py-1.5 font-semibold text-blue-950">{st.actual}</td>
+                        <td className="border border-slate-200 px-3 py-1.5">
+                          {st.virtual === '-' ? (
+                            <span className="text-slate-400">-</span>
+                          ) : (
+                            <span
+                              className={`inline-block rounded px-2 py-0.5 text-[11px] font-bold ${
+                                st.diverged
+                                  ? 'border border-amber-300 bg-amber-50 text-amber-900'
+                                  : 'border border-slate-200 bg-slate-100 text-slate-800'
+                              }`}
+                            >
+                              {st.virtual}
+                              {st.diverged && !st.overrideNote ? ' (Virtual)' : ''}
+                              {st.overrideNote ? ` · ${st.overrideNote}` : ''}
+                            </span>
+                          )}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-1.5 text-slate-600 font-medium">
+                          {st.nextVirtual}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -701,7 +1280,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                             next!.isCrossBuilding === it.isCrossBuilding &&
                             next!.effectivePriority === it.effectivePriority &&
                             !next!.isFixed;
-                          const st = getTechWeekStatus(it.tech.uid);
+                          const st = getTechWeekStatus(it.tech);
 
                           return (
                             <div
@@ -889,18 +1468,51 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               <table className="w-full border-collapse text-xs bg-white">
                 <thead>
                   <tr className="bg-blue-950 text-white">
-                    <th className="border border-slate-700 px-3 py-2 text-center w-14">Aktif</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">ID</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Nama &amp; Peran</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Spesialisasi &amp; Skill</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Gedung Utama</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Mode &amp; Penempatan</th>
-                    <th className="border border-slate-700 px-3 py-2 text-left">Status W#{techNav.week}/{techNav.year}</th>
+                    <SortableTh label="Aktif" col="active" sort={techSort} onSort={(c) => setTechSort((s) => nextSort(s, c))} align="center" className="w-14" />
+                    <SortableTh label="ID" col="empId" sort={techSort} onSort={(c) => setTechSort((s) => nextSort(s, c))} />
+                    <SortableTh label="Nama & Peran" col="name" sort={techSort} onSort={(c) => setTechSort((s) => nextSort(s, c))} />
+                    <SortableTh label="Spesialisasi & Skill" col="specialty" sort={techSort} onSort={(c) => setTechSort((s) => nextSort(s, c))} />
+                    <SortableTh label="Gedung Utama" col="building" sort={techSort} onSort={(c) => setTechSort((s) => nextSort(s, c))} />
+                    <SortableTh label="Mode & Penempatan" col="mode" sort={techSort} onSort={(c) => setTechSort((s) => nextSort(s, c))} />
+                    <SortableTh label={`Status W#${techNav.week}/${techNav.year}`} col="status" sort={techSort} onSort={(c) => setTechSort((s) => nextSort(s, c))} />
                     <th className="border border-slate-700 px-3 py-2 text-center">Aksi</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredTechs.map((t) => {
+                  {[...filteredTechs]
+                    .sort((a, b) => {
+                      if (!techSort.col) return 0;
+                      const mul = techSort.dir === 'asc' ? 1 : -1;
+                      switch (techSort.col) {
+                        case 'active':
+                          return mul * (Number(a.isActive !== false) - Number(b.isActive !== false));
+                        case 'empId':
+                          return mul * a.empId.localeCompare(b.empId);
+                        case 'name':
+                          return mul * a.name.localeCompare(b.name);
+                        case 'specialty':
+                          return mul * a.specialty.localeCompare(b.specialty);
+                        case 'building':
+                          return mul * a.homeBuilding.localeCompare(b.homeBuilding);
+                        case 'mode': {
+                          const modeStr = (t: Technician) =>
+                            t.placementMode === 'flexible'
+                              ? 'Flexible'
+                              : t.placementMode === 'fixed'
+                                ? `Fix ${state.departments.find((d) => d.id === t.fixedDeptId)?.name || ''}`
+                                : `Reguler ${t.placements.map((p) => state.departments.find((d) => d.id === p.deptId)?.name || '').join(' ')}`;
+                          return mul * modeStr(a).localeCompare(modeStr(b));
+                        }
+                        case 'status': {
+                          const sA = a.isActive !== false ? getTechNavStatus(a.uid) : 'Nonaktif';
+                          const sB = b.isActive !== false ? getTechNavStatus(b.uid) : 'Nonaktif';
+                          return mul * sA.localeCompare(sB);
+                        }
+                        default:
+                          return 0;
+                      }
+                    })
+                    .map((t) => {
                     const act = t.isActive !== false;
                     return (
                       <tr key={t.uid} className={act ? 'hover:bg-slate-50' : 'bg-slate-50 opacity-60'}>
@@ -1020,125 +1632,151 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 <table className="w-full border-collapse text-xs bg-white">
                   <thead>
                     <tr className="bg-slate-900 text-white">
-                      <th className="border border-slate-700 px-3 py-2 text-left">Lokasi Gedung</th>
-                      <th className="border border-slate-700 px-3 py-2 text-center">Prioritas Gedung</th>
-                      <th className="border border-slate-700 px-3 py-2 text-center">Aktif</th>
-                      <th className="border border-slate-700 px-3 py-2 text-center">Gabung 1 Kolom</th>
-                      <th className="border border-slate-700 px-3 py-2 text-center">Teknisi/Shift</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Bagian Aktif</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Status W#{bldgNav.week}/{bldgNav.year}</th>
+                      <SortableTh label="Lokasi Gedung" col="building" sort={bldgSort} onSort={(c) => setBldgSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Prioritas Gedung" col="priority" sort={bldgSort} onSort={(c) => setBldgSort((s) => nextSort(s, c))} align="center" />
+                      <SortableTh label="Aktif" col="active" sort={bldgSort} onSort={(c) => setBldgSort((s) => nextSort(s, c))} align="center" />
+                      <SortableTh label="Gabung 1 Kolom" col="merge" sort={bldgSort} onSort={(c) => setBldgSort((s) => nextSort(s, c))} align="center" />
+                      <SortableTh label="Teknisi/Shift" col="minTech" sort={bldgSort} onSort={(c) => setBldgSort((s) => nextSort(s, c))} align="center" />
+                      <SortableTh label="Bagian Aktif" col="depts" sort={bldgSort} onSort={(c) => setBldgSort((s) => nextSort(s, c))} />
+                      <SortableTh label={`Status W#${bldgNav.week}/${bldgNav.year}`} col="status" sort={bldgSort} onSort={(c) => setBldgSort((s) => nextSort(s, c))} />
                     </tr>
                   </thead>
                   <tbody>
-                    {getBuildingGroups(state, false).map(({ building, depts }) => {
-                      const fallbackTier: PriorityTier = depts.some((d) => d.priorityTier === 'critical')
-                        ? 'critical'
-                        : depts.some((d) => d.priorityTier === 'priority')
-                          ? 'priority'
-                          : 'normal';
-                      const bs = state.buildingSettings[building] || {
-                        isActive: true,
-                        mergeSchedule: false,
-                        minTech: 1,
-                        maxTech: null,
-                        priorityTier: fallbackTier,
-                      };
-                      const bPriority: PriorityTier =
-                        bs.priorityTier === 'critical' || bs.priorityTier === 'priority' || bs.priorityTier === 'normal'
-                          ? bs.priorityTier
-                          : fallbackTier;
-                      const deptIds = new Set(depts.map((d) => d.id));
-                      const assignedTechs = bldgWeekSch
-                        ? new Set(bldgWeekEff.filter((a) => a.buildingName === building || deptIds.has(a.deptId)).map((a) => a.techUid)).size
-                        : 0;
-                      const activeShiftsCount = bldgWeekSch
-                        ? new Set(depts.flatMap((d) => bldgWeekSch.deptSelections[d.id] || [])).size
-                        : 0;
-
-                      return (
-                        <tr key={building}>
-                          <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{building}</td>
-                          <td className="border border-slate-200 px-3 py-2 text-center">
-                            <select
-                              value={bPriority}
-                              onChange={(e) =>
-                                onSaveState({
-                                  ...state,
-                                  buildingSettings: {
-                                    ...state.buildingSettings,
-                                    [building]: { ...bs, priorityTier: e.target.value as PriorityTier },
-                                  },
-                                })
-                              }
-                              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
-                            >
-                              <option value="critical">Kritis</option>
-                              <option value="priority">Prioritas</option>
-                              <option value="normal">Reguler</option>
-                            </select>
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-center">
-                            <input
-                              type="checkbox"
-                              checked={bs.isActive !== false}
-                              onChange={(e) =>
-                                onSaveState({
-                                  ...state,
-                                  buildingSettings: {
-                                    ...state.buildingSettings,
-                                    [building]: { ...bs, isActive: e.target.checked },
-                                  },
-                                })
-                              }
-                              className="h-4 w-4 accent-emerald-600"
-                            />
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-center">
-                            <input
-                              type="checkbox"
-                              checked={bs.mergeSchedule}
-                              onChange={(e) =>
-                                onSaveState({
-                                  ...state,
-                                  buildingSettings: {
-                                    ...state.buildingSettings,
-                                    [building]: { ...bs, mergeSchedule: e.target.checked },
-                                  },
-                                })
-                              }
-                              className="h-4 w-4 accent-blue-700"
-                            />
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-center">
-                            <input
-                              type="number"
-                              min={1}
-                              placeholder="1"
-                              value={bs.minTech === null ? '' : bs.minTech}
-                              onChange={(e) => {
-                                const v = e.target.value === '' ? null : Math.max(1, parseInt(e.target.value, 10) || 1);
-                                onSaveState({
-                                  ...state,
-                                  buildingSettings: {
-                                    ...state.buildingSettings,
-                                    [building]: { ...bs, minTech: v, maxTech: null },
-                                  },
-                                });
-                              }}
-                              className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-data"
-                            />
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-slate-700">
-                            {depts.filter((d) => d.isActive !== false).map((d) => d.name).join(' · ') || '-'}
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-[11px] font-medium text-blue-950">
-                            {!bldgWeekSch
-                              ? 'Belum tersimpan'
-                              : `${activeShiftsCount} shift aktif · ${assignedTechs} teknisi`}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {getBuildingGroups(state, false)
+                      .map(({ building, depts }) => {
+                        const fallbackTier: PriorityTier = depts.some((d) => d.priorityTier === 'critical')
+                          ? 'critical'
+                          : depts.some((d) => d.priorityTier === 'priority')
+                            ? 'priority'
+                            : 'normal';
+                        const bs = state.buildingSettings[building] || {
+                          isActive: true,
+                          mergeSchedule: false,
+                          minTech: 1,
+                          maxTech: null,
+                          priorityTier: fallbackTier,
+                        };
+                        const bPriority: PriorityTier =
+                          bs.priorityTier === 'critical' || bs.priorityTier === 'priority' || bs.priorityTier === 'normal'
+                            ? bs.priorityTier
+                            : fallbackTier;
+                        const deptIds = new Set(depts.map((d) => d.id));
+                        const assignedTechs = bldgWeekSch
+                          ? new Set(bldgWeekEff.filter((a) => a.buildingName === building || deptIds.has(a.deptId)).map((a) => a.techUid)).size
+                          : 0;
+                        const activeShiftsCount = bldgWeekSch
+                          ? new Set(depts.flatMap((d) => bldgWeekSch.deptSelections[d.id] || [])).size
+                          : 0;
+                        const activeDeptText = depts.filter((d) => d.isActive !== false).map((d) => d.name).join(' · ') || '-';
+                        return { building, depts, bs, bPriority, assignedTechs, activeShiftsCount, activeDeptText };
+                      })
+                      .sort((a, b) => {
+                        if (!bldgSort.col) return 0;
+                        const mul = bldgSort.dir === 'asc' ? 1 : -1;
+                        switch (bldgSort.col) {
+                          case 'building':
+                            return mul * a.building.localeCompare(b.building);
+                          case 'priority':
+                            return mul * (priorityTierWeight(a.bPriority) - priorityTierWeight(b.bPriority));
+                          case 'active':
+                            return mul * (Number(a.bs.isActive !== false) - Number(b.bs.isActive !== false));
+                          case 'merge':
+                            return mul * (Number(a.bs.mergeSchedule) - Number(b.bs.mergeSchedule));
+                          case 'minTech':
+                            return mul * ((a.bs.minTech ?? 1) - (b.bs.minTech ?? 1));
+                          case 'depts':
+                            return mul * a.activeDeptText.localeCompare(b.activeDeptText);
+                          case 'status':
+                            return mul * (a.assignedTechs - b.assignedTechs || a.activeShiftsCount - b.activeShiftsCount);
+                          default:
+                            return 0;
+                        }
+                      })
+                      .map(({ building, bs, bPriority, assignedTechs, activeShiftsCount, activeDeptText }) => {
+                        return (
+                          <tr key={building}>
+                            <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{building}</td>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
+                              <select
+                                value={bPriority}
+                                onChange={(e) =>
+                                  onSaveState({
+                                    ...state,
+                                    buildingSettings: {
+                                      ...state.buildingSettings,
+                                      [building]: { ...bs, priorityTier: e.target.value as PriorityTier },
+                                    },
+                                  })
+                                }
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                              >
+                                <option value="critical">Kritis</option>
+                                <option value="priority">Prioritas</option>
+                                <option value="normal">Reguler</option>
+                              </select>
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={bs.isActive !== false}
+                                onChange={(e) =>
+                                  onSaveState({
+                                    ...state,
+                                    buildingSettings: {
+                                      ...state.buildingSettings,
+                                      [building]: { ...bs, isActive: e.target.checked },
+                                    },
+                                  })
+                                }
+                                className="h-4 w-4 accent-emerald-600"
+                              />
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={bs.mergeSchedule}
+                                onChange={(e) =>
+                                  onSaveState({
+                                    ...state,
+                                    buildingSettings: {
+                                      ...state.buildingSettings,
+                                      [building]: { ...bs, mergeSchedule: e.target.checked },
+                                    },
+                                  })
+                                }
+                                className="h-4 w-4 accent-blue-700"
+                              />
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
+                              <input
+                                type="number"
+                                min={1}
+                                placeholder="1"
+                                value={bs.minTech === null ? '' : bs.minTech}
+                                onChange={(e) => {
+                                  const v = e.target.value === '' ? null : Math.max(1, parseInt(e.target.value, 10) || 1);
+                                  onSaveState({
+                                    ...state,
+                                    buildingSettings: {
+                                      ...state.buildingSettings,
+                                      [building]: { ...bs, minTech: v, maxTech: null },
+                                    },
+                                  });
+                                }}
+                                className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-data"
+                              />
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-slate-700">
+                              {activeDeptText}
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-[11px] font-medium text-blue-950">
+                              {!bldgWeekSch
+                                ? 'Belum tersimpan'
+                                : `${activeShiftsCount} shift aktif · ${assignedTechs} teknisi`}
+                            </td>
+                          </tr>
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
@@ -1177,139 +1815,165 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 <table className="w-full border-collapse text-xs bg-white">
                   <thead>
                     <tr className="bg-blue-950 text-white">
-                      <th className="border border-slate-700 px-3 py-2 text-center w-14">Aktif</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Gedung</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Bagian Produksi</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Tingkat Prioritas</th>
-                      <th className="border border-slate-700 px-3 py-2 text-center">Fix Non-Rotasi</th>
-                      <th className="border border-slate-700 px-3 py-2 text-center">Independen Teknisi</th>
-                      <th className="border border-slate-700 px-3 py-2 text-left">Status W#{deptNav.week}/{deptNav.year}</th>
+                      <SortableTh label="Aktif" col="active" sort={deptSort} onSort={(c) => setDeptSort((s) => nextSort(s, c))} align="center" className="w-14" />
+                      <SortableTh label="Gedung" col="building" sort={deptSort} onSort={(c) => setDeptSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Bagian Produksi" col="name" sort={deptSort} onSort={(c) => setDeptSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Tingkat Prioritas" col="priority" sort={deptSort} onSort={(c) => setDeptSort((s) => nextSort(s, c))} />
+                      <SortableTh label="Fix Non-Rotasi" col="fixed" sort={deptSort} onSort={(c) => setDeptSort((s) => nextSort(s, c))} align="center" />
+                      <SortableTh label="Independen Teknisi" col="indep" sort={deptSort} onSort={(c) => setDeptSort((s) => nextSort(s, c))} align="center" />
+                      <SortableTh label={`Status W#${deptNav.week}/${deptNav.year}`} col="status" sort={deptSort} onSort={(c) => setDeptSort((s) => nextSort(s, c))} />
                       <th className="border border-slate-700 px-3 py-2 text-center">Aksi</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {getDepartmentsGroupedOrder(state, false).map((d) => {
-                      const selShifts = deptWeekSch ? deptWeekSch.deptSelections[d.id] || [] : [];
-                      const asgCount = deptWeekSch
-                        ? new Set(deptWeekEff.filter((a) => a.deptId === d.id).map((a) => a.techUid)).size
-                        : 0;
-                      const shiftCodes = selShifts
-                        .map((sid) => state.shifts.find((s) => s.id === sid)?.code || '?')
-                        .join(', ');
-
-                      return (
-                        <tr key={d.id} className={d.isActive ? '' : 'opacity-60 bg-slate-50'}>
-                          <td className="border border-slate-200 px-3 py-2 text-center">
-                            <input
-                              type="checkbox"
-                              checked={d.isActive !== false}
-                              onChange={(e) =>
-                                onSaveState({
-                                  ...state,
-                                  departments: state.departments.map((x) =>
-                                    x.id === d.id ? { ...x, isActive: e.target.checked } : x
-                                  ),
-                                })
-                              }
-                              className="h-4 w-4 accent-emerald-600"
-                            />
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 font-semibold">{d.building}</td>
-                          <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{d.name}</td>
-                          <td className="border border-slate-200 px-3 py-2">
-                            <select
-                              value={d.priorityTier}
-                              onChange={(e) =>
-                                onSaveState({
-                                  ...state,
-                                  departments: state.departments.map((x) =>
-                                    x.id === d.id ? { ...x, priorityTier: e.target.value as PriorityTier } : x
-                                  ),
-                                })
-                              }
-                              className={`rounded border px-2 py-1 text-xs font-semibold ${
-                                d.priorityTier === 'critical'
-                                  ? 'border-amber-400 bg-amber-50 text-amber-900'
-                                  : d.priorityTier === 'priority'
-                                  ? 'border-blue-300 bg-blue-50 text-blue-900'
-                                  : 'border-slate-300 bg-white text-slate-700'
-                              }`}
-                            >
-                              <option value="critical">Prioritas Kritis (Wajib Terisi)</option>
-                              <option value="priority">Prioritas Tinggi</option>
-                              <option value="normal">Reguler</option>
-                            </select>
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-center">
-                            <input
-                              type="checkbox"
-                              checked={d.isFixedNoRotation}
-                              onChange={(e) =>
-                                onSaveState({
-                                  ...state,
-                                  departments: state.departments.map((x) =>
-                                    x.id === d.id ? { ...x, isFixedNoRotation: e.target.checked } : x
-                                  ),
-                                })
-                              }
-                              className="h-4 w-4 accent-violet-700"
-                            />
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-center">
-                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    {getDepartmentsGroupedOrder(state, false)
+                      .map((d) => {
+                        const selShifts = deptWeekSch ? deptWeekSch.deptSelections[d.id] || [] : [];
+                        const asgCount = deptWeekSch
+                          ? new Set(deptWeekEff.filter((a) => a.deptId === d.id).map((a) => a.techUid)).size
+                          : 0;
+                        const shiftCodes = selShifts
+                          .map((sid) => state.shifts.find((s) => s.id === sid)?.code || '?')
+                          .join(', ');
+                        const statusText = !deptWeekSch
+                          ? 'Belum tersimpan'
+                          : selShifts.length === 0 && asgCount === 0
+                            ? 'Off / Kosong'
+                            : `${shiftCodes || '-'} · ${asgCount} teknisi`;
+                        return { d, asgCount, statusText };
+                      })
+                      .sort((a, b) => {
+                        if (!deptSort.col) return 0;
+                        const mul = deptSort.dir === 'asc' ? 1 : -1;
+                        switch (deptSort.col) {
+                          case 'active':
+                            return mul * (Number(a.d.isActive !== false) - Number(b.d.isActive !== false));
+                          case 'building':
+                            return mul * a.d.building.localeCompare(b.d.building);
+                          case 'name':
+                            return mul * a.d.name.localeCompare(b.d.name);
+                          case 'priority':
+                            return mul * (priorityTierWeight(a.d.priorityTier) - priorityTierWeight(b.d.priorityTier));
+                          case 'fixed':
+                            return mul * (Number(Boolean(a.d.isFixedNoRotation)) - Number(Boolean(b.d.isFixedNoRotation)));
+                          case 'indep':
+                            return mul * (Number(Boolean(a.d.isIndependentTech)) - Number(Boolean(b.d.isIndependentTech)));
+                          case 'status':
+                            return mul * a.statusText.localeCompare(b.statusText);
+                          default:
+                            return 0;
+                        }
+                      })
+                      .map(({ d, statusText }) => {
+                        return (
+                          <tr key={d.id} className={d.isActive ? '' : 'opacity-60 bg-slate-50'}>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
                               <input
                                 type="checkbox"
-                                checked={Boolean(d.isIndependentTech)}
+                                checked={d.isActive !== false}
                                 onChange={(e) =>
                                   onSaveState({
                                     ...state,
                                     departments: state.departments.map((x) =>
-                                      x.id === d.id ? { ...x, isIndependentTech: e.target.checked } : x
+                                      x.id === d.id ? { ...x, isActive: e.target.checked } : x
                                     ),
                                   })
                                 }
-                                className="h-4 w-4 accent-blue-700"
+                                className="h-4 w-4 accent-emerald-600"
                               />
-                              <span className="text-[11px] font-semibold text-slate-600">
-                                {d.isIndependentTech ? 'Khusus (Non-Rangkap)' : 'Bisa Rangkap'}
-                              </span>
-                            </label>
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-[11px] font-medium text-blue-950">
-                            {!deptWeekSch
-                              ? 'Belum tersimpan'
-                              : selShifts.length === 0 && asgCount === 0
-                              ? 'Off / Kosong'
-                              : `${shiftCodes || '-'} · ${asgCount} teknisi`}
-                          </td>
-                          <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => openDeptModal(d)}
-                              className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 mr-1"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (getDeptTechPlacementsSorted(d.id, state).length > 0) {
-                                  onNotify('Kosongkan dulu penempatan teknisi di bagian ini.', 'error');
-                                  return;
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 font-semibold">{d.building}</td>
+                            <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950">{d.name}</td>
+                            <td className="border border-slate-200 px-3 py-2">
+                              <select
+                                value={d.priorityTier}
+                                onChange={(e) =>
+                                  onSaveState({
+                                    ...state,
+                                    departments: state.departments.map((x) =>
+                                      x.id === d.id ? { ...x, priorityTier: e.target.value as PriorityTier } : x
+                                    ),
+                                  })
                                 }
-                                onSaveState({
-                                  ...state,
-                                  departments: state.departments.filter((x) => x.id !== d.id),
-                                });
-                              }}
-                              className="rounded p-1 text-red-600 hover:bg-red-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5 inline" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                                className={`rounded border px-2 py-1 text-xs font-semibold ${
+                                  d.priorityTier === 'critical'
+                                    ? 'border-amber-400 bg-amber-50 text-amber-900'
+                                    : d.priorityTier === 'priority'
+                                    ? 'border-blue-300 bg-blue-50 text-blue-900'
+                                    : 'border-slate-300 bg-white text-slate-700'
+                                }`}
+                              >
+                                <option value="critical">Prioritas Kritis (Wajib Terisi)</option>
+                                <option value="priority">Prioritas Tinggi</option>
+                                <option value="normal">Reguler</option>
+                              </select>
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={d.isFixedNoRotation}
+                                onChange={(e) =>
+                                  onSaveState({
+                                    ...state,
+                                    departments: state.departments.map((x) =>
+                                      x.id === d.id ? { ...x, isFixedNoRotation: e.target.checked } : x
+                                    ),
+                                  })
+                                }
+                                className="h-4 w-4 accent-violet-700"
+                              />
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(d.isIndependentTech)}
+                                  onChange={(e) =>
+                                    onSaveState({
+                                      ...state,
+                                      departments: state.departments.map((x) =>
+                                        x.id === d.id ? { ...x, isIndependentTech: e.target.checked } : x
+                                      ),
+                                    })
+                                  }
+                                  className="h-4 w-4 accent-blue-700"
+                                />
+                                <span className="text-[11px] font-semibold text-slate-600">
+                                  {d.isIndependentTech ? 'Khusus (Non-Rangkap)' : 'Bisa Rangkap'}
+                                </span>
+                              </label>
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-[11px] font-medium text-blue-950">
+                              {statusText}
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openDeptModal(d)}
+                                className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 mr-1"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (getDeptTechPlacementsSorted(d.id, state).length > 0) {
+                                    onNotify('Kosongkan dulu penempatan teknisi di bagian ini.', 'error');
+                                    return;
+                                  }
+                                  onSaveState({
+                                    ...state,
+                                    departments: state.departments.filter((x) => x.id !== d.id),
+                                  });
+                                }}
+                                className="rounded p-1 text-red-600 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5 inline" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
@@ -1959,6 +2623,193 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             <label className="block font-semibold text-slate-600 mb-1">Warna Label</label>
             <input type="color" value={sColor} onChange={(e) => setSColor(e.target.value)} className="h-9 w-full rounded-lg border border-slate-300 p-1" />
           </div>
+        </div>
+      </Modal>
+
+      {/* MODAL: MANUAL ROTATION EDITOR */}
+      <Modal
+        open={rotModalOpen}
+        onClose={() => setRotModalOpen(false)}
+        title={`Edit Urutan Rotasi Manual — W#${rotNav.week}/${rotNav.year}`}
+        size="lg"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleResetManualRotation}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset ke Urutan Otomatis
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRotModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={!rotEditRows.length}
+                onClick={handleSaveManualRotation}
+                className="rounded-lg bg-blue-800 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-40"
+              >
+                Simpan Perubahan Rotasi
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div className="flex items-center gap-2">
+              <label className="font-semibold text-slate-600">Pilih Gedung:</label>
+              <select
+                value={rotEditBuilding}
+                onChange={(e) => {
+                  const bn = e.target.value;
+                  const { rows, initialScope } = buildManualRowsForBuilding(bn);
+                  setRotEditBuilding(bn);
+                  setRotEditScope(initialScope);
+                  setRotEditRows(rows);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900"
+              >
+                {buildings.map((bn) => (
+                  <option key={bn} value={bn}>
+                    {bn}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="text-[11px] font-medium text-slate-600">
+              {state.history.some((h) => h.weekNumber === rotNav.week && h.year === rotNav.year)
+                ? `Mengedit jadwal tersimpan W#${rotNav.week}/${rotNav.year}`
+                : `Menyiapkan urutan awal sebelum jadwal W#${rotNav.week}/${rotNav.year} dibuat di Dashboard`}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label
+              className={`flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition-colors ${
+                rotEditScope === 'this_week'
+                  ? 'border-blue-500 bg-blue-50/70'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <input
+                type="radio"
+                name="rotScope"
+                checked={rotEditScope === 'this_week'}
+                onChange={() => setRotEditScope('this_week')}
+                className="mt-0.5 accent-blue-800"
+              />
+              <div>
+                <div className="font-bold text-slate-900">Khusus Minggu Ini (W#{rotNav.week}/{rotNav.year})</div>
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  Hanya mengubah penempatan pada minggu ini. Minggu berikutnya otomatis melanjutkan rotasi normal sebelum perubahan.
+                </div>
+              </div>
+            </label>
+
+            <label
+              className={`flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition-colors ${
+                rotEditScope === 'future'
+                  ? 'border-emerald-600 bg-emerald-50/70'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <input
+                type="radio"
+                name="rotScope"
+                checked={rotEditScope === 'future'}
+                onChange={() => setRotEditScope('future')}
+                className="mt-0.5 accent-emerald-700"
+              />
+              <div>
+                <div className="font-bold text-slate-900">Terapkan untuk Kedepannya</div>
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  Urutan baru ini dijadikan acuan resmi sehingga penyusunan jadwal otomatis minggu-minggu berikutnya langsung berputar dari urutan ini.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          {rotEditRows.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 py-6 text-center text-slate-500">
+              Tidak ada teknisi reguler aktif yang berotasi pada {rotEditBuilding} untuk minggu ini.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full border-collapse text-xs bg-white">
+                <thead>
+                  <tr className="bg-slate-900 text-white">
+                    <th className="border border-slate-700 px-3 py-2 text-center w-12">No</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">Posisi Rotasi</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">Slot Lapangan</th>
+                    <th className="border border-slate-700 px-3 py-2 text-left">Teknisi Bertugas</th>
+                    <th className="border border-slate-700 px-3 py-2 text-center w-24">Geser</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rotEditRows.map((row, idx) => {
+                    const techOptions = rotEditRows
+                      .map((r) => state.technicians.find((t) => t.uid === r.origTechUid))
+                      .filter((t): t is Technician => Boolean(t));
+
+                    return (
+                      <tr key={row.slotKey} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'}>
+                        <td className="border border-slate-200 px-3 py-2 text-center font-mono-data font-bold text-slate-600">
+                          {idx + 1}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 font-bold text-blue-950 whitespace-nowrap">
+                          {row.slotLabel}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 text-[11px] text-slate-600">
+                          {row.physicalInfo}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2">
+                          <select
+                            value={row.selectedTechUid}
+                            onChange={(e) => handleSelectTechInRotRow(idx, e.target.value)}
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900"
+                          >
+                            {techOptions.map((t) => (
+                              <option key={t.uid} value={t.uid}>
+                                {t.empId} — {t.name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveTechInRotRows(idx, -1)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-[10px] font-bold mr-1 hover:bg-slate-100 disabled:opacity-30"
+                            title="Naikkan ke slot di atas"
+                          >
+                            ▲
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === rotEditRows.length - 1}
+                            onClick={() => handleMoveTechInRotRows(idx, 1)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-[10px] font-bold hover:bg-slate-100 disabled:opacity-30"
+                            title="Turunkan ke slot di bawah"
+                          >
+                            ▼
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </Modal>
     </div>

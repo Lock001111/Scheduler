@@ -2,6 +2,7 @@ import type {
   AppState,
   Department,
   EffectiveAssignment,
+  ManualRotationSlotEntry,
   PriorityTier,
   ScheduleAssignment,
   ScheduleRecord,
@@ -438,6 +439,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
   const prevTechLogicalMap = new Map<string, 'shift1' | 'shift2' | 'shift3' | 'nonshift'>();
   const prevTechLogicalRankMap = new Map<string, { logical: 'shift1' | 'shift2' | 'shift3' | 'nonshift'; rank: number; total: number }>();
   const prevTechDeptMap = new Map<string, string[]>();
+  const scheduleCanonicalRotation: NonNullable<ScheduleRecord['canonicalRotation']> = {};
 
   const inferLogicalGroup = (sh?: ShiftDefinition | null): 'shift1' | 'shift2' | 'shift3' | 'nonshift' | undefined => {
     if (!sh) return undefined;
@@ -453,7 +455,15 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
     if (!arr.includes(a.deptId)) arr.push(a.deptId);
     prevTechDeptMap.set(a.techUid, arr);
 
-    if (a.logicalShiftGroup && !prevTechLogicalMap.has(a.techUid)) {
+    const canonical = prevSchedule?.canonicalRotation?.[a.techUid];
+    if (canonical && !prevTechLogicalMap.has(a.techUid)) {
+      prevTechLogicalMap.set(a.techUid, canonical.logicalShiftGroup);
+      prevTechLogicalRankMap.set(a.techUid, {
+        logical: canonical.logicalShiftGroup,
+        rank: canonical.logicalSlotRank || 1,
+        total: canonical.logicalSlotTotal || 1,
+      });
+    } else if (a.logicalShiftGroup && !prevTechLogicalMap.has(a.techUid)) {
       prevTechLogicalMap.set(a.techUid, a.logicalShiftGroup);
       prevTechLogicalRankMap.set(a.techUid, {
         logical: a.logicalShiftGroup,
@@ -974,7 +984,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
       return base + rank;
     };
 
-    let orderedTechSlots: { tech: Technician; targetLogical: LogicalSlot; rank: number; total: number }[];
+    let autoOrderedTechSlots: { tech: Technician; targetLogical: LogicalSlot; rank: number; total: number }[];
     if (prevSchedule && bgPool.some((it) => prevTechLogicalRankMap.has(it.tech.uid))) {
       const ringSorted = [...bgPool].sort((a, b) => {
         const ra = prevTechLogicalRankMap.get(a.tech.uid);
@@ -984,16 +994,71 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
         if (sa !== sb) return sa - sb;
         return a.tech.empId.localeCompare(b.tech.empId);
       });
-      orderedTechSlots = ringSorted.map((item, idx) => {
+      autoOrderedTechSlots = ringSorted.map((item, idx) => {
         const nextIdx = rotDir === 'backward' ? (idx + 1) % N : (idx - 1 + N) % N;
         const slot = slotQueue[nextIdx] || slotQueue[0];
         return { tech: item.tech, targetLogical: slot.logical, rank: slot.rank, total: slot.total };
       });
     } else {
-      orderedTechSlots = bgPool.map((item, idx) => {
+      autoOrderedTechSlots = bgPool.map((item, idx) => {
         const slot = slotQueue[idx % slotQueue.length];
         return { tech: item.tech, targetLogical: slot.logical, rank: slot.rank, total: slot.total };
       });
+    }
+
+    let orderedTechSlots = autoOrderedTechSlots;
+    const weekOverrides = stateRef.manualRotationOverrides?.[`${year}-${wk}`];
+    if (weekOverrides) {
+      const relevantEntries = bgPool
+        .map((it) => ({ tech: it.tech, ov: weekOverrides[it.tech.uid] }))
+        .filter((x): x is { tech: Technician; ov: ManualRotationSlotEntry } => Boolean(x.ov && x.ov.building === bg.building));
+
+      if (relevantEntries.length > 0) {
+        const hasThisWeekOnly = relevantEntries.some((x) => x.ov.scope === 'this_week');
+        if (hasThisWeekOnly) {
+          autoOrderedTechSlots.forEach((item) => {
+            scheduleCanonicalRotation[item.tech.uid] = {
+              logicalShiftGroup: item.targetLogical,
+              logicalSlotRank: item.rank,
+              logicalSlotTotal: item.total,
+            };
+          });
+        }
+
+        const remainingSlotIndices = new Set(slotQueue.map((_, i) => i));
+        const assignedBySlotIdx = new Map<number, Technician>();
+
+        relevantEntries.forEach(({ tech, ov }) => {
+          let matchIdx = slotQueue.findIndex(
+            (s, i) => remainingSlotIndices.has(i) && s.logical === ov.logicalShiftGroup && s.rank === ov.logicalSlotRank
+          );
+          if (matchIdx === -1) {
+            matchIdx = slotQueue.findIndex((s, i) => remainingSlotIndices.has(i) && s.logical === ov.logicalShiftGroup);
+          }
+          if (matchIdx !== -1) {
+            remainingSlotIndices.delete(matchIdx);
+            assignedBySlotIdx.set(matchIdx, tech);
+          }
+        });
+
+        const assignedTechUids = new Set([...assignedBySlotIdx.values()].map((t) => t.uid));
+        const leftoverTechs = autoOrderedTechSlots
+          .map((x) => x.tech)
+          .filter((t) => !assignedTechUids.has(t.uid));
+        const leftoverSlotIndices = [...remainingSlotIndices].sort((a, b) => a - b);
+
+        leftoverSlotIndices.forEach((sIdx, i) => {
+          const t = leftoverTechs[i];
+          if (t) assignedBySlotIdx.set(sIdx, t);
+        });
+
+        orderedTechSlots = slotQueue
+          .map((slot, sIdx) => {
+            const tech = assignedBySlotIdx.get(sIdx);
+            return tech ? { tech, targetLogical: slot.logical, rank: slot.rank, total: slot.total } : null;
+          })
+          .filter((x): x is { tech: Technician; targetLogical: LogicalSlot; rank: number; total: number } => Boolean(x));
+      }
     }
 
     // Assign each technician their physical active shiftId in priority order: Shift 3 -> Shift 2 -> Shift 1 -> Non-Shift
@@ -1958,7 +2023,280 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
     manualNotes: params.manualNotes ? JSON.parse(JSON.stringify(params.manualNotes)) : {},
     createdAt: new Date().toISOString(),
     warnings,
+    ...(Object.keys(scheduleCanonicalRotation).length > 0 ? { canonicalRotation: scheduleCanonicalRotation } : {}),
   };
+}
+
+export interface RotationSlotDescriptor {
+  logical: 'shift1' | 'shift2' | 'shift3' | 'nonshift';
+  rank: number;
+  total: number;
+  label: string;
+}
+
+export interface BuildingRotationCycleInfo {
+  building: string;
+  techCount: number;
+  shift1Count: number;
+  hasNonShift: boolean;
+  slots: RotationSlotDescriptor[];
+  backwardChain: string;
+  forwardChain: string;
+}
+
+export function computeBuildingRotationCycles(
+  sr: AppState,
+  refSchedule?: ScheduleRecord | null
+): {
+  buildings: BuildingRotationCycleInfo[];
+  dominant: BuildingRotationCycleInfo | null;
+} {
+  const bGroups = getBuildingGroups(sr, true);
+  const infos: BuildingRotationCycleInfo[] = [];
+
+  bGroups.forEach(({ building, depts }) => {
+    const activeTechs = new Set<string>();
+    depts.forEach((d) => {
+      getDeptTechPlacementsSorted(d.id, sr, true).forEach((it) => {
+        if (!it.isCrossBuilding && !it.isFixed && it.tech.placementMode === 'regular') {
+          activeTechs.add(it.tech.uid);
+        }
+      });
+    });
+    const N = activeTechs.size;
+    if (N === 0) return;
+
+    const deptIds = new Set(depts.map((d) => d.id));
+    let slots: RotationSlotDescriptor[] = [];
+
+    if (refSchedule) {
+      const seenTechSlot = new Map<string, { logical: 'shift1' | 'shift2' | 'shift3' | 'nonshift'; rank: number; total: number }>();
+      getEffectiveAssignments(refSchedule).forEach((a) => {
+        if (a.isSpecial || a.isFixed || a.isFlexible) return;
+        if (!(a.buildingName === building || deptIds.has(a.deptId))) return;
+        if (!activeTechs.has(a.techUid) || !a.logicalShiftGroup) return;
+        if (!seenTechSlot.has(a.techUid)) {
+          seenTechSlot.set(a.techUid, {
+            logical: a.logicalShiftGroup,
+            rank: a.logicalSlotRank || 1,
+            total: a.logicalSlotTotal || 1,
+          });
+        }
+      });
+      if (seenTechSlot.size === N) {
+        const ringRank = (l: string, r: number) =>
+          (l === 'shift3' ? 0 : l === 'shift2' ? 100 : l === 'shift1' ? 200 : 300) + r;
+        const rawSlots = [...seenTechSlot.values()].sort(
+          (a, b) => ringRank(a.logical, a.rank) - ringRank(b.logical, b.rank)
+        );
+        const s1Total = rawSlots.filter((x) => x.logical === 'shift1').length;
+        const counts: Record<string, number> = { shift3: 0, shift2: 0, shift1: 0, nonshift: 0 };
+        const totals: Record<string, number> = { shift3: 0, shift2: 0, shift1: 0, nonshift: 0 };
+        rawSlots.forEach((x) => {
+          totals[x.logical] = (totals[x.logical] || 0) + 1;
+        });
+        slots = rawSlots.map((x) => {
+          counts[x.logical] = (counts[x.logical] || 0) + 1;
+          const total = x.logical === 'shift1' ? s1Total : totals[x.logical];
+          const rank = counts[x.logical];
+          return {
+            logical: x.logical,
+            rank,
+            total,
+            label: formatLogicalSlotLabel(x.logical, rank, total),
+          };
+        });
+      }
+    }
+
+    if (slots.length === 0) {
+      const bMM = getBuildingMinMax(building, sr);
+      const quota = Math.max(1, bMM.min || 1);
+      const fixedCountInBg = (grpMatch: (sh: ShiftDefinition) => boolean) =>
+        sr.technicians.filter((t) => {
+          if (t.isActive === false || t.placementMode !== 'fixed') return false;
+          const fd = depts.find((d) => d.id === t.fixedDeptId);
+          if (!fd || fd.isIndependentTech) return false;
+          const sh = sr.shifts.find((s) => s.id === t.fixedShiftId);
+          return sh ? grpMatch(sh) : false;
+        }).length;
+
+      const s1Quota = Math.max(0, quota - fixedCountInBg(isShift1Obj));
+      const s2Quota = Math.max(0, quota - fixedCountInBg(isShift2Obj));
+      const s3Quota = Math.max(0, quota - fixedCountInBg(isShift3Obj));
+      const indepCount = depts.filter((d) => Boolean(d.isIndependentTech)).length;
+      const nonIndepCount = depts.filter((d) => !d.isIndependentTech).length;
+      const extraIndep = nonIndepCount > 0 || fixedCountInBg(isShift1Obj) > 0 ? indepCount : Math.max(0, indepCount - s1Quota);
+
+      const s3List: 'shift3'[] = [];
+      const s2List: 'shift2'[] = [];
+      const s1List: 'shift1'[] = [];
+      const nsList: 'nonshift'[] = [];
+      let rem = N;
+
+      if (s1Quota > 0 && rem > 0) {
+        s1List.push('shift1');
+        rem--;
+      }
+      for (let i = 0; i < s3Quota && rem > 0; i++) {
+        s3List.push('shift3');
+        rem--;
+      }
+      for (let i = 0; i < s2Quota && rem > 0; i++) {
+        s2List.push('shift2');
+        rem--;
+      }
+      while (s1List.length < s1Quota && rem > 0) {
+        s1List.push('shift1');
+        rem--;
+      }
+      for (let i = 0; i < extraIndep && rem > 0; i++) {
+        s1List.push('shift1');
+        rem--;
+      }
+      while (rem > 0) {
+        nsList.push('nonshift');
+        rem--;
+      }
+
+      const raw = [...s3List, ...s2List, ...s1List, ...nsList];
+      const totals: Record<string, number> = { shift3: s3List.length, shift2: s2List.length, shift1: s1List.length, nonshift: nsList.length };
+      const seen: Record<string, number> = { shift3: 0, shift2: 0, shift1: 0, nonshift: 0 };
+      slots = raw.map((logical) => {
+        seen[logical]++;
+        return {
+          logical,
+          rank: seen[logical],
+          total: totals[logical],
+          label: formatLogicalSlotLabel(logical, seen[logical], totals[logical]),
+        };
+      });
+    }
+
+    const labels = slots.map((s) => s.label);
+    const revLabels = [...labels].reverse();
+    const backwardChain = labels.length > 1 ? `${labels.join(' → ')} → ${labels[0]}` : labels[0] || '-';
+    const forwardChain =
+      revLabels.length > 1 ? `${revLabels.join(' → ')} → ${revLabels[0]}` : revLabels[0] || '-';
+
+    infos.push({
+      building,
+      techCount: N,
+      shift1Count: slots.filter((s) => s.logical === 'shift1').length,
+      hasNonShift: slots.some((s) => s.logical === 'nonshift'),
+      slots,
+      backwardChain,
+      forwardChain,
+    });
+  });
+
+  const dominant =
+    infos.length > 0
+      ? [...infos].sort((a, b) => b.techCount - a.techCount || b.shift1Count - a.shift1Count)[0]
+      : null;
+
+  return { buildings: infos, dominant };
+}
+
+export function applyManualRotationToSavedSchedule(
+  sr: AppState,
+  schedule: ScheduleRecord,
+  building: string,
+  slotMapping: {
+    oldTechUid: string;
+    newTechUid: string;
+    logicalShiftGroup: 'shift1' | 'shift2' | 'shift3' | 'nonshift';
+    logicalSlotRank: number;
+    logicalSlotTotal: number;
+  }[],
+  scope: 'this_week' | 'future'
+): ScheduleRecord {
+  const deptIds = new Set(sr.departments.filter((d) => d.building === building).map((d) => d.id));
+  const techRemap = new Map<string, string>();
+  const newLogicalByTech = new Map<
+    string,
+    { logical: 'shift1' | 'shift2' | 'shift3' | 'nonshift'; rank: number; total: number }
+  >();
+  slotMapping.forEach((m) => {
+    techRemap.set(m.oldTechUid, m.newTechUid);
+    newLogicalByTech.set(m.newTechUid, {
+      logical: m.logicalShiftGroup,
+      rank: m.logicalSlotRank,
+      total: m.logicalSlotTotal,
+    });
+  });
+
+  const nextCanonical: NonNullable<ScheduleRecord['canonicalRotation']> = {
+    ...(schedule.canonicalRotation || {}),
+  };
+
+  if (scope === 'this_week') {
+    slotMapping.forEach((m) => {
+      if (!nextCanonical[m.oldTechUid]) {
+        const origAsg = schedule.baseAssignments.find(
+          (a) =>
+            a.techUid === m.oldTechUid &&
+            !a.isSpecial &&
+            !a.isFixed &&
+            (a.buildingName === building || deptIds.has(a.deptId))
+        );
+        if (origAsg?.logicalShiftGroup) {
+          nextCanonical[m.oldTechUid] = {
+            logicalShiftGroup: origAsg.logicalShiftGroup,
+            logicalSlotRank: origAsg.logicalSlotRank || 1,
+            logicalSlotTotal: origAsg.logicalSlotTotal || 1,
+          };
+        }
+      }
+    });
+  } else {
+    slotMapping.forEach((m) => {
+      delete nextCanonical[m.oldTechUid];
+      delete nextCanonical[m.newTechUid];
+    });
+  }
+
+  const nextManualNotes = { ...(schedule.manualNotes || {}) };
+  const nextBaseAssignments = schedule.baseAssignments.map((a) => {
+    if (a.isSpecial || a.isFixed) return a;
+    if (!(a.buildingName === building || deptIds.has(a.deptId))) return a;
+    const targetUid = techRemap.get(a.techUid);
+    if (!targetUid) return a;
+    const newTech = sr.technicians.find((t) => t.uid === targetUid);
+    const deptObj = sr.departments.find((d) => d.id === a.deptId);
+    const newStableKey = makeStableKey(a.deptId, a.shiftId, targetUid, a.manualShiftLabel);
+    if (a.stableKey && a.stableKey !== newStableKey && nextManualNotes[a.stableKey]) {
+      nextManualNotes[newStableKey] = nextManualNotes[a.stableKey];
+      delete nextManualNotes[a.stableKey];
+    }
+    const newMeta = newLogicalByTech.get(targetUid);
+    return {
+      ...a,
+      techUid: targetUid,
+      stableKey: newStableKey,
+      isCrossBuilding: Boolean(
+        newTech?.homeBuilding &&
+          newTech.homeBuilding !== 'ALL' &&
+          deptObj?.building &&
+          newTech.homeBuilding !== deptObj.building
+      ),
+      logicalShiftGroup: newMeta?.logical || a.logicalShiftGroup,
+      logicalSlotRank: newMeta?.rank || a.logicalSlotRank,
+      logicalSlotTotal: newMeta?.total || a.logicalSlotTotal,
+    };
+  });
+
+  const updated: ScheduleRecord = {
+    ...schedule,
+    baseAssignments: nextBaseAssignments,
+    manualNotes: nextManualNotes,
+  };
+  if (Object.keys(nextCanonical).length > 0) {
+    updated.canonicalRotation = nextCanonical;
+  } else {
+    delete updated.canonicalRotation;
+  }
+  return updated;
 }
 
 export function findVacantMinSlots(draft: ScheduleRecord, sr: AppState): VacantSlotInfo[] {

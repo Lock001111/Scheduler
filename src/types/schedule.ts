@@ -162,6 +162,14 @@ export interface SpecialLogEntry {
   timestamp: string;
 }
 
+export interface ManualRotationSlotEntry {
+  logicalShiftGroup: 'shift1' | 'shift2' | 'shift3' | 'nonshift';
+  logicalSlotRank: number;
+  logicalSlotTotal: number;
+  building: string;
+  scope: 'this_week' | 'future';
+}
+
 export interface ScheduleRecord {
   id: string;
   weekNumber: number;
@@ -181,6 +189,11 @@ export interface ScheduleRecord {
   manualNotes: Record<string, string>; // keyed by stableKey (fallback slotId)
   createdAt: string;
   warnings?: string[];
+  canonicalRotation?: Record<string, {
+    logicalShiftGroup: 'shift1' | 'shift2' | 'shift3' | 'nonshift';
+    logicalSlotRank: number;
+    logicalSlotTotal: number;
+  }>;
 }
 
 export interface ScheduleSpanConfig {
@@ -234,6 +247,7 @@ export interface AppState {
   technicians: Technician[];
   deptLocks: Record<string, boolean>;
   recurringSpecials: SpecialAssignment[];
+  manualRotationOverrides?: Record<string, Record<string, ManualRotationSlotEntry>>;
   history: ScheduleRecord[];
   swapLogs: SwapLogEntry[];
   specialLogs: SpecialLogEntry[];

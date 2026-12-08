@@ -385,6 +385,7 @@ export function createDefaultState(): AppState {
       'dept-blr': true,
     },
     recurringSpecials: [],
+    manualRotationOverrides: {},
     history: [],
     swapLogs: [],
     specialLogs: [],
@@ -546,6 +547,9 @@ export function normalizeStateData(raw: unknown): AppState {
       manualNotes: rec.manualNotes || {},
       createdAt: rec.createdAt || new Date().toISOString(),
       warnings: Array.isArray(rec.warnings) ? rec.warnings : [],
+      ...(rec.canonicalRotation && typeof rec.canonicalRotation === 'object'
+        ? { canonicalRotation: rec.canonicalRotation }
+        : {}),
     };
   });
 
@@ -620,6 +624,10 @@ export function normalizeStateData(raw: unknown): AppState {
           kind: sa.kind === 'leave' ? ('leave' as const) : ('special' as const),
         }))
       : [],
+    manualRotationOverrides:
+      p.manualRotationOverrides && typeof p.manualRotationOverrides === 'object'
+        ? (p.manualRotationOverrides as AppState['manualRotationOverrides'])
+        : {},
     history,
     swapLogs,
     specialLogs: Array.isArray(p.specialLogs)
