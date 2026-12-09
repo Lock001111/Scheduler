@@ -1,12 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import ExcelJS from 'exceljs';
-import { AlertTriangle, ArrowRight, Eye, FileSpreadsheet } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  BarChart3,
+  CheckCircle2,
+  Eye,
+  FileSpreadsheet,
+  ShieldAlert,
+  Users,
+} from 'lucide-react';
 import type { AppState, TechTransitionRow, TransitionCategory } from '../types/schedule';
 import { formatDateID, getActualWeekInfo, stepWeekPair } from '../utils/dates';
 import { buildTechFairnessStats, buildTechTransitionLogs } from '../utils/transitions';
+import { buildWeeklyScheduleAnalysis, exportWeeklyAnalysisToExcel } from '../utils/weeklyAnalysis';
 import { Modal } from './Modal';
 import { PaginationBar, type PageSizeOption } from './PaginationBar';
 import { WeekNavigator } from './WeekNavigator';
+
+type TransitionsSubTab = 'logs' | 'analysis';
 
 interface TransitionsTabProps {
   state: AppState;
@@ -56,6 +68,9 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
     [state.history, dashboardYear, actual.year]
   );
 
+  // Sub-tab switcher: Transition Logs & Fairness vs Weekly Schedule Analysis
+  const [subTab, setSubTab] = useState<TransitionsSubTab>('logs');
+
   // Independent week navigators per section/table, seeded from Dashboard week upon entry
   const [logNav, setLogNav] = useState({ week: dashboardWeek, year: dashboardYear });
   const [logShowAll, setLogShowAll] = useState(true);
@@ -64,6 +79,16 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
 
   const [fairNav, setFairNav] = useState({ week: dashboardWeek, year: dashboardYear });
   const [fairShowAll, setFairShowAll] = useState(true);
+
+  const [anNav, setAnNav] = useState(() => {
+    const dashSaved = state.history.some((h) => h.weekNumber === dashboardWeek && h.year === dashboardYear);
+    if (dashSaved || state.history.length === 0) return { week: dashboardWeek, year: dashboardYear };
+    const latest = [...state.history].sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber)[0];
+    return { week: latest.weekNumber, year: latest.year };
+  });
+  const [skillCatFilter, setSkillCatFilter] = useState('');
+  const [onlyRiskSkills, setOnlyRiskSkills] = useState(false);
+  const [workloadFilter, setWorkloadFilter] = useState<'all' | 'working' | 'rangkap' | 'leave' | 'standby'>('all');
 
   // Filters & week detail modal
   const [filterTechUid, setFilterTechUid] = useState('');
@@ -75,6 +100,21 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
   const fairnessRows = useMemo(
     () => buildTechFairnessStats(state, fairShowAll ? { year: fairNav.year } : fairNav),
     [state, fairShowAll, fairNav]
+  );
+
+  const targetAnalysisSchedule = useMemo(
+    () => state.history.find((h) => h.weekNumber === anNav.week && h.year === anNav.year) || null,
+    [state.history, anNav]
+  );
+
+  const weeklyAnalysis = useMemo(
+    () => (targetAnalysisSchedule ? buildWeeklyScheduleAnalysis(targetAnalysisSchedule, state) : null),
+    [targetAnalysisSchedule, state]
+  );
+
+  const recentSavedWeeks = useMemo(
+    () => [...state.history].sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber).slice(0, 6),
+    [state.history]
   );
 
   const buildings = useMemo(
@@ -244,8 +284,58 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      {/* Log Pergeseran Mingguan (Grouped Compact View + Detail Modal) */}
-      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+      {/* Sub-navigation bar */}
+      <div className="rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="grid grid-cols-2 sm:inline-flex gap-1.5 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setSubTab('logs')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors ${
+              subTab === 'logs'
+                ? 'bg-blue-800 text-white'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5 shrink-0" />
+            <span>Log Pergeseran &amp; Keadilan</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('analysis')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors ${
+              subTab === 'analysis'
+                ? 'bg-blue-800 text-white'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5 shrink-0" />
+            <span>Analisa Jadwal Mingguan</span>
+            {weeklyAnalysis && weeklyAnalysis.riskSummary.critical + weeklyAnalysis.riskSummary.warning > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                  subTab === 'analysis'
+                    ? 'bg-white/20 text-white'
+                    : weeklyAnalysis.riskSummary.critical > 0
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {weeklyAnalysis.riskSummary.critical + weeklyAnalysis.riskSummary.warning}
+              </span>
+            )}
+          </button>
+        </div>
+        {subTab === 'analysis' && weeklyAnalysis && (
+          <div className="text-[11px] font-medium text-slate-500 hidden md:block">
+            Menganalisa kecukupan teknisi, sebaran spesialisasi, level &amp; skill per shift untuk W#{anNav.week}/{anNav.year}.
+          </div>
+        )}
+      </div>
+
+      {subTab === 'logs' && (
+        <>
+          {/* Log Pergeseran Mingguan (Grouped Compact View + Detail Modal) */}
+          <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
         <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
             <h2 className="text-sm sm:text-base font-bold text-slate-900">
@@ -566,6 +656,699 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
           </table>
         </div>
       </section>
+        </>
+      )}
+
+      {/* ANALISA JADWAL MINGGUAN */}
+      {subTab === 'analysis' && (
+        <div className="space-y-4 sm:space-y-6">
+          {/* Header & Week Picker */}
+          <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+            <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                  Analisa Jadwal Mingguan — W#{anNav.week}/{anNav.year}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {weeklyAnalysis
+                    ? weeklyAnalysis.periodText
+                    : `Belum ada jadwal tersimpan pada W#${anNav.week}/${anNav.year}. Pilih minggu yang sudah tersimpan untuk melihat analisa lengkap.`}
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
+                <WeekNavigator
+                  week={anNav.week}
+                  year={anNav.year}
+                  onChange={setAnNav}
+                  dashboardWeek={dashboardWeek}
+                  dashboardYear={dashboardYear}
+                  availableYears={availableYears}
+                  hasSavedSchedule={Boolean(targetAnalysisSchedule)}
+                />
+                <button
+                  type="button"
+                  disabled={!weeklyAnalysis}
+                  onClick={async () => {
+                    if (!weeklyAnalysis) return;
+                    await exportWeeklyAnalysisToExcel(weeklyAnalysis);
+                    onNotify(
+                      `Laporan analisa W#${anNav.week}/${anNav.year} berhasil diexport ke Excel.`,
+                      'success'
+                    );
+                  }}
+                  className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Export Analisa (.xlsx)
+                </button>
+              </div>
+            </div>
+
+            {!weeklyAnalysis && recentSavedWeeks.length > 0 && (
+              <div className="mt-4 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-700">
+                  Pilih cepat dari jadwal minggu yang sudah tersimpan:
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {recentSavedWeeks.map((sch) => (
+                    <button
+                      key={sch.id}
+                      type="button"
+                      onClick={() => setAnNav({ week: sch.weekNumber, year: sch.year })}
+                      className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-50 font-mono-data"
+                    >
+                      W#{sch.weekNumber}/{sch.year} ({formatDateID(sch.startDate)})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {weeklyAnalysis && (() => {
+            const { kpi, deltas, risks, riskSummary, shiftRows, skillRows, techWorkloads, buildings, specialties, levels } =
+              weeklyAnalysis;
+
+            const fmtDelta = (val: number, invertGood = false) => {
+              if (!deltas.hasPrev) return null;
+              if (val === 0) return <span className="text-[11px] font-medium text-slate-400">Sama spt minggu lalu</span>;
+              const isGood = invertGood ? val < 0 : val > 0;
+              return (
+                <span className={`text-[11px] font-semibold ${isGood ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {val > 0 ? `+${val}` : val} vs W#{weeklyAnalysis.prevSchedule?.weekNumber}
+                </span>
+              );
+            };
+
+            const filteredSkills = skillRows.filter((sk) => {
+              if (skillCatFilter && sk.category !== skillCatFilter) return false;
+              if (onlyRiskSkills) {
+                const activeMainShifts = shiftRows.filter((sr) => !sr.isNonShift && sr.totalActiveDeptSlots > 0);
+                const hasZeroGap =
+                  sk.totalMasterTechs > 0 && activeMainShifts.some((sr) => (sk.perShiftCount[sr.meta.key] || 0) === 0);
+                if (!hasZeroGap) return false;
+              }
+              return true;
+            });
+
+            const filteredWorkloads = techWorkloads.filter((w) => {
+              if (workloadFilter === 'working') return w.status === 'Bertugas';
+              if (workloadFilter === 'rangkap') return w.slotCount > 1 || w.flags.includes('Lintas Gedung');
+              if (workloadFilter === 'leave') return w.status === 'Cuti / Izin';
+              if (workloadFilter === 'standby') return w.status === 'Stand-by / Belum Terjadwal';
+              return true;
+            });
+
+            return (
+              <>
+                {/* 1. Ringkasan Eksekutif KPI */}
+                <section className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                    <div className="text-[11px] font-semibold text-slate-500">Okupansi Slot Aktif</div>
+                    <div className="mt-1 text-xl font-extrabold text-blue-950 font-mono-data tabular-nums">
+                      {kpi.slotFillRatePct}%
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600">
+                      <span className="font-mono-data">
+                        {kpi.filledSlots}/{kpi.totalActiveSlots} slot terisi
+                      </span>
+                      {kpi.vacantSlots > 0 && (
+                        <span className="font-semibold text-rose-700">{kpi.vacantSlots} kosong</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                    <div className="text-[11px] font-semibold text-slate-500">Teknisi Bertugas</div>
+                    <div className="mt-1 text-xl font-extrabold text-slate-900 font-mono-data tabular-nums">
+                      {kpi.assignedTechCount}{' '}
+                      <span className="text-xs font-semibold text-slate-400">/ {kpi.activeTechTotal}</span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600">
+                      <span>
+                        Cuti: <strong>{kpi.leaveTechCount}</strong> · Stand-by: <strong>{kpi.standbyTechCount}</strong>
+                      </span>
+                      {fmtDelta(deltas.assignedTechDelta)}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                    <div className="text-[11px] font-semibold text-slate-500">Rangkap &amp; Lintas Gedung</div>
+                    <div className="mt-1 text-xl font-extrabold text-slate-900 font-mono-data tabular-nums">
+                      {kpi.rangkapTechCount}{' '}
+                      <span className="text-xs font-semibold text-slate-500">orang</span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600">
+                      <span>
+                        Lintas: <strong>{kpi.crossBuildingTechCount}</strong>
+                        {kpi.multi3PlusCount > 0 ? ` · ≥3 bag: ${kpi.multi3PlusCount}` : ''}
+                      </span>
+                      {fmtDelta(deltas.rangkapDelta, true)}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                    <div className="text-[11px] font-semibold text-slate-500">Tukar · Backup · Istirahat</div>
+                    <div className="mt-1 text-xl font-extrabold text-slate-900 font-mono-data tabular-nums">
+                      {kpi.swapCount + kpi.backupCount}{' '}
+                      <span className="text-xs font-semibold text-slate-500">penyesuaian</span>
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-600">
+                      Tukar: <strong>{kpi.swapCount}</strong> · Backup: <strong>{kpi.backupCount}</strong> · &lt;8j:{' '}
+                      <strong className={kpi.shortRestCount > 0 ? 'text-amber-700' : ''}>{kpi.shortRestCount}</strong>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`col-span-2 lg:col-span-1 rounded-xl border p-3.5 shadow-xs ${
+                      riskSummary.critical > 0
+                        ? 'border-rose-300 bg-rose-50/70'
+                        : riskSummary.warning > 0
+                          ? 'border-amber-300 bg-amber-50/70'
+                          : 'border-emerald-300 bg-emerald-50/70'
+                    }`}
+                  >
+                    <div className="text-[11px] font-semibold text-slate-600">Status Kesiapan Minggu Ini</div>
+                    <div
+                      className={`mt-1 text-lg font-extrabold ${
+                        riskSummary.critical > 0
+                          ? 'text-rose-800'
+                          : riskSummary.warning > 0
+                            ? 'text-amber-900'
+                            : 'text-emerald-800'
+                      }`}
+                    >
+                      {riskSummary.critical > 0
+                        ? `${riskSummary.critical} Kritis · ${riskSummary.warning} Perhatian`
+                        : riskSummary.warning > 0
+                          ? `${riskSummary.warning} Catatan Perhatian`
+                          : 'Seimbang / Aman'}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-600">
+                      Leader aktif: <strong>{kpi.leaderAssignedCount}/{kpi.leaderTotalCount}</strong> · Tugas khusus:{' '}
+                      <strong>{kpi.specialTechCount}</strong>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 2. Deteksi Risiko & Rekomendasi */}
+                <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Deteksi Risiko &amp; Kesenjangan Keahlian
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Evaluasi otomatis atas slot kosong, kekosongan spesialisasi/skill per shift, dominasi Junior, serta beban rangkap berlebih.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {risks.map((rk) => (
+                      <div
+                        key={rk.id}
+                        className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5 ${
+                          rk.severity === 'critical'
+                            ? 'border-rose-300 bg-rose-50/80 text-rose-950'
+                            : rk.severity === 'warning'
+                              ? 'border-amber-300 bg-amber-50/75 text-amber-950'
+                              : 'border-emerald-300 bg-emerald-50/75 text-emerald-950 md:col-span-2'
+                        }`}
+                      >
+                        <div className="mt-0.5 shrink-0">
+                          {rk.severity === 'critical' ? (
+                            <ShieldAlert className="h-4 w-4 text-rose-700" />
+                          ) : rk.severity === 'warning' ? (
+                            <AlertTriangle className="h-4 w-4 text-amber-700" />
+                          ) : (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[10.5px] font-bold uppercase tracking-wider opacity-75">
+                            {rk.category}
+                          </div>
+                          <div className="font-bold text-xs leading-snug">{rk.title}</div>
+                          <div className="text-[11px] opacity-90 mt-0.5 leading-relaxed">{rk.detail}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* 3. Analisa Jumlah Teknisi: Shift x Gedung */}
+                <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Analisa Jumlah &amp; Penempatan Teknisi (Shift × Gedung)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Menunjukkan jumlah personel fisik unik dan daftar keahliannya di tiap gedung per jam kerja (membedakan jumlah orang vs jumlah slot bagian jika merangkap).
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
+                    <table className="w-full min-w-[720px] lg:min-w-0 border-collapse text-xs bg-[#fbfcfe]">
+                      <thead>
+                        <tr className="bg-slate-800 text-slate-50">
+                          <th className="border border-slate-300/40 px-3 py-2.5 text-left w-40">Jam Kerja</th>
+                          {buildings.map((bn) => (
+                            <th key={bn} className="border border-slate-300/40 px-3 py-2.5 text-left">
+                              {bn}
+                            </th>
+                          ))}
+                          <th className="border border-slate-300/40 px-3 py-2.5 text-center w-28">Total Pabrik</th>
+                          <th className="border border-slate-300/40 px-3 py-2.5 text-center w-28">Slot Terisi</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {shiftRows.map((sr, sIdx) => {
+                          const band = sIdx % 2 === 0 ? 'bg-[#fbfcfe]' : 'bg-[#eff4fa]';
+                          return (
+                            <tr key={sr.meta.key} className={band}>
+                              <td className="border border-slate-200 px-3 py-2.5 align-top">
+                                <span
+                                  className="inline-block rounded-md px-2 py-1 text-[11px] font-bold font-mono-data leading-tight"
+                                  style={{
+                                    backgroundColor: `${sr.meta.color}14`,
+                                    color: sr.meta.color,
+                                    border: `1px solid ${sr.meta.color}38`,
+                                  }}
+                                >
+                                  <div>{sr.shiftTitle}</div>
+                                  {sr.timeRange && <div className="mt-0.5 text-[10px] opacity-85">{sr.timeRange}</div>}
+                                </span>
+                              </td>
+                              {buildings.map((bn) => {
+                                const cell = sr.byBuilding[bn];
+                                if (!cell || (cell.activeDeptSlots === 0 && cell.uniqueTechCount === 0)) {
+                                  return (
+                                    <td
+                                      key={bn}
+                                      className="border border-slate-200 px-3 py-2.5 text-center text-slate-400 align-middle"
+                                    >
+                                      —
+                                    </td>
+                                  );
+                                }
+                                if (cell.uniqueTechCount === 0) {
+                                  return (
+                                    <td
+                                      key={bn}
+                                      className="border border-slate-200 px-3 py-2.5 bg-rose-50/80 text-rose-700 align-middle"
+                                    >
+                                      <div className="font-bold">0 orang (Kosong)</div>
+                                      <div className="text-[10.5px]">
+                                        0/{cell.activeDeptSlots} bagian aktif
+                                        {cell.criticalVacantSlots > 0 ? ' · Kritis!' : ''}
+                                      </div>
+                                    </td>
+                                  );
+                                }
+                                return (
+                                  <td key={bn} className="border border-slate-200 px-3 py-2.5 align-top space-y-1.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                      <span className="font-extrabold text-blue-950 font-mono-data">
+                                        {cell.uniqueTechCount} orang
+                                      </span>
+                                      <span className="text-[10.5px] font-mono-data text-slate-500">
+                                        {cell.filledDeptSlots}/{cell.activeDeptSlots} bagian
+                                      </span>
+                                    </div>
+                                    <div className="space-y-0.5">
+                                      {cell.techs.map((tc) => (
+                                        <div key={tc.uid} className="text-[11px] leading-snug text-slate-700">
+                                          <span className="font-semibold text-slate-900">{tc.name}</span>{' '}
+                                          <span className="text-slate-500">
+                                            ({tc.specialty} · {tc.level}
+                                            {tc.slotCountInCell > 1 ? ` · ${tc.slotCountInCell} bag` : ''}
+                                            {tc.isCrossBuilding ? ' · Lintas' : ''})
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </td>
+                                );
+                              })}
+                              <td className="border border-slate-200 px-3 py-2.5 text-center align-middle">
+                                <div className="font-extrabold text-slate-900 font-mono-data text-sm">
+                                  {sr.totalUniqueTechs}
+                                </div>
+                                <div className="text-[10px] text-slate-500">orang unik</div>
+                              </td>
+                              <td className="border border-slate-200 px-3 py-2.5 text-center align-middle font-mono-data">
+                                <span
+                                  className={`font-bold ${
+                                    sr.totalVacantDeptSlots > 0 ? 'text-rose-700' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {sr.totalActiveDeptSlots - sr.totalVacantDeptSlots}/{sr.totalActiveDeptSlots}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                {/* 4. Persebaran Spesialisasi, Level & Skill */}
+                <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 space-y-5">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Persebaran Spesialisasi, Level &amp; Keterampilan per Shift
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Memastikan keseimbangan bidang keahlian (Mekanik/Elektrik/Utility), senioritas level, dan skill teknis di setiap jam kerja aktif.
+                    </p>
+                  </div>
+
+                  {/* 4A. Spesialisasi & Level per Shift */}
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full min-w-[680px] lg:min-w-0 border-collapse text-xs bg-white">
+                      <thead>
+                        <tr className="bg-slate-900 text-white">
+                          <th rowSpan={2} className="border border-slate-700 px-3 py-2 text-left">
+                            Shift
+                          </th>
+                          <th rowSpan={2} className="border border-slate-700 px-3 py-2 text-center w-20">
+                            Unik
+                          </th>
+                          {specialties.length > 0 && (
+                            <th
+                              colSpan={specialties.length}
+                              className="border border-slate-700 px-3 py-1.5 text-center bg-blue-950"
+                            >
+                              Bidang Spesialisasi
+                            </th>
+                          )}
+                          {levels.length > 0 && (
+                            <th
+                              colSpan={levels.length}
+                              className="border border-slate-700 px-3 py-1.5 text-center bg-slate-800"
+                            >
+                              Level Teknisi
+                            </th>
+                          )}
+                        </tr>
+                        <tr className="bg-slate-800 text-slate-100 text-[11px]">
+                          {specialties.map((sp) => (
+                            <th key={`h-sp-${sp}`} className="border border-slate-700 px-2.5 py-1.5 text-center">
+                              {sp}
+                            </th>
+                          ))}
+                          {levels.map((lv) => (
+                            <th key={`h-lv-${lv}`} className="border border-slate-700 px-2.5 py-1.5 text-center">
+                              {lv}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {shiftRows.map((sr) => {
+                          const isMainActive = !sr.isNonShift && sr.totalActiveDeptSlots > 0;
+                          return (
+                            <tr key={`sp-row-${sr.meta.key}`} className="hover:bg-slate-50">
+                              <td className="border border-slate-200 px-3 py-2 font-bold text-slate-900 whitespace-nowrap">
+                                {sr.shiftTitle}{' '}
+                                {sr.timeRange && (
+                                  <span className="text-[10.5px] font-normal text-slate-500 font-mono-data">
+                                    {sr.timeRange}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="border border-slate-200 px-3 py-2 text-center font-mono-data font-extrabold text-blue-950">
+                                {sr.totalUniqueTechs}
+                              </td>
+                              {specialties.map((sp) => {
+                                const val = sr.specialtyCounts[sp] || 0;
+                                const warn = isMainActive && val === 0;
+                                return (
+                                  <td
+                                    key={`v-sp-${sp}`}
+                                    className={`border border-slate-200 px-2.5 py-2 text-center font-mono-data font-bold ${
+                                      warn
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : val > 0
+                                          ? 'text-slate-900'
+                                          : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {val}
+                                  </td>
+                                );
+                              })}
+                              {levels.map((lv) => {
+                                const val = sr.levelCounts[lv] || 0;
+                                return (
+                                  <td
+                                    key={`v-lv-${lv}`}
+                                    className={`border border-slate-200 px-2.5 py-2 text-center font-mono-data font-semibold ${
+                                      val > 0 ? 'text-slate-800' : 'text-slate-300'
+                                    }`}
+                                  >
+                                    {val}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* 4B. Cakupan Keterampilan (Skill Matrix) */}
+                  <div className="space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+                      <div className="text-xs font-bold text-slate-800">
+                        Matriks Cakupan Keterampilan Spesifik per Shift
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={skillCatFilter}
+                          onChange={(e) => setSkillCatFilter(e.target.value)}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="">Semua Kategori Skill</option>
+                          {weeklyAnalysis.skillCategoriesList.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                        <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={onlyRiskSkills}
+                            onChange={(e) => setOnlyRiskSkills(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-amber-600"
+                          />
+                          <span>Hanya skill kosong (0) di shift utama</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-lg border border-slate-200">
+                      <table className="w-full min-w-[660px] lg:min-w-0 border-collapse text-xs bg-white">
+                        <thead>
+                          <tr className="bg-slate-800 text-slate-50">
+                            <th className="border border-slate-300/40 px-3 py-2 text-left">Kategori</th>
+                            <th className="border border-slate-300/40 px-3 py-2 text-left">Keterampilan (Skill)</th>
+                            <th className="border border-slate-300/40 px-2.5 py-2 text-center w-24">Master Aktif</th>
+                            <th className="border border-slate-300/40 px-2.5 py-2 text-center w-24">Terjadwal</th>
+                            {shiftRows.map((sr) => (
+                              <th key={`sk-h-${sr.meta.key}`} className="border border-slate-300/40 px-2.5 py-2 text-center">
+                                {sr.shiftTitle}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredSkills.length === 0 ? (
+                            <tr>
+                              <td colSpan={4 + shiftRows.length} className="px-4 py-6 text-center text-slate-500">
+                                Tidak ada data skill yang sesuai filter.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredSkills.map((sk) => (
+                              <tr key={`${sk.category}-${sk.skill}`} className="hover:bg-slate-50">
+                                <td className="border border-slate-200 px-3 py-2 font-semibold text-slate-600">
+                                  {sk.category}
+                                </td>
+                                <td className="border border-slate-200 px-3 py-2 font-bold text-slate-900">
+                                  {sk.skill}
+                                </td>
+                                <td className="border border-slate-200 px-2.5 py-2 text-center font-mono-data text-slate-600">
+                                  {sk.totalMasterTechs}
+                                </td>
+                                <td className="border border-slate-200 px-2.5 py-2 text-center font-mono-data font-bold text-blue-950">
+                                  {sk.activeScheduledTechs}
+                                </td>
+                                {shiftRows.map((sr) => {
+                                  const cnt = sk.perShiftCount[sr.meta.key] || 0;
+                                  const isMainActive = !sr.isNonShift && sr.totalActiveDeptSlots > 0;
+                                  const isGap = isMainActive && sk.totalMasterTechs > 0 && cnt === 0;
+                                  return (
+                                    <td
+                                      key={`sk-c-${sk.skill}-${sr.meta.key}`}
+                                      className={`border border-slate-200 px-2.5 py-2 text-center font-mono-data font-bold ${
+                                        isGap
+                                          ? 'bg-rose-50/80 text-rose-700'
+                                          : cnt > 0
+                                            ? 'bg-emerald-50/50 text-emerald-800'
+                                            : 'text-slate-300'
+                                      }`}
+                                      title={
+                                        cnt > 0 && sr.skillBuildings[sk.skill]?.length
+                                          ? `Lokasi: ${sr.skillBuildings[sk.skill].join(', ')}`
+                                          : undefined
+                                      }
+                                    >
+                                      {cnt}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 5. Beban Kerja Individu Teknisi Minggu Ini */}
+                <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Beban Kerja Individu Teknisi — W#{anNav.week}/{anNav.year}
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Diurutkan dari beban tertinggi (jumlah bagian dirangkap, lintas gedung, shift malam, dan transisi istirahat).
+                      </p>
+                    </div>
+                    <select
+                      value={workloadFilter}
+                      onChange={(e) =>
+                        setWorkloadFilter(e.target.value as 'all' | 'working' | 'rangkap' | 'leave' | 'standby')
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold"
+                    >
+                      <option value="all">Semua Teknisi Aktif ({techWorkloads.length})</option>
+                      <option value="working">Bertugas ({techWorkloads.filter((w) => w.status === 'Bertugas').length})</option>
+                      <option value="rangkap">
+                        Rangkap / Lintas Gedung (
+                        {techWorkloads.filter((w) => w.slotCount > 1 || w.flags.includes('Lintas Gedung')).length})
+                      </option>
+                      <option value="leave">Cuti / Izin ({techWorkloads.filter((w) => w.status === 'Cuti / Izin').length})</option>
+                      <option value="standby">
+                        Stand-by / Belum Terjadwal (
+                        {techWorkloads.filter((w) => w.status === 'Stand-by / Belum Terjadwal').length})
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full min-w-[780px] lg:min-w-0 border-collapse text-xs bg-white">
+                      <thead>
+                        <tr className="bg-slate-900 text-white">
+                          <th className="border border-slate-700 px-3 py-2 text-left">Teknisi</th>
+                          <th className="border border-slate-700 px-3 py-2 text-left">Level &amp; Keahlian</th>
+                          <th className="border border-slate-700 px-3 py-2 text-left">Status &amp; Shift</th>
+                          <th className="border border-slate-700 px-3 py-2 text-center w-24">Jml Bagian</th>
+                          <th className="border border-slate-700 px-3 py-2 text-left">Lokasi Bagian Ditangani</th>
+                          <th className="border border-slate-700 px-3 py-2 text-left">Beban / Keterangan</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredWorkloads.map((w) => {
+                          const isHeavy = w.slotCount >= 3 || (w.slotCount >= 2 && w.buildingsCovered.length >= 2);
+                          return (
+                            <tr
+                              key={w.uid}
+                              className={
+                                w.status === 'Cuti / Izin'
+                                  ? 'bg-rose-50/40'
+                                  : isHeavy
+                                    ? 'bg-amber-50/45'
+                                    : 'hover:bg-slate-50'
+                              }
+                            >
+                              <td className="border border-slate-200 px-3 py-2 whitespace-nowrap">
+                                <div className="font-bold text-slate-900">
+                                  {w.name} {w.role === 'leader' && <span className="text-blue-700">(Leader)</span>}
+                                </div>
+                                <div className="text-[11px] text-slate-500 font-mono-data">
+                                  {w.empId} · {w.homeBuilding === 'ALL' ? 'Semua Gedung' : w.homeBuilding}
+                                </div>
+                              </td>
+                              <td className="border border-slate-200 px-3 py-2">
+                                <div className="font-semibold text-slate-800">
+                                  {w.level} · {w.specialty}
+                                </div>
+                                <div className="text-[11px] text-slate-500">{w.skills.join(', ') || '-'}</div>
+                              </td>
+                              <td className="border border-slate-200 px-3 py-2">
+                                <div
+                                  className={`font-bold ${
+                                    w.status === 'Cuti / Izin'
+                                      ? 'text-rose-700'
+                                      : w.status === 'Stand-by / Belum Terjadwal'
+                                        ? 'text-slate-500'
+                                        : 'text-blue-950'
+                                  }`}
+                                >
+                                  {w.status === 'Bertugas' ? w.shiftsText : w.status}
+                                </div>
+                                {w.status === 'Cuti / Izin' && (
+                                  <div className="text-[11px] text-rose-600">{w.shiftsText}</div>
+                                )}
+                              </td>
+                              <td className="border border-slate-200 px-3 py-2 text-center font-mono-data font-extrabold text-slate-900">
+                                {w.slotCount > 0 ? w.slotCount : '-'}
+                              </td>
+                              <td className="border border-slate-200 px-3 py-2 text-slate-700">
+                                {w.deptsCovered.length > 0 ? (
+                                  <>
+                                    <div className="font-semibold text-slate-800">
+                                      {w.buildingsCovered.join(', ')}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500">{w.deptsCovered.join(', ')}</div>
+                                  </>
+                                ) : (
+                                  '-'
+                                )}
+                              </td>
+                              <td className="border border-slate-200 px-3 py-2">
+                                <span
+                                  className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                    isHeavy || w.hasShortRest
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : w.status === 'Cuti / Izin'
+                                        ? 'bg-rose-100 text-rose-800'
+                                        : w.slotCount > 1
+                                          ? 'bg-blue-50 text-blue-800'
+                                          : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {w.flags.join(' · ')}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </>
+            );
+          })()}
+        </div>
+      )}
 
       {/* Weekly Transition Detail Pop-up */}
       <Modal
