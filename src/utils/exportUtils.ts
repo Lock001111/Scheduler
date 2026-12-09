@@ -1,13 +1,16 @@
 import ExcelJS from 'exceljs';
 import html2canvas from 'html2canvas';
 import type { AppState, OutputDisplayOptions, OutputMode, ScheduleRecord } from '../types/schedule';
+import { normalizeOutputStyleConfig } from './defaults';
 import {
+  applyTextTransform,
   buildMatrixRowRuns,
   buildModeDeptStructure,
   buildModeShiftStructure,
   formatAssignmentTags,
   formatSchedulePeriodText,
   getAllSortedShiftMetas,
+  splitShiftLabelAndTime,
 } from './outputView';
 import { getEffectiveAssignments } from './scheduler';
 import { buildTechTransitionLogs } from './transitions';
@@ -21,6 +24,20 @@ export async function exportScheduleToExcel(
 ): Promise<void> {
   const fileName = `Jadwal_Shift_W${schedule.weekNumber}_${schedule.year}.xlsx`;
   const wb = new ExcelJS.Workbook();
+
+  const styleCfg = normalizeOutputStyleConfig(state.outputStyleConfig);
+  const fontDelta = styleCfg.fontSize === 'sm' ? -1.5 : styleCfg.fontSize === 'lg' ? 2 : 0;
+  const sz = (base: number) => Math.max(8, base + fontDelta);
+  const colTxt = (s: string) => applyTextTransform(s, styleCfg.textTransformCols);
+  const rowTxt = (s: string) => applyTextTransform(s, styleCfg.textTransformRows);
+  const cellTxt = (s: string) => applyTextTransform(s, styleCfg.textTransformCells);
+  const techAlign = styleCfg.techNameAlign;
+  const showDeptPriority = displayOptions?.showDeptPriority !== false;
+
+  const fmtShift = (label: string, start?: string, end?: string) => {
+    const p = splitShiftLabelAndTime(label, start, end);
+    return rowTxt(p.timeRange ? `${p.title}\n${p.timeRange}` : p.title);
+  };
 
   const bData = buildModeDeptStructure(schedule, state, isCompact);
   const nonMergedDepts = bData.filter((b) => !b.isMergedBuilding).flatMap((b) => b.deptBlocks.map((d) => d.dept));
@@ -63,8 +80,8 @@ export async function exportScheduleToExcel(
     const metas = getAllSortedShiftMetas(schedule, state);
     if (hasSub) ws.mergeCells(4, 1, 5, 1);
     const hs = ws.getCell(4, 1);
-    hs.value = 'Jam Kerja Aktif';
-    hs.font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+    hs.value = colTxt('Jam Kerja Aktif');
+    hs.font = { name: 'Calibri', size: sz(12), bold: true, color: { argb: 'FFFFFFFF' } };
     hs.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
     hs.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     hs.border = bThin;
@@ -75,8 +92,8 @@ export async function exportScheduleToExcel(
       if (bg.isMergedBuilding) {
         if (hasSub) ws.mergeCells(4, cp, 5, cp);
         const bc = ws.getCell(4, cp);
-        bc.value = bg.building;
-        bc.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+        bc.value = colTxt(bg.building);
+        bc.font = { name: 'Calibri', size: sz(11), bold: true, color: { argb: 'FFFFFFFF' } };
         bc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
         bc.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
         bc.border = bThin;
@@ -85,16 +102,17 @@ export async function exportScheduleToExcel(
       } else {
         if (bg.deptBlocks.length > 1) ws.mergeCells(4, cp, 4, cp + bg.deptBlocks.length - 1);
         const bc = ws.getCell(4, cp);
-        bc.value = bg.building;
-        bc.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+        bc.value = colTxt(bg.building);
+        bc.font = { name: 'Calibri', size: sz(11), bold: true, color: { argb: 'FFFFFFFF' } };
         bc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
         bc.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
         bg.deptBlocks.forEach((db) => {
           ws.getCell(4, cp).border = bThin;
           const dc = ws.getCell(5, cp);
           const indepSuffix = isCompact && db.dept.isIndependentTech ? ' [INDEPENDEN]' : '';
-          dc.value = `${db.dept.name}${indepSuffix}${db.dept.priorityTier === 'critical' ? ' [PRIORITAS]' : ''}`;
-          dc.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+          const prioSuffix = showDeptPriority && db.dept.priorityTier === 'critical' ? ' [PRIORITAS]' : '';
+          dc.value = colTxt(`${db.dept.name}${indepSuffix}${prioSuffix}`);
+          dc.font = { name: 'Calibri', size: sz(10.5), bold: true, color: { argb: 'FFFFFFFF' } };
           dc.fill = {
             type: 'pattern',
             pattern: 'solid',
@@ -115,15 +133,15 @@ export async function exportScheduleToExcel(
       const bgH = si % 2 === 0 ? 'FFFBFCFE' : 'FFEFF4FA';
       const r = ws.getRow(cRow);
       const c1 = r.getCell(1);
-      c1.value = m.label;
-      c1.font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FF1E3A8A' } };
+      c1.value = fmtShift(m.label, m.start, m.end);
+      c1.font = { name: 'Calibri', size: sz(12), bold: true, color: { argb: 'FF1E3A8A' } };
       c1.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgH } };
       c1.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
       c1.border = bThin;
 
       const runs = buildMatrixRowRuns(schedule, m, bData, eff, state);
       let ci = 2;
-      let maxL = 1;
+      let maxL = 2;
 
       runs.forEach((run) => {
         const scCol = ci;
@@ -134,12 +152,13 @@ export async function exportScheduleToExcel(
 
         if (run.sig === 'INACTIVE') {
           cell.value = '—';
-          cell.font = { name: 'Calibri', size: 11, color: { argb: 'FF94A3B8' } };
+          cell.font = { name: 'Calibri', size: sz(11), color: { argb: 'FF94A3B8' } };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
           cell.alignment = { vertical: 'middle', horizontal: 'center' };
         } else if (run.sig === 'EMPTY') {
-          cell.value = '(Kosong)';
-          cell.font = { name: 'Calibri', size: 10.5, italic: true, color: { argb: 'FFDC2626' } };
+          const isCritical = run.depts.some((d) => d.priorityTier === 'critical');
+          cell.value = cellTxt(isCritical && showDeptPriority ? '(Kosong — Prioritas)' : '(Kosong)');
+          cell.font = { name: 'Calibri', size: sz(10.5), italic: true, color: { argb: 'FFDC2626' } };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF2F2' } };
           cell.alignment = { vertical: 'middle', horizontal: 'center' };
         } else {
@@ -150,13 +169,13 @@ export async function exportScheduleToExcel(
           const refDeptId = run.depts[0]?.compactDeptIds?.[0] || run.depts[0]?.id || '';
           const lines = run.asgs.map((a) => {
             const info = formatAssignmentTags(a, refDeptId, schedule, state, run.span, displayOptions);
-            return `${info.prefix}${info.techName}${info.tags.length ? ` (${info.tags.join(' · ')})` : ''}`;
+            return cellTxt(`${info.prefix}${info.techName}${info.tags.length ? ` (${info.tags.join(' · ')})` : ''}`);
           });
           maxL = Math.max(maxL, lines.length);
           cell.value = lines.join('\n');
           cell.font = {
             name: 'Calibri',
-            size: 11,
+            size: sz(11),
             bold: true,
             color: { argb: hSw ? 'FF92400E' : hSp ? 'FF0F766E' : hBk ? 'FF0369A1' : hFx ? 'FF5B21B6' : 'FF0F172A' },
           };
@@ -165,26 +184,27 @@ export async function exportScheduleToExcel(
             pattern: 'solid',
             fgColor: { argb: hSw ? 'FFFEF9E7' : hSp ? 'FFF0FDFA' : hBk ? 'FFE0F2FE' : hFx ? 'FFF5F3FF' : bgH },
           };
-          cell.alignment = { vertical: 'middle', horizontal: run.span > 1 ? 'center' : 'left', wrapText: true };
+          cell.alignment = { vertical: 'middle', horizontal: techAlign, wrapText: true };
         }
         ci += run.span;
       });
 
-      r.height = Math.max(26, maxL * 20);
+      r.height = Math.max(32, maxL * 20);
       cRow++;
     });
 
-    ws.getColumn(1).width = 30;
+    ws.getColumn(1).width = 24;
     for (let c = 2; c <= tCols; c++) ws.getColumn(c).width = 26;
   } else if (isCompact) {
     const hr = ws.getRow(4);
-    hr.values =
+    hr.values = (
       outputMode === 'shift'
         ? ['Jam Kerja Aktif', 'Lokasi Gedung', 'Nama Teknisi']
-        : ['Lokasi Gedung', 'Jam Kerja Aktif', 'Nama Teknisi'];
+        : ['Lokasi Gedung', 'Jam Kerja Aktif', 'Nama Teknisi']
+    ).map(colTxt);
     hr.height = 26;
     hr.eachCell((c) => {
-      c.font = { name: 'Calibri', size: 11.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.font = { name: 'Calibri', size: sz(11.5), bold: true, color: { argb: 'FFFFFFFF' } };
       c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1D4ED8' } };
       c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
       c.border = bThin;
@@ -195,18 +215,18 @@ export async function exportScheduleToExcel(
       buildModeShiftStructure(schedule, state, true).forEach((sg, si) => {
         const ss = cRow;
         const odd = (si + 1) % 2 === 1;
-        const jl = sg.shiftMeta.label;
+        const jl = fmtShift(sg.shiftMeta.label, sg.shiftMeta.start, sg.shiftMeta.end);
         if (!sg.buildingBlocks.length) {
           const bg = odd ? (vi % 2 ? 'FFF8FAFC' : 'FFFFFFFF') : vi % 2 ? 'FFE4EEFE' : 'FFEFF6FF';
           const r = ws.getRow(cRow);
-          r.values = [jl, '—', '—'];
+          r.values = [jl, rowTxt('—'), cellTxt('—')];
           r.eachCell((c, cn) => {
             c.border = bThin;
-            c.font = { name: 'Calibri', size: cn === 1 ? 12 : 11, bold: cn === 1 };
-            c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+            c.font = { name: 'Calibri', size: sz(cn === 1 ? 12 : 11), bold: cn === 1 };
+            c.alignment = { vertical: 'middle', horizontal: cn === 3 ? techAlign : 'left', wrapText: true };
             c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
           });
-          r.height = 24;
+          r.height = 30;
           cRow++;
           vi++;
           return;
@@ -216,10 +236,11 @@ export async function exportScheduleToExcel(
         sg.buildingBlocks.forEach((bb) => {
           bb.deptBlocks.forEach((db) => {
             const ds = cRow;
-            const bldgLabel =
+            const bldgLabel = rowTxt(
               db.dept.isIndependentTech && db.dept.name
                 ? `${bb.building}\n(${db.dept.name} · Independen)`
-                : bb.building;
+                : bb.building
+            );
             (db.assigned.length ? db.assigned : [null]).forEach((a) => {
               const bg = odd ? (vi % 2 ? 'FFF8FAFC' : 'FFFFFFFF') : vi % 2 ? 'FFE4EEFE' : 'FFEFF6FF';
               const r = ws.getRow(cRow);
@@ -229,11 +250,11 @@ export async function exportScheduleToExcel(
                 }
                 runTechUid = null;
                 runStartRow = cRow + 1;
-                r.values = [jl, bldgLabel, '(Belum ada teknisi)'];
+                r.values = [jl, bldgLabel, cellTxt('(Belum ada teknisi)')];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
-                  c.font = { name: 'Calibri', size: cn === 1 ? 12 : 11, bold: cn <= 2, italic: cn === 3 };
-                  c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+                  c.font = { name: 'Calibri', size: sz(cn === 1 ? 12 : 11), bold: cn <= 2, italic: cn === 3 };
+                  c.alignment = { vertical: 'middle', horizontal: cn === 3 ? techAlign : 'left', wrapText: true };
                   c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
                 });
               } else {
@@ -245,12 +266,14 @@ export async function exportScheduleToExcel(
                   runStartRow = cRow;
                 }
                 const inf = formatAssignmentTags(a, db.dept.id, schedule, state, 1, displayOptions);
-                const techVal = `${inf.prefix}${inf.techName}${inf.tags.length ? `\n(${inf.tags.join(' · ')})` : ''}`;
+                const techVal = cellTxt(
+                  `${inf.prefix}${inf.techName}${inf.tags.length ? `\n(${inf.tags.join(' · ')})` : ''}`
+                );
                 r.values = [jl, bldgLabel, techVal];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
-                  c.font = { name: 'Calibri', size: cn === 1 ? 12 : 11, bold: true };
-                  c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+                  c.font = { name: 'Calibri', size: sz(cn === 1 ? 12 : 11), bold: true };
+                  c.alignment = { vertical: 'middle', horizontal: cn === 3 ? techAlign : 'left', wrapText: true };
                   c.fill = {
                     type: 'pattern',
                     pattern: 'solid',
@@ -258,7 +281,7 @@ export async function exportScheduleToExcel(
                   };
                 });
               }
-              r.height = 26;
+              r.height = 30;
               cRow++;
               vi++;
             });
@@ -270,7 +293,7 @@ export async function exportScheduleToExcel(
         }
         if (cRow - 1 > ss) ws.mergeCells(ss, 1, cRow - 1, 1);
       });
-      ws.columns = [{ width: 32 }, { width: 28 }, { width: 38 }];
+      ws.columns = [{ width: 24 }, { width: 28 }, { width: 38 }];
     } else {
       let dn = 0;
       bData.forEach((bg) => {
@@ -278,34 +301,38 @@ export async function exportScheduleToExcel(
           dn++;
           const ds = cRow;
           const odd = dn % 2 === 1;
-          const bldgLabel = db.dept.isIndependentTech
-            ? `${bg.building}\n(${db.dept.name} · Independen)`
-            : !bg.isMergedBuilding && bg.deptBlocks.some((x) => x.dept.isIndependentTech)
-              ? `${bg.building}\n(Umum / Reguler)`
-              : bg.building;
+          const bldgLabel = rowTxt(
+            db.dept.isIndependentTech
+              ? `${bg.building}\n(${db.dept.name} · Independen)`
+              : !bg.isMergedBuilding && bg.deptBlocks.some((x) => x.dept.isIndependentTech)
+                ? `${bg.building}\n(Umum / Reguler)`
+                : bg.building
+          );
           const targetDeptId = db.dept.compactDeptIds?.[0] || db.dept.id;
           db.shiftBlocks.forEach((sb) => {
             const ss = cRow;
-            const jl = sb.label;
+            const jl = fmtShift(sb.label);
             (sb.assigned.length ? sb.assigned : [null]).forEach((a) => {
               const bgc = odd ? (vi % 2 ? 'FFF8FAFC' : 'FFFFFFFF') : vi % 2 ? 'FFE4EEFE' : 'FFEFF6FF';
               const r = ws.getRow(cRow);
               if (!a) {
-                r.values = [bldgLabel, jl, '(Belum ada teknisi)'];
+                r.values = [bldgLabel, jl, cellTxt('(Belum ada teknisi)')];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
-                  c.font = { name: 'Calibri', size: cn === 2 ? 12 : 11, bold: cn <= 2, italic: cn === 3 };
-                  c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+                  c.font = { name: 'Calibri', size: sz(cn === 2 ? 12 : 11), bold: cn <= 2, italic: cn === 3 };
+                  c.alignment = { vertical: 'middle', horizontal: cn === 3 ? techAlign : 'left', wrapText: true };
                   c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgc } };
                 });
               } else {
                 const inf = formatAssignmentTags(a, targetDeptId, schedule, state, 1, displayOptions);
-                const techVal = `${inf.prefix}${inf.techName}${inf.tags.length ? `\n(${inf.tags.join(' · ')})` : ''}`;
+                const techVal = cellTxt(
+                  `${inf.prefix}${inf.techName}${inf.tags.length ? `\n(${inf.tags.join(' · ')})` : ''}`
+                );
                 r.values = [bldgLabel, jl, techVal];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
-                  c.font = { name: 'Calibri', size: cn === 2 ? 12 : 11, bold: true };
-                  c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+                  c.font = { name: 'Calibri', size: sz(cn === 2 ? 12 : 11), bold: true };
+                  c.alignment = { vertical: 'middle', horizontal: cn === 3 ? techAlign : 'left', wrapText: true };
                   c.fill = {
                     type: 'pattern',
                     pattern: 'solid',
@@ -313,7 +340,7 @@ export async function exportScheduleToExcel(
                   };
                 });
               }
-              r.height = 26;
+              r.height = 30;
               cRow++;
               vi++;
             });
@@ -322,17 +349,18 @@ export async function exportScheduleToExcel(
           if (cRow - 1 > ds) ws.mergeCells(ds, 1, cRow - 1, 1);
         });
       });
-      ws.columns = [{ width: 28 }, { width: 32 }, { width: 38 }];
+      ws.columns = [{ width: 28 }, { width: 24 }, { width: 38 }];
     }
   } else {
     const hr = ws.getRow(4);
-    hr.values =
+    hr.values = (
       outputMode === 'shift'
         ? ['Jam Kerja Aktif', 'Lokasi Gedung', 'Bagian Produksi', 'Nama Teknisi', 'Keterangan']
-        : ['Lokasi Gedung', 'Bagian Produksi', 'Jam Kerja Aktif', 'Nama Teknisi', 'Keterangan'];
+        : ['Lokasi Gedung', 'Bagian Produksi', 'Jam Kerja Aktif', 'Nama Teknisi', 'Keterangan']
+    ).map(colTxt);
     hr.height = 26;
     hr.eachCell((c) => {
-      c.font = { name: 'Calibri', size: 11.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.font = { name: 'Calibri', size: sz(11.5), bold: true, color: { argb: 'FFFFFFFF' } };
       c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1D4ED8' } };
       c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
       c.border = bThin;
@@ -343,18 +371,18 @@ export async function exportScheduleToExcel(
       buildModeShiftStructure(schedule, state).forEach((sg, si) => {
         const ss = cRow;
         const odd = (si + 1) % 2 === 1;
-        const jl = sg.shiftMeta.label;
+        const jl = fmtShift(sg.shiftMeta.label, sg.shiftMeta.start, sg.shiftMeta.end);
         if (!sg.buildingBlocks.length) {
           const bg = odd ? (vi % 2 ? 'FFF8FAFC' : 'FFFFFFFF') : vi % 2 ? 'FFE4EEFE' : 'FFEFF6FF';
           const r = ws.getRow(cRow);
-          r.values = [jl, '—', 'Tidak ada bagian dijadwalkan', '—', '-'];
+          r.values = [jl, rowTxt('—'), rowTxt('Tidak ada bagian dijadwalkan'), cellTxt('—'), cellTxt('-')];
           r.eachCell((c, cn) => {
             c.border = bThin;
-            c.font = { name: 'Calibri', size: cn === 1 ? 12 : 11, bold: cn === 1, italic: cn === 3 };
-            c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+            c.font = { name: 'Calibri', size: sz(cn === 1 ? 12 : 11), bold: cn === 1, italic: cn === 3 };
+            c.alignment = { vertical: 'middle', horizontal: cn === 4 ? techAlign : 'left', wrapText: true };
             c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
           });
-          r.height = 24;
+          r.height = 30;
           cRow++;
           vi++;
           return;
@@ -375,11 +403,11 @@ export async function exportScheduleToExcel(
                 }
                 runTechUid = null;
                 runStartRow = cRow + 1;
-                r.values = [jl, bb.building, db.dept.name, '(Belum ada teknisi)', '-'];
+                r.values = [jl, rowTxt(bb.building), rowTxt(db.dept.name), cellTxt('(Belum ada teknisi)'), cellTxt('-')];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
-                  c.font = { name: 'Calibri', size: cn === 1 ? 12 : 11, bold: cn === 1, italic: cn === 4 };
-                  c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+                  c.font = { name: 'Calibri', size: sz(cn === 1 ? 12 : 11), bold: cn === 1, italic: cn === 4 };
+                  c.alignment = { vertical: 'middle', horizontal: cn === 4 ? techAlign : 'left', wrapText: true };
                   c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
                 });
               } else {
@@ -392,11 +420,17 @@ export async function exportScheduleToExcel(
                   runStartRow = cRow;
                 }
                 const inf = formatAssignmentTags(a, db.dept.id, schedule, state, 1, displayOptions);
-                r.values = [jl, bb.building, db.dept.name, `${inf.prefix}${inf.techName}`, inf.tags.join(' | ') || '-'];
+                r.values = [
+                  jl,
+                  rowTxt(bb.building),
+                  rowTxt(db.dept.name),
+                  cellTxt(`${inf.prefix}${inf.techName}`),
+                  cellTxt(inf.tags.join(' | ') || '-'),
+                ];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
-                  c.font = { name: 'Calibri', size: cn === 1 ? 12 : 11, bold: cn <= 4 };
-                  c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+                  c.font = { name: 'Calibri', size: sz(cn === 1 ? 12 : 11), bold: cn <= 4 };
+                  c.alignment = { vertical: 'middle', horizontal: cn === 4 ? techAlign : 'left', wrapText: true };
                   c.fill = {
                     type: 'pattern',
                     pattern: 'solid',
@@ -404,7 +438,7 @@ export async function exportScheduleToExcel(
                   };
                 });
               }
-              r.height = 24;
+              r.height = 30;
               cRow++;
               vi++;
             });
@@ -418,7 +452,7 @@ export async function exportScheduleToExcel(
         }
         if (cRow - 1 > ss) ws.mergeCells(ss, 1, cRow - 1, 1);
       });
-      ws.columns = [{ width: 30 }, { width: 20 }, { width: 28 }, { width: 26 }, { width: 42 }];
+      ws.columns = [{ width: 24 }, { width: 20 }, { width: 28 }, { width: 26 }, { width: 42 }];
     } else {
       let dn = 0;
       bData.forEach((bg) => {
@@ -427,28 +461,39 @@ export async function exportScheduleToExcel(
           dn++;
           const ds = cRow;
           const odd = dn % 2 === 1;
-          const dName = db.dept.isMergedPlaceholder ? 'Semua Bagian (Gabungan)' : db.dept.name;
+          const rawDName = db.dept.isMergedPlaceholder ? 'Semua Bagian (Gabungan)' : db.dept.name;
+          const dName = rowTxt(
+            showDeptPriority && db.dept.priorityTier === 'critical'
+              ? `${rawDName} · Prioritas Kritis`
+              : rawDName
+          );
           db.shiftBlocks.forEach((sb) => {
             const ss = cRow;
-            const jl = sb.label;
+            const jl = fmtShift(sb.label);
             (sb.assigned.length ? sb.assigned : [null]).forEach((a) => {
               const bgc = odd ? (vi % 2 ? 'FFF8FAFC' : 'FFFFFFFF') : vi % 2 ? 'FFE4EEFE' : 'FFEFF6FF';
               const r = ws.getRow(cRow);
               if (!a) {
-                r.values = [bg.building, dName, jl, '(Belum ada teknisi)', '-'];
+                r.values = [rowTxt(bg.building), dName, jl, cellTxt('(Belum ada teknisi)'), cellTxt('-')];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
-                  c.font = { name: 'Calibri', size: cn === 3 ? 12 : 11, bold: cn <= 3, italic: cn === 4 };
-                  c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+                  c.font = { name: 'Calibri', size: sz(cn === 3 ? 12 : 11), bold: cn <= 3, italic: cn === 4 };
+                  c.alignment = { vertical: 'middle', horizontal: cn === 4 ? techAlign : 'left', wrapText: true };
                   c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgc } };
                 });
               } else {
                 const inf = formatAssignmentTags(a, db.dept.id, schedule, state, 1, displayOptions);
-                r.values = [bg.building, dName, jl, `${inf.prefix}${inf.techName}`, inf.tags.join(' | ') || '-'];
+                r.values = [
+                  rowTxt(bg.building),
+                  dName,
+                  jl,
+                  cellTxt(`${inf.prefix}${inf.techName}`),
+                  cellTxt(inf.tags.join(' | ') || '-'),
+                ];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
-                  c.font = { name: 'Calibri', size: cn === 3 ? 12 : 11, bold: cn <= 4 };
-                  c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+                  c.font = { name: 'Calibri', size: sz(cn === 3 ? 12 : 11), bold: cn <= 4 };
+                  c.alignment = { vertical: 'middle', horizontal: cn === 4 ? techAlign : 'left', wrapText: true };
                   c.fill = {
                     type: 'pattern',
                     pattern: 'solid',
@@ -456,7 +501,7 @@ export async function exportScheduleToExcel(
                   };
                 });
               }
-              r.height = 24;
+              r.height = 30;
               cRow++;
               vi++;
             });
@@ -466,7 +511,7 @@ export async function exportScheduleToExcel(
         });
         if (cRow - 1 > bs) ws.mergeCells(bs, 1, cRow - 1, 1);
       });
-      ws.columns = [{ width: 20 }, { width: 28 }, { width: 30 }, { width: 26 }, { width: 42 }];
+      ws.columns = [{ width: 20 }, { width: 28 }, { width: 24 }, { width: 26 }, { width: 42 }];
     }
   }
 

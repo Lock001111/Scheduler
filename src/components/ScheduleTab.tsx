@@ -98,12 +98,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           showRangkap: parsed.showRangkap !== false,
           showRotationAndMeta: parsed.showRotationAndMeta !== false,
           showSwapStatus: parsed.showSwapStatus !== false,
+          showDeptPriority: parsed.showDeptPriority !== false,
         };
       }
     } catch {
       // ignore storage errors
     }
-    return { showRangkap: true, showRotationAndMeta: true, showSwapStatus: true };
+    return { showRangkap: true, showRotationAndMeta: true, showSwapStatus: true, showDeptPriority: true };
   });
   const updateDisplayOptions = (patch: Partial<OutputDisplayOptions>) => {
     setDisplayOptions((prev) => {
@@ -1180,6 +1181,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               className="h-3.5 w-3.5 accent-amber-600 shrink-0"
             />
             <span>Status Tukar Shift (⇄)</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={displayOptions.showDeptPriority !== false}
+              onChange={(e) => updateDisplayOptions({ showDeptPriority: e.target.checked })}
+              className="h-3.5 w-3.5 accent-blue-700 shrink-0"
+            />
+            <span>Keterangan Prioritas Bagian</span>
           </label>
         </div>
 

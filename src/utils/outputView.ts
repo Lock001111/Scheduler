@@ -3,10 +3,45 @@ import type {
   Department,
   EffectiveAssignment,
   OutputDisplayOptions,
+  OutputTextCase,
   ScheduleRecord,
   ShiftDefinition,
 } from '../types/schedule';
 import { computeSpanDatesForWeek, formatDateID, getDayName } from './dates';
+
+export function splitShiftLabelAndTime(
+  label: string,
+  start?: string,
+  end?: string
+): { title: string; timeRange: string } {
+  const raw = String(label || '').trim();
+  const m = raw.match(/^(.*?)\s*\((\d{1,2}[:.]\d{2}\s*-\s*\d{1,2}[:.]\d{2})\)\s*$/);
+  if (m) {
+    return {
+      title: m[1].trim() || raw,
+      timeRange: `(${m[2].trim()})`,
+    };
+  }
+  if (start && end) {
+    return {
+      title: raw || '-',
+      timeRange: `(${start} - ${end})`,
+    };
+  }
+  return {
+    title: raw || '-',
+    timeRange: '',
+  };
+}
+
+export function applyTextTransform(text: string, mode: OutputTextCase): string {
+  if (!text) return text;
+  if (mode === 'uppercase') return text.toUpperCase();
+  if (mode === 'capitalize') {
+    return text.replace(/(^|[\s(/·\-])([a-z\u00C0-\u024F])/g, (_, sep, ch: string) => sep + ch.toUpperCase());
+  }
+  return text;
+}
 import {
   formatCompactShiftLabel,
   getAssignmentShiftMeta,

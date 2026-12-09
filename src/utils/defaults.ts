@@ -2,6 +2,7 @@ import type {
   AppLockConfig,
   AppState,
   Department,
+  OutputTableStyleConfig,
   PriorityTier,
   ScheduleRecord,
   ShiftDefinition,
@@ -10,6 +11,28 @@ import type {
 } from '../types/schedule';
 import { computeSpanDatesForWeek, getActualWeekInfo, stepWeekPair } from './dates';
 import { buildScheduleRecord } from './scheduler';
+
+export const DEFAULT_OUTPUT_STYLE_CONFIG: OutputTableStyleConfig = {
+  fontSize: 'md',
+  techNameAlign: 'left',
+  textTransformCols: 'normal',
+  textTransformRows: 'normal',
+  textTransformCells: 'normal',
+};
+
+export function normalizeOutputStyleConfig(raw: unknown): OutputTableStyleConfig {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<OutputTableStyleConfig>;
+  const normalizeCase = (val: unknown) =>
+    val === 'capitalize' || val === 'uppercase' ? val : 'normal';
+  return {
+    fontSize: r.fontSize === 'sm' || r.fontSize === 'lg' ? r.fontSize : 'md',
+    techNameAlign:
+      r.techNameAlign === 'center' || r.techNameAlign === 'right' ? r.techNameAlign : 'left',
+    textTransformCols: normalizeCase(r.textTransformCols),
+    textTransformRows: normalizeCase(r.textTransformRows),
+    textTransformCells: normalizeCase(r.textTransformCells),
+  };
+}
 
 export function createEmptyAppLock(): AppLockConfig {
   return {
@@ -374,6 +397,7 @@ export function createDefaultState(): AppState {
     appLock: createEmptyAppLock(),
     rotationDirection: 'forward',
     defaultOutputMode: 'matrix',
+    outputStyleConfig: { ...DEFAULT_OUTPUT_STYLE_CONFIG },
     technicians,
     deptLocks: {
       'dept-inj': true,
@@ -616,6 +640,7 @@ export function normalizeStateData(raw: unknown): AppState {
     rotationDirection: p.rotationDirection === 'backward' ? 'backward' : 'forward',
     defaultOutputMode:
       p.defaultOutputMode === 'dept' || p.defaultOutputMode === 'shift' ? p.defaultOutputMode : 'matrix',
+    outputStyleConfig: normalizeOutputStyleConfig(p.outputStyleConfig),
     technicians,
     deptLocks: (p.deptLocks && typeof p.deptLocks === 'object' ? p.deptLocks : def.deptLocks) as Record<string, boolean>,
     recurringSpecials: Array.isArray(p.recurringSpecials)

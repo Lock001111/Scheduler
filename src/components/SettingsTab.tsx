@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   CheckCircle2,
   Download,
+  Eye,
   FolderOpen,
   HardDrive,
   KeyRound,
@@ -13,7 +17,15 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { AppState, InternalBackupSnapshot, OutputMode, RotationDirection } from '../types/schedule';
+import type {
+  AppState,
+  InternalBackupSnapshot,
+  OutputMode,
+  OutputTableStyleConfig,
+  OutputTableTextSize,
+  OutputTextAlign,
+  OutputTextCase,
+} from '../types/schedule';
 import {
   createSecretVerifier,
   decryptBackupPayload,
@@ -24,10 +36,17 @@ import {
   verifySecret,
   wrapDekWithSecret,
 } from '../utils/crypto';
-import { createDefaultState, normalizeStateData } from '../utils/defaults';
+import {
+  createDefaultState,
+  DEFAULT_OUTPUT_STYLE_CONFIG,
+  normalizeOutputStyleConfig,
+  normalizeStateData,
+} from '../utils/defaults';
 import { formatDateID } from '../utils/dates';
+import { formatSchedulePeriodText } from '../utils/outputView';
 import { getInternalBackups, saveInternalBackups } from '../utils/storage';
 import { Modal } from './Modal';
+import { OutputTable } from './OutputTable';
 import { WeekNavigator } from './WeekNavigator';
 
 interface SettingsTabProps {
@@ -60,8 +79,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onNotify,
 }) => {
   const [snapNav, setSnapNav] = useState({ week: dashboardWeek, year: dashboardYear });
-  const [rotDir, setRotDir] = useState<RotationDirection>(state.rotationDirection);
   const [defOut, setDefOut] = useState<OutputMode>(state.defaultOutputMode);
+  const [draftStyle, setDraftStyle] = useState<OutputTableStyleConfig>(() =>
+    normalizeOutputStyleConfig(state.outputStyleConfig)
+  );
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewMode, setPreviewMode] = useState<OutputMode>(state.defaultOutputMode);
+  const [previewCompact, setPreviewCompact] = useState(false);
 
   // Lock setup / update form
   const [pinInput, setPinInput] = useState('');
@@ -97,8 +121,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   useEffect(() => {
-    setRotDir(state.rotationDirection);
     setDefOut(state.defaultOutputMode);
+    setDraftStyle(normalizeOutputStyleConfig(state.outputStyleConfig));
     setIdleMin(state.appLock.idleMinutes);
     setLockOnLeave(state.appLock.lockOnLeave);
     setRecQuestion(state.appLock.recoveryQuestion);
@@ -123,10 +147,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const handleSaveGeneral = async () => {
     await onSaveState({
       ...state,
-      rotationDirection: rotDir,
       defaultOutputMode: defOut,
+      outputStyleConfig: { ...draftStyle },
     });
-    onNotify('Pengaturan umum disimpan.', 'success');
+    onNotify('Pengaturan umum & tampilan output disimpan.', 'success');
+  };
+
+  const handleResetGeneralDefault = () => {
+    setDefOut('matrix');
+    setDraftStyle({ ...DEFAULT_OUTPUT_STYLE_CONFIG });
+    onNotify('Pengaturan dikembalikan ke default awal. Klik Preview atau Simpan untuk menerapkan.', 'info');
   };
 
   const handleEnableOrUpdateLock = async (e: React.FormEvent) => {
@@ -365,24 +395,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   return (
     <div className="space-y-4 sm:space-y-6">
       {/* General Settings */}
-      <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs">
-        <div className="mb-4">
-          <h2 className="text-sm sm:text-base font-bold text-slate-900">Pengaturan Umum Penjadwalan</h2>
-          <p className="text-xs text-slate-500">Atur arah rotasi shift default dan tampilan tabel hasil jadwal.</p>
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-5">
+        <div className="border-b border-slate-100 pb-3.5">
+          <h2 className="text-sm sm:text-base font-bold text-slate-900">Pengaturan Umum Penjadwalan &amp; Output</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Atur tampilan default, ukuran teks, perataan nama teknisi, dan format huruf tabel jadwal. (Arah rotasi diatur di menu Master &amp; Rotasi → Urutan Rotasi).
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-600">Arah Rotasi Shift Mingguan</label>
-            <select
-              value={rotDir}
-              onChange={(e) => setRotDir(e.target.value as RotationDirection)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="forward">Rotasi Maju (Shift 1 → 2 → 3 → 1)</option>
-              <option value="backward">Rotasi Mundur (Shift 3 → 2 → 1 → 3)</option>
-            </select>
-          </div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-600">Tampilan Output Default</label>
             <select
@@ -395,16 +416,156 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <option value="shift">Ringkasan per Shift</option>
             </select>
           </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-600">
+              Ukuran Teks Tabel Output
+            </label>
+            <select
+              value={draftStyle.fontSize}
+              onChange={(e) =>
+                setDraftStyle((prev) => ({ ...prev, fontSize: e.target.value as OutputTableTextSize }))
+              }
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="sm">Kecil / Padat</option>
+              <option value="md">Normal (Default)</option>
+              <option value="lg">Besar</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-600">
+              Alignment Nama Teknisi pada Cell
+            </label>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-300 bg-slate-50 p-1">
+              {(
+                [
+                  ['left', 'Kiri', AlignLeft],
+                  ['center', 'Tengah', AlignCenter],
+                  ['right', 'Kanan', AlignRight],
+                ] as const
+              ).map(([val, lbl, Icon]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() =>
+                    setDraftStyle((prev) => ({ ...prev, techNameAlign: val as OutputTextAlign }))
+                  }
+                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                    draftStyle.techNameAlign === val
+                      ? 'bg-blue-800 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{lbl}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
-        <div className="mt-4 flex justify-end">
+        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+          <div>
+            <div className="text-xs font-bold text-slate-800">
+              Format Teks Output (Normal / Capitalized — Pengaturan Independen)
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Atur huruf besar secara terpisah untuk header kolom, label baris (jam kerja/lokasi), dan isian sel teknisi.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                1. Kolom (Header Tabel &amp; Bagian)
+              </label>
+              <select
+                value={draftStyle.textTransformCols}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({
+                    ...prev,
+                    textTransformCols: e.target.value as OutputTextCase,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
+                <option value="normal">Normal (Default)</option>
+                <option value="capitalize">Capitalized (Awal Kata)</option>
+                <option value="uppercase">CAPITALIZED (Huruf Besar Semua)</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                2. Baris (Jam Kerja &amp; Pengelompokan)
+              </label>
+              <select
+                value={draftStyle.textTransformRows}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({
+                    ...prev,
+                    textTransformRows: e.target.value as OutputTextCase,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
+                <option value="normal">Normal (Default)</option>
+                <option value="capitalize">Capitalized (Awal Kata)</option>
+                <option value="uppercase">CAPITALIZED (Huruf Besar Semua)</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                3. Isian (Nama Teknisi &amp; Keterangan)
+              </label>
+              <select
+                value={draftStyle.textTransformCells}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({
+                    ...prev,
+                    textTransformCells: e.target.value as OutputTextCase,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
+                <option value="normal">Normal (Default)</option>
+                <option value="capitalize">Capitalized (Awal Kata)</option>
+                <option value="uppercase">CAPITALIZED (Huruf Besar Semua)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-1">
           <button
             type="button"
-            onClick={handleSaveGeneral}
-            className="rounded-lg bg-blue-800 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+            onClick={handleResetGeneralDefault}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            Simpan Pengaturan Umum
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset ke Default
           </button>
+
+          <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewMode(defOut);
+                setPreviewOpen(true);
+              }}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              Preview Output
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveGeneral}
+              className="w-full sm:w-auto inline-flex items-center justify-center rounded-lg bg-blue-800 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+            >
+              Simpan Pengaturan Umum
+            </button>
+          </div>
         </div>
       </div>
 
@@ -561,8 +722,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       </div>
 
       {/* Auto Backup & Local Directory */}
-      <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-start sm:justify-between gap-3 border-b border-slate-100 pb-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="flex items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
               <HardDrive className="h-5 w-5" />
@@ -577,169 +738,193 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           <button
             type="button"
             onClick={() => void onRunBackupNow('Manual')}
-            className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+            className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900 shrink-0"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Backup Sekarang
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs font-semibold text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={bkEnabled}
-              onChange={(e) => setBkEnabled(e.target.checked)}
-              className="h-4 w-4 rounded accent-blue-700"
-            />
-            Aktifkan Auto-Backup Berkala
-          </label>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">Interval (Menit)</label>
-            <input
-              type="number"
-              min={5}
-              max={1440}
-              value={bkInterval}
-              onChange={(e) => setBkInterval(Number(e.target.value))}
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">Maks. Snapshot Internal</label>
-            <input
-              type="number"
-              min={2}
-              max={25}
-              value={bkMaxSnap}
-              onChange={(e) => setBkMaxSnap(Number(e.target.value))}
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">Prefix Nama File</label>
-            <input
-              type="text"
-              value={bkPrefix}
-              onChange={(e) => setBkPrefix(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-            />
-          </div>
-        </div>
-
-        <div className="mt-3 flex flex-wrap gap-4">
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={bkEncrypt}
-              onChange={(e) => setBkEncrypt(e.target.checked)}
-              className="h-4 w-4 rounded accent-blue-700"
-            />
-            Enkripsi file backup ekspor (.enc.json)
-          </label>
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={bkOverwrite}
-              onChange={(e) => setBkOverwrite(e.target.checked)}
-              className="h-4 w-4 rounded accent-blue-700"
-            />
-            Timpa 1 file backup utama di folder
-          </label>
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={bkAutoDl}
-              onChange={(e) => setBkAutoDl(e.target.checked)}
-              className="h-4 w-4 rounded accent-blue-700"
-            />
-            Fallback unduh otomatis jika folder belum dipilih
-          </label>
-        </div>
-
-        {/* Folder Status */}
-        <div className="mt-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 sm:px-3.5 py-2.5">
-          <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>
-              <span className="font-semibold text-slate-800">Folder Target:</span>{' '}
-              {dirHandle ? (
-                <span className="font-mono-data font-semibold text-emerald-700">{dirHandle.name}</span>
-              ) : (
-                <span>Belum terhubung (Browser Storage saja)</span>
-              )}
-            </span>
+        {/* Sub-section 1: Konfigurasi Auto-Backup */}
+        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 sm:p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+              1. Konfigurasi Auto-Backup &amp; Format File
+            </h3>
             {state.backupConfig.lastBackupAt && (
-              <span className="text-slate-400">
-                Terakhir: {new Date(state.backupConfig.lastBackupAt).toLocaleString('id-ID')}
+              <span className="text-[11px] text-slate-500 font-mono-data">
+                Backup terakhir: {new Date(state.backupConfig.lastBackupAt).toLocaleString('id-ID')}
               </span>
             )}
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void onPickBackupDir()}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              <FolderOpen className="h-3.5 w-3.5" /> Pilih Folder
-            </button>
-            {dirHandle && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void onVerifyBackupDir()}
-                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                >
-                  Izinkan Ulang
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void onDisconnectBackupDir()}
-                  className="rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
-                >
-                  Putus Folder
-                </button>
-              </>
-            )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Interval Auto-Backup (Menit)</label>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                value={bkInterval}
+                onChange={(e) => setBkInterval(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Maks. Snapshot Internal</label>
+              <input
+                type="number"
+                min={2}
+                max={25}
+                value={bkMaxSnap}
+                onChange={(e) => setBkMaxSnap(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Prefix Nama File Backup</label>
+              <input
+                type="text"
+                value={bkPrefix}
+                onChange={(e) => setBkPrefix(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+              <input
+                type="checkbox"
+                checked={bkEnabled}
+                onChange={(e) => setBkEnabled(e.target.checked)}
+                className="h-4 w-4 rounded accent-blue-700 shrink-0"
+              />
+              <span>Aktifkan Auto-Backup Berkala</span>
+            </label>
+            <label className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+              <input
+                type="checkbox"
+                checked={bkEncrypt}
+                onChange={(e) => setBkEncrypt(e.target.checked)}
+                className="h-4 w-4 rounded accent-blue-700 shrink-0"
+              />
+              <span>Enkripsi file backup ekspor (.enc.json)</span>
+            </label>
+            <label className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+              <input
+                type="checkbox"
+                checked={bkOverwrite}
+                onChange={(e) => setBkOverwrite(e.target.checked)}
+                className="h-4 w-4 rounded accent-blue-700 shrink-0"
+              />
+              <span>Timpa 1 file backup utama di folder</span>
+            </label>
+            <label className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+              <input
+                type="checkbox"
+                checked={bkAutoDl}
+                onChange={(e) => setBkAutoDl(e.target.checked)}
+                className="h-4 w-4 rounded accent-blue-700 shrink-0"
+              />
+              <span>Fallback unduh otomatis jika folder belum dipilih</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end pt-1">
             <button
               type="button"
               onClick={handleSaveBackupConfig}
-              className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              className="w-full sm:w-auto rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
             >
               Simpan Config Backup
             </button>
           </div>
         </div>
 
-        {/* Manual Export & Restore */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleDownloadBackupClick}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {bkEncrypt ? 'Unduh Backup Terenkripsi (.enc.json)' : 'Unduh Backup (.json)'}
-            </button>
-
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100">
-              <Upload className="h-3.5 w-3.5" />
-              Restore dari File (.json / .enc.json)
-              <input
-                type="file"
-                accept=".json"
-                onChange={handleRestoreFileChange}
-                className="hidden"
-              />
-            </label>
+        {/* Sub-section 2: Koneksi Folder Lokal & Ekspor/Restore */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 sm:p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                2. Folder Target Lokal
+              </h3>
+              <div className="text-xs text-slate-600">
+                <span className="font-semibold text-slate-800">Status Folder:</span>{' '}
+                {dirHandle ? (
+                  <span className="font-mono-data font-bold text-emerald-700">{dirHandle.name} (Terhubung)</span>
+                ) : (
+                  <span className="text-slate-500">Belum terhubung (Browser Storage saja)</span>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void onPickBackupDir()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <FolderOpen className="h-3.5 w-3.5" /> Pilih Folder
+              </button>
+              {dirHandle && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void onVerifyBackupDir()}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Izinkan Ulang
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onDisconnectBackupDir()}
+                    className="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                  >
+                    Putus Folder
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setResetConfirmOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> Reset Data Awal (10 Teknisi)
-          </button>
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 sm:p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                3. Ekspor Manual, Restore &amp; Reset
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Unduh salinan data jadwal atau pulihkan dari file JSON cadangan Anda.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadBackupClick}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {bkEncrypt ? 'Unduh Backup (.enc.json)' : 'Unduh Backup (.json)'}
+              </button>
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100">
+                <Upload className="h-3.5 w-3.5" />
+                Restore dari File
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={handleRestoreFileChange}
+                  className="hidden"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setResetConfirmOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 sm:ml-auto"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Reset Data Awal
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* Snapshot History */}
@@ -952,6 +1137,129 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
         </form>
       </Modal>
+
+      {/* Output Style Preview Modal */}
+      {(() => {
+        const previewSchedule =
+          (state.activeScheduleId && state.history.find((h) => h.id === state.activeScheduleId)) ||
+          (state.history.length > 0
+            ? [...state.history].sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber)[0]
+            : null);
+        const previewState: AppState = {
+          ...state,
+          defaultOutputMode: defOut,
+          outputStyleConfig: draftStyle,
+        };
+        const sizeLabel =
+          draftStyle.fontSize === 'sm' ? 'Kecil' : draftStyle.fontSize === 'lg' ? 'Besar' : 'Normal';
+        const alignLabel =
+          draftStyle.techNameAlign === 'center'
+            ? 'Tengah'
+            : draftStyle.techNameAlign === 'right'
+              ? 'Kanan'
+              : 'Kiri';
+        const caseLabel = (c: OutputTextCase) =>
+          c === 'uppercase' ? 'KAPITAL' : c === 'capitalize' ? 'Capitalized' : 'Normal';
+
+        return (
+          <Modal
+            open={previewOpen}
+            onClose={() => setPreviewOpen(false)}
+            title="Preview Tampilan Output Jadwal (Sebelum Disimpan)"
+            size="xl"
+            footer={
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(false)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSaveGeneral();
+                    setPreviewOpen(false);
+                  }}
+                  className="rounded-lg bg-blue-800 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                >
+                  Simpan Pengaturan Ini
+                </button>
+              </>
+            }
+          >
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                <div className="text-[11px] text-slate-600">
+                  <span className="font-bold text-slate-800">Pengaturan Preview:</span> Ukuran{' '}
+                  <strong className="text-blue-900">{sizeLabel}</strong> · Align{' '}
+                  <strong className="text-blue-900">{alignLabel}</strong> · Kolom{' '}
+                  <strong className="text-blue-900">{caseLabel(draftStyle.textTransformCols)}</strong> · Baris{' '}
+                  <strong className="text-blue-900">{caseLabel(draftStyle.textTransformRows)}</strong> · Isian{' '}
+                  <strong className="text-blue-900">{caseLabel(draftStyle.textTransformCells)}</strong>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewCompact((c) => !c)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      previewCompact
+                        ? 'border-blue-800 bg-blue-800 text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{previewCompact ? 'Compact' : 'Standar'}</span>
+                  </button>
+                  <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5">
+                    {(['matrix', 'dept', 'shift'] as OutputMode[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setPreviewMode(m)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          previewMode === m ? 'bg-white text-blue-950 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        {m === 'matrix' ? 'Matriks' : m === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {previewSchedule ? (
+                <div className="rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-800 pb-2.5 mb-3">
+                    <div>
+                      <h4 className="text-sm sm:text-base font-extrabold text-slate-900">
+                        JADWAL SHIFT TEKNISI PRODUKSI
+                      </h4>
+                      <p className="text-xs font-semibold text-slate-700 mt-0.5">
+                        {formatSchedulePeriodText(previewSchedule, previewState)}
+                      </p>
+                    </div>
+                    <span className="text-xs font-bold font-mono-data text-blue-900">
+                      Week #{previewSchedule.weekNumber} ({previewSchedule.year})
+                    </span>
+                  </div>
+                  <OutputTable
+                    schedule={previewSchedule}
+                    state={previewState}
+                    outputMode={previewMode}
+                    isCompact={previewCompact}
+                  />
+                </div>
+              ) : (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-500">
+                  Belum ada jadwal tersimpan untuk ditampilkan pada preview. Buat atau simpan minimal 1 jadwal mingguan terlebih dahulu.
+                </div>
+              )}
+            </div>
+          </Modal>
+        );
+      })()}
 
       {/* Reset Factory Confirmation */}
       <Modal

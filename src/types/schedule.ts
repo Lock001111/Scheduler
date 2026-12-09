@@ -3,11 +3,23 @@ export type PlacementMode = 'regular' | 'flexible' | 'fixed';
 export type TechRole = 'leader' | 'technician';
 export type RotationDirection = 'forward' | 'backward';
 export type OutputMode = 'matrix' | 'dept' | 'shift';
+export type OutputTableTextSize = 'sm' | 'md' | 'lg';
+export type OutputTextAlign = 'left' | 'center' | 'right';
+export type OutputTextCase = 'normal' | 'capitalize' | 'uppercase';
+
+export interface OutputTableStyleConfig {
+  fontSize: OutputTableTextSize;
+  techNameAlign: OutputTextAlign;
+  textTransformCols: OutputTextCase;
+  textTransformRows: OutputTextCase;
+  textTransformCells: OutputTextCase;
+}
 
 export interface OutputDisplayOptions {
   showRangkap: boolean;
   showRotationAndMeta: boolean;
   showSwapStatus: boolean;
+  showDeptPriority?: boolean;
 }
 
 export interface Department {
@@ -244,6 +256,7 @@ export interface AppState {
   appLock: AppLockConfig;
   rotationDirection: RotationDirection;
   defaultOutputMode: OutputMode;
+  outputStyleConfig?: OutputTableStyleConfig;
   technicians: Technician[];
   deptLocks: Record<string, boolean>;
   recurringSpecials: SpecialAssignment[];
