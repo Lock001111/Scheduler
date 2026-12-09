@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Trash2 } from 'lucide-react';
 import type {
   AppState,
   OutputMode,
@@ -714,9 +714,11 @@ export const SwapModal: React.FC<SwapModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setParticipants(participants.filter((_, j) => j !== idx))}
-                      className="text-xs font-semibold text-red-600 hover:text-red-800"
+                      className="rounded p-1 text-red-600 hover:bg-red-50"
+                      title="Hapus"
+                      aria-label="Hapus"
                     >
-                      Hapus
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
@@ -996,9 +998,11 @@ export const QuickSlotEditModal: React.FC<QuickSlotEditModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleRemove(a.slotId)}
-                    className="font-semibold text-red-600 hover:text-red-800"
+                    className="rounded p-1 text-red-600 hover:bg-red-50"
+                    title="Hapus"
+                    aria-label="Hapus"
                   >
-                    Hapus
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               );

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, Lock, Plus, RotateCcw, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Lock, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
 import type {
   AppState,
   Department,
@@ -1596,9 +1596,11 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                           <button
                             type="button"
                             onClick={() => openTechModal(t)}
-                            className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 mr-1"
+                            className="rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100 mr-1"
+                            title="Edit"
+                            aria-label="Edit"
                           >
-                            Edit
+                            <Pencil className="h-3.5 w-3.5 inline" />
                           </button>
                           <button
                             type="button"
@@ -1608,8 +1610,9 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 technicians: state.technicians.filter((x) => x.uid !== t.uid),
                               })
                             }
-                            className="rounded p-1 text-red-600 hover:bg-red-50"
+                            className="rounded p-1.5 text-red-600 hover:bg-red-50"
                             title="Hapus"
+                            aria-label="Hapus"
                           >
                             <Trash2 className="h-3.5 w-3.5 inline" />
                           </button>
@@ -1971,9 +1974,11 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() => openDeptModal(d)}
-                                className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 mr-1"
+                                className="rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100 mr-1"
+                                title="Edit"
+                                aria-label="Edit"
                               >
-                                Edit
+                                <Pencil className="h-3.5 w-3.5 inline" />
                               </button>
                               <button
                                 type="button"
@@ -1987,7 +1992,9 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                     departments: state.departments.filter((x) => x.id !== d.id),
                                   });
                                 }}
-                                className="rounded p-1 text-red-600 hover:bg-red-50"
+                                className="rounded p-1.5 text-red-600 hover:bg-red-50"
+                                title="Hapus"
+                                aria-label="Hapus"
                               >
                                 <Trash2 className="h-3.5 w-3.5 inline" />
                               </button>
@@ -2213,9 +2220,11 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() => openShiftModal(s)}
-                                className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold mr-1"
+                                className="rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100 mr-1"
+                                title="Edit"
+                                aria-label="Edit"
                               >
-                                Edit
+                                <Pencil className="h-3.5 w-3.5 inline" />
                               </button>
                               <button
                                 type="button"
@@ -2225,7 +2234,9 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                     shifts: state.shifts.filter((x) => x.id !== s.id),
                                   })
                                 }
-                                className="rounded p-1 text-red-600 hover:bg-red-50"
+                                className="rounded p-1.5 text-red-600 hover:bg-red-50"
+                                title="Hapus"
+                                aria-label="Hapus"
                               >
                                 <Trash2 className="h-3.5 w-3.5 inline" />
                               </button>
@@ -2282,9 +2293,11 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                       delete next[cat];
                       onSaveState({ ...state, skillCategories: next });
                     }}
-                    className="text-xs font-semibold text-red-600 hover:text-red-800"
+                    className="rounded p-1 text-red-600 hover:bg-red-50"
+                    title="Hapus"
+                    aria-label="Hapus"
                   >
-                    Hapus
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
