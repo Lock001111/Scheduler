@@ -8,11 +8,15 @@ import type {
   PriorityTier,
   RotationDirection,
   ShiftDefinition,
+  TechLevelCategory,
+  TechLevelDefinition,
   Technician,
   TechPlacement,
   TechRole,
 } from '../types/schedule';
 import { uid } from '../utils/dates';
+import { DEFAULT_TECH_LEVELS, inferTechLevelCategory } from '../utils/defaults';
+import { sortLevelsByMaster } from '../utils/weeklyAnalysis';
 import {
   applyManualRotationToSavedSchedule,
   computeBuildingRotationCycles,
@@ -174,8 +178,11 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   const [sEnd, setSEnd] = useState('15:30');
   const [sColor, setSColor] = useState('#2563eb');
 
-  // Skill Category
+  // Skill Category & Level Master
   const [newSkillCat, setNewSkillCat] = useState('');
+  const [newLevelName, setNewLevelName] = useState('');
+  const [newLevelCat, setNewLevelCat] = useState<TechLevelCategory>('middle');
+  const [tLevelCustomMode, setTLevelCustomMode] = useState(false);
 
   // Table Sorting States
   const [rotSort, setRotSort] = useState<SortState<'building' | 'tech' | 'depts' | 'actual' | 'virtual' | 'next'>>({
@@ -567,12 +574,20 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   };
 
   /* --- TECH MODAL HANDLERS --- */
+  const masterLevelsSorted = [...(state.techLevels || [])].sort(
+    (a, b) => a.order - b.order || a.name.localeCompare(b.name, undefined, { numeric: true })
+  );
+
   const openTechModal = (tech: Technician | null) => {
     setEditTech(tech);
     if (tech) {
       setTEmpId(tech.empId);
       setTName(tech.name);
+      const inMaster = masterLevelsSorted.some(
+        (lv) => lv.name.trim().toLowerCase() === (tech.level || '').trim().toLowerCase()
+      );
       setTLevel(tech.level);
+      setTLevelCustomMode(!inMaster && Boolean(tech.level));
       setTRole(tech.role || 'technician');
       setTHomeBldg(tech.homeBuilding || buildings[0] || 'ALL');
       setTMode(tech.placementMode);
@@ -583,9 +598,14 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       setTPlacements(JSON.parse(JSON.stringify(tech.placements || [])));
       setTActive(tech.isActive !== false);
     } else {
+      const defLvl =
+        masterLevelsSorted.find((lv) => lv.category === 'middle')?.name ||
+        masterLevelsSorted[0]?.name ||
+        'Middle';
       setTEmpId(`TEK-${String(state.technicians.length + 1).padStart(3, '0')}`);
       setTName('');
-      setTLevel('Middle');
+      setTLevel(defLvl);
+      setTLevelCustomMode(false);
       setTRole('technician');
       setTHomeBldg(buildings[0] || 'ALL');
       setTMode('regular');
@@ -624,11 +644,32 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         ? [{ deptId: tFixedDept, priority: 1, order: 0 }]
         : [];
 
+    const finalLevelName =
+      tLevel.trim() ||
+      masterLevelsSorted.find((lv) => lv.category === 'middle')?.name ||
+      masterLevelsSorted[0]?.name ||
+      'Middle';
+
+    const matchedMaster = masterLevelsSorted.find(
+      (lv) => lv.name.trim().toLowerCase() === finalLevelName.toLowerCase()
+    );
+    const nextTechLevels: TechLevelDefinition[] = matchedMaster
+      ? masterLevelsSorted
+      : [
+          ...masterLevelsSorted,
+          {
+            id: uid('lvl'),
+            name: finalLevelName,
+            order: masterLevelsSorted.length + 1,
+            category: inferTechLevelCategory(finalLevelName),
+          },
+        ];
+
     const payload: Technician = {
       uid: editTech?.uid || uid('t'),
       empId: tEmpId.trim(),
       name: tName.trim(),
-      level: tLevel.trim() || 'Middle',
+      level: matchedMaster ? matchedMaster.name : finalLevelName,
       role: tRole,
       isActive: tActive,
       homeBuilding: tHomeBldg,
@@ -643,7 +684,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
     const nextTechs = editTech
       ? state.technicians.map((t) => (t.uid === editTech.uid ? payload : t))
       : [...state.technicians, payload];
-    onSaveState({ ...state, technicians: nextTechs });
+    onSaveState({ ...state, technicians: nextTechs, techLevels: nextTechLevels });
     setTechModalOpen(false);
     onNotify('Data teknisi disimpan.', 'success');
   };
@@ -798,7 +839,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             ['tech', `Master Teknisi (${state.technicians.length})`],
             ['dept', 'Gedung & Bagian Prioritas'],
             ['shift', 'Jam Kerja & Rentang Mingguan'],
-            ['skills', 'Master Keterampilan'],
+            ['skills', 'Level & Keterampilan'],
           ] as [MasterSubTab, string][]
         ).map(([key, label]) => (
           <button
@@ -1437,8 +1478,16 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 />
                 <button
                   type="button"
+                  onClick={() => setSubTab('skills')}
+                  className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Atur Master Level
+                </button>
+                <button
+                  type="button"
                   onClick={() => openTechModal(null)}
-                  className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+                  className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Tambah Teknisi
@@ -1506,8 +1555,16 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                           return mul * a.empId.localeCompare(b.empId);
                         case 'name':
                           return mul * a.name.localeCompare(b.name);
-                        case 'level':
-                          return mul * a.level.localeCompare(b.level);
+                        case 'level': {
+                          const ordered = sortLevelsByMaster([a.level, b.level], state.techLevels);
+                          const cmp =
+                            ordered[0] === ordered[1]
+                              ? 0
+                              : ordered[0] === a.level
+                                ? -1
+                                : 1;
+                          return mul * cmp;
+                        }
                         case 'specialty':
                           return mul * a.specialty.localeCompare(b.specialty);
                         case 'building':
@@ -2253,104 +2310,394 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         </div>
       )}
 
-      {/* 5. SKILLS TAB */}
-      {subTab === 'skills' && (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
-            <h2 className="text-sm sm:text-base font-bold text-slate-900">Master Kategori &amp; Keterampilan Teknisi</h2>
-            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-              <input
-                type="text"
-                value={newSkillCat}
-                onChange={(e) => setNewSkillCat(e.target.value)}
-                placeholder="Nama kategori baru..."
-                className="w-full sm:w-auto rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  const cl = newSkillCat.trim();
-                  if (!cl || state.skillCategories[cl]) return;
-                  onSaveState({ ...state, skillCategories: { ...state.skillCategories, [cl]: [] } });
-                  setNewSkillCat('');
-                }}
-                className="w-full sm:w-auto rounded-lg bg-blue-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap"
-              >
-                + Tambah Kategori
-              </button>
-            </div>
-          </div>
+      {/* 5. MASTER LEVEL & SKILLS TAB */}
+      {subTab === 'skills' && (() => {
+        const currentLevels = [...(state.techLevels || [])].sort(
+          (a, b) => a.order - b.order || a.name.localeCompare(b.name, undefined, { numeric: true })
+        );
+        const mappedLower = new Set(currentLevels.map((l) => l.name.trim().toLowerCase()));
+        const unmappedTechLevels = [
+          ...new Set(
+            state.technicians
+              .map((t) => t.level.trim())
+              .filter((lv) => lv && !mappedLower.has(lv.toLowerCase()))
+          ),
+        ];
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {skillCategories.map((cat) => (
-              <div key={cat} className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                  <span className="font-bold text-sm text-blue-950">{cat}</span>
+        const saveReindexedLevels = (list: TechLevelDefinition[], nextTechs?: Technician[]) => {
+          const normalized = list.map((item, idx) => ({ ...item, order: idx + 1 }));
+          onSaveState({
+            ...state,
+            techLevels: normalized,
+            ...(nextTechs ? { technicians: nextTechs } : {}),
+          });
+        };
+
+        const handleAddLevel = () => {
+          const clean = newLevelName.trim();
+          if (!clean) return;
+          if (currentLevels.some((l) => l.name.trim().toLowerCase() === clean.toLowerCase())) {
+            onNotify(`Level "${clean}" sudah ada di daftar.`, 'info');
+            return;
+          }
+          saveReindexedLevels([
+            ...currentLevels,
+            {
+              id: uid('lvl'),
+              name: clean,
+              order: currentLevels.length + 1,
+              category: newLevelCat,
+            },
+          ]);
+          setNewLevelName('');
+          onNotify(`Level "${clean}" ditambahkan ke Master Level.`, 'success');
+        };
+
+        const handleMoveLevel = (idx: number, delta: -1 | 1) => {
+          const targetIdx = idx + delta;
+          if (targetIdx < 0 || targetIdx >= currentLevels.length) return;
+          const copy = [...currentLevels];
+          const [moved] = copy.splice(idx, 1);
+          copy.splice(targetIdx, 0, moved);
+          saveReindexedLevels(copy);
+        };
+
+        const handleRenameLevel = (item: TechLevelDefinition, rawNewName: string) => {
+          const nextName = rawNewName.trim();
+          if (!nextName || nextName === item.name) return;
+          if (
+            currentLevels.some(
+              (l) => l.id !== item.id && l.name.trim().toLowerCase() === nextName.toLowerCase()
+            )
+          ) {
+            onNotify(`Nama level "${nextName}" sudah dipakai baris lain.`, 'error');
+            return;
+          }
+          const oldLower = item.name.trim().toLowerCase();
+          const updatedTechs = state.technicians.map((t) =>
+            t.level.trim().toLowerCase() === oldLower ? { ...t, level: nextName } : t
+          );
+          const updatedLevels = currentLevels.map((l) =>
+            l.id === item.id ? { ...l, name: nextName } : l
+          );
+          saveReindexedLevels(updatedLevels, updatedTechs);
+          onNotify(`Level "${item.name}" diubah menjadi "${nextName}" & disinkronkan ke data teknisi.`, 'success');
+        };
+
+        return (
+          <div className="space-y-8">
+            {/* Section A: Master Level Teknisi & Mapping Analisa */}
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                    Master Level Teknisi &amp; Mapping Analisa
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Sesuaikan daftar level (misal Level 1/2/3, Kepala, Petugas), urutan tingkatannya pada tabel analisa, dan perannya dalam deteksi risiko komposisi tim.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveReindexedLevels(DEFAULT_TECH_LEVELS.map((d) => ({ ...d })));
+                    onNotify('Daftar Master Level dikembalikan ke bawaan (Lead, Senior, Middle, Junior).', 'info');
+                  }}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset Level Bawaan
+                </button>
+              </div>
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={state.enableLevelRiskCheck !== false}
+                  onChange={(e) =>
+                    onSaveState({ ...state, enableLevelRiskCheck: e.target.checked })
+                  }
+                  className="mt-0.5 h-4 w-4 accent-blue-700 shrink-0"
+                />
+                <span>
+                  <strong className="text-slate-900">
+                    Aktifkan peringatan risiko komposisi level pada Analisa Jadwal
+                  </strong>{' '}
+                  — memberi tanda perhatian apabila suatu gedung di shift utama hanya diisi oleh kategori{' '}
+                  <strong>Dasar / Pemula</strong> tanpa pendamping (<strong>Senior / Menengah</strong> atau{' '}
+                  <strong>Leader</strong>).
+                </span>
+              </label>
+
+              {unmappedTechLevels.length > 0 && (
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                  <div>
+                    <strong>Level belum terdaftar ({unmappedTechLevels.length}):</strong>{' '}
+                    <span className="font-mono-data">{unmappedTechLevels.join(', ')}</span> — dipakai di data teknisi namun belum dipetakan di sini.
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
-                      const next = { ...state.skillCategories };
-                      delete next[cat];
-                      onSaveState({ ...state, skillCategories: next });
+                      const extras: TechLevelDefinition[] = unmappedTechLevels.map((nm, i) => ({
+                        id: uid('lvl'),
+                        name: nm,
+                        order: currentLevels.length + i + 1,
+                        category: inferTechLevelCategory(nm),
+                      }));
+                      saveReindexedLevels([...currentLevels, ...extras]);
+                      onNotify('Semua level teknisi berhasil didaftarkan ke Master Level.', 'success');
                     }}
-                    className="rounded p-1 text-red-600 hover:bg-red-50"
-                    title="Hapus"
-                    aria-label="Hapus"
+                    className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap shrink-0"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    Daftarkan Otomatis
                   </button>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {(state.skillCategories[cat] || []).map((sk) => (
-                    <span
-                      key={sk}
-                      className="inline-flex items-center gap-1 rounded border border-blue-200 bg-white px-2 py-1 text-xs font-medium text-slate-800"
-                    >
-                      {sk}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSaveState({
-                            ...state,
-                            skillCategories: {
-                              ...state.skillCategories,
-                              [cat]: state.skillCategories[cat].filter((x) => x !== sk),
-                            },
-                          })
-                        }
-                        className="text-red-600 font-bold ml-1"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                </div>
+              )}
+
+              <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full min-w-[660px] lg:min-w-0 border-collapse text-xs bg-white">
+                  <thead>
+                    <tr className="bg-blue-950 text-white">
+                      <th className="border border-slate-700 px-3 py-2 text-center w-24">Urutan</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left">Nama Level (Tampil di Form &amp; Analisa)</th>
+                      <th className="border border-slate-700 px-3 py-2 text-left w-72">Kategori Mapping Analisa</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center w-28">Teknisi</th>
+                      <th className="border border-slate-700 px-3 py-2 text-center w-20">Hapus</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {currentLevels.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                          Belum ada level terdaftar. Tambahkan level pada formulir di bawah ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      currentLevels.map((lv, idx) => {
+                        const usedCount = state.technicians.filter(
+                          (t) => t.level.trim().toLowerCase() === lv.name.trim().toLowerCase()
+                        ).length;
+                        return (
+                          <tr key={lv.id} className="hover:bg-slate-50">
+                            <td className="border border-slate-200 px-2.5 py-2 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <span className="font-mono-data tabular-nums font-bold text-slate-500 w-5 text-right">
+                                  {idx + 1}.
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveLevel(idx, -1)}
+                                  className="rounded border border-slate-300 p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                                  title="Naikkan urutan"
+                                  aria-label="Naikkan urutan"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === currentLevels.length - 1}
+                                  onClick={() => handleMoveLevel(idx, 1)}
+                                  className="rounded border border-slate-300 p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                                  title="Turunkan urutan"
+                                  aria-label="Turunkan urutan"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2">
+                              <input
+                                type="text"
+                                key={`${lv.id}-${lv.name}`}
+                                defaultValue={lv.name}
+                                onBlur={(e) => handleRenameLevel(lv, e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+                                title="Ubah nama lalu Enter/klik luar untuk menyimpan dan menyinkronkan teknisi"
+                              />
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2">
+                              <select
+                                value={lv.category}
+                                onChange={(e) => {
+                                  const cat = e.target.value as TechLevelCategory;
+                                  saveReindexedLevels(
+                                    currentLevels.map((x) => (x.id === lv.id ? { ...x, category: cat } : x))
+                                  );
+                                }}
+                                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+                              >
+                                <option value="senior">Senior / Kepala (Bisa Mendampingi)</option>
+                                <option value="middle">Menengah / Mandiri (Cukup Mandiri)</option>
+                                <option value="entry">Dasar / Pemula (Butuh Pendamping)</option>
+                                <option value="neutral">Netral (Abaikan dari Cek Risiko Level)</option>
+                              </select>
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center font-mono-data tabular-nums font-bold text-slate-700">
+                              {usedCount} org
+                            </td>
+                            <td className="border border-slate-200 px-3 py-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  saveReindexedLevels(currentLevels.filter((x) => x.id !== lv.id));
+                                  onNotify(`Level "${lv.name}" dihapus dari daftar Master Level.`, 'info');
+                                }}
+                                className="rounded p-1.5 text-red-600 hover:bg-red-50"
+                                title="Hapus"
+                                aria-label="Hapus"
+                              >
+                                <Trash2 className="h-3.5 w-3.5 inline" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Add new level row */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
                 <input
                   type="text"
-                  placeholder="Tambah skill lalu Enter..."
+                  value={newLevelName}
+                  onChange={(e) => setNewLevelName(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
-                      const v = (e.target as HTMLInputElement).value.trim();
-                      if (!v) return;
-                      if (!state.skillCategories[cat].includes(v)) {
-                        onSaveState({
-                          ...state,
-                          skillCategories: {
-                            ...state.skillCategories,
-                            [cat]: [...state.skillCategories[cat], v],
-                          },
-                        });
-                      }
-                      (e.target as HTMLInputElement).value = '';
+                      e.preventDefault();
+                      handleAddLevel();
                     }
                   }}
-                  className="mt-auto rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  placeholder="Tambah level baru (misal: Kepala, Level 3, Petugas)..."
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
                 />
+                <select
+                  value={newLevelCat}
+                  onChange={(e) => setNewLevelCat(e.target.value as TechLevelCategory)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                >
+                  <option value="senior">Senior / Kepala (Pendamping)</option>
+                  <option value="middle">Menengah / Mandiri</option>
+                  <option value="entry">Dasar / Pemula (Butuh Pendamping)</option>
+                  <option value="neutral">Netral (Abaikan Cek Risiko)</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={handleAddLevel}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Level
+                </button>
               </div>
-            ))}
+            </div>
+
+            {/* Section B: Master Kategori & Keterampilan */}
+            <div className="space-y-4 border-t border-slate-200 pt-6">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+                <h2 className="text-sm sm:text-base font-bold text-slate-900">Master Kategori &amp; Keterampilan Teknisi</h2>
+                <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+                  <input
+                    type="text"
+                    value={newSkillCat}
+                    onChange={(e) => setNewSkillCat(e.target.value)}
+                    placeholder="Nama kategori baru..."
+                    className="w-full sm:w-auto rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cl = newSkillCat.trim();
+                      if (!cl || state.skillCategories[cl]) return;
+                      onSaveState({ ...state, skillCategories: { ...state.skillCategories, [cl]: [] } });
+                      setNewSkillCat('');
+                    }}
+                    className="w-full sm:w-auto rounded-lg bg-blue-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap"
+                  >
+                    + Tambah Kategori
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {skillCategories.map((cat) => (
+                  <div key={cat} className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3">
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                      <span className="font-bold text-sm text-blue-950">{cat}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = { ...state.skillCategories };
+                          delete next[cat];
+                          onSaveState({ ...state, skillCategories: next });
+                        }}
+                        className="rounded p-1 text-red-600 hover:bg-red-50"
+                        title="Hapus"
+                        aria-label="Hapus"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(state.skillCategories[cat] || []).map((sk) => (
+                        <span
+                          key={sk}
+                          className="inline-flex items-center gap-1 rounded border border-blue-200 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                        >
+                          {sk}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSaveState({
+                                ...state,
+                                skillCategories: {
+                                  ...state.skillCategories,
+                                  [cat]: state.skillCategories[cat].filter((x) => x !== sk),
+                                },
+                              })
+                            }
+                            className="text-red-600 font-bold ml-1"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Tambah skill lalu Enter..."
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const v = (e.target as HTMLInputElement).value.trim();
+                          if (!v) return;
+                          if (!state.skillCategories[cat].includes(v)) {
+                            onSaveState({
+                              ...state,
+                              skillCategories: {
+                                ...state.skillCategories,
+                                [cat]: [...state.skillCategories[cat], v],
+                              },
+                            });
+                          }
+                          (e.target as HTMLInputElement).value = '';
+                        }
+                      }}
+                      className="mt-auto rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: TECH */}
       <Modal
@@ -2388,7 +2735,45 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             </div>
             <div>
               <label className="block font-semibold text-slate-600 mb-1">Level</label>
-              <input type="text" value={tLevel} onChange={(e) => setTLevel(e.target.value)} className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
+              <select
+                value={
+                  tLevelCustomMode
+                    ? '__custom__'
+                    : masterLevelsSorted.find(
+                        (lv) => lv.name.trim().toLowerCase() === tLevel.trim().toLowerCase()
+                      )?.name || '__custom__'
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__custom__') {
+                    setTLevelCustomMode(true);
+                    setTLevel('');
+                  } else {
+                    setTLevelCustomMode(false);
+                    setTLevel(val);
+                  }
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+              >
+                {masterLevelsSorted.map((lv) => (
+                  <option key={lv.id} value={lv.name}>
+                    {lv.name}
+                  </option>
+                ))}
+                <option value="__custom__">+ Tulis Level Baru...</option>
+              </select>
+              {(tLevelCustomMode ||
+                !masterLevelsSorted.some(
+                  (lv) => lv.name.trim().toLowerCase() === tLevel.trim().toLowerCase()
+                )) && (
+                <input
+                  type="text"
+                  value={tLevel}
+                  onChange={(e) => setTLevel(e.target.value)}
+                  placeholder="Nama level baru..."
+                  className="mt-1.5 w-full rounded-lg border border-blue-300 bg-blue-50/40 px-2.5 py-1.5 text-xs"
+                />
+              )}
             </div>
             <div>
               <label className="block font-semibold text-slate-600 mb-1">Gedung Utama</label>

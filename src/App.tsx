@@ -659,6 +659,10 @@ export default function App() {
             state={state}
             dashboardWeek={dashboard.weekNumber}
             dashboardYear={dashboard.year}
+            onOpenMasterLevels={() => {
+              switchMasterSubTab('skills');
+              switchMainTab('master');
+            }}
             onNotify={notify}
           />
         )}

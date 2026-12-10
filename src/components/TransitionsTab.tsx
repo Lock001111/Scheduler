@@ -8,6 +8,7 @@ import {
   Eye,
   FileSpreadsheet,
   ShieldAlert,
+  SlidersHorizontal,
   Users,
 } from 'lucide-react';
 import type { AppState, TechTransitionRow, TransitionCategory } from '../types/schedule';
@@ -24,6 +25,7 @@ interface TransitionsTabProps {
   state: AppState;
   dashboardWeek: number;
   dashboardYear: number;
+  onOpenMasterLevels?: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -57,6 +59,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
   state,
   dashboardWeek,
   dashboardYear,
+  onOpenMasterLevels,
   onNotify,
 }) => {
   const actual = getActualWeekInfo();
@@ -890,6 +893,17 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
                           </div>
                           <div className="font-bold text-xs leading-snug">{rk.title}</div>
                           <div className="text-[11px] opacity-90 mt-0.5 leading-relaxed">{rk.detail}</div>
+                          {onOpenMasterLevels &&
+                            (rk.id === 'risk-unmapped-levels' || rk.id.startsWith('risk-entry-only-')) && (
+                              <button
+                                type="button"
+                                onClick={onOpenMasterLevels}
+                                className="mt-1.5 inline-flex items-center gap-1 rounded border border-amber-400/70 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                              >
+                                <SlidersHorizontal className="h-3 w-3" />
+                                Sesuaikan Mapping Level
+                              </button>
+                            )}
                         </div>
                       </div>
                     ))}
@@ -1014,13 +1028,25 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
 
                 {/* 4. Persebaran Spesialisasi, Level & Skill */}
                 <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 space-y-5">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Persebaran Spesialisasi, Level &amp; Keterampilan per Shift
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Memastikan keseimbangan bidang keahlian (Mekanik/Elektrik/Utility), senioritas level, dan skill teknis di setiap jam kerja aktif.
-                    </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Persebaran Spesialisasi, Level &amp; Keterampilan per Shift
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Memastikan keseimbangan bidang keahlian, urutan &amp; komposisi level teknisi (sesuai Master Level), serta skill teknis di setiap jam kerja aktif.
+                      </p>
+                    </div>
+                    {onOpenMasterLevels && (
+                      <button
+                        type="button"
+                        onClick={onOpenMasterLevels}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        Atur Master Level &amp; Mapping
+                      </button>
+                    )}
                   </div>
 
                   {/* 4A. Spesialisasi & Level per Shift */}

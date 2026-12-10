@@ -7,10 +7,89 @@ import type {
   ScheduleRecord,
   ShiftDefinition,
   SwapLogEntry,
+  TechLevelCategory,
+  TechLevelDefinition,
   Technician,
 } from '../types/schedule';
 import { computeSpanDatesForWeek, getActualWeekInfo, stepWeekPair } from './dates';
 import { buildScheduleRecord } from './scheduler';
+
+export const DEFAULT_TECH_LEVELS: TechLevelDefinition[] = [
+  { id: 'lvl-lead', name: 'Lead', order: 1, category: 'senior' },
+  { id: 'lvl-senior', name: 'Senior', order: 2, category: 'senior' },
+  { id: 'lvl-middle', name: 'Middle', order: 3, category: 'middle' },
+  { id: 'lvl-junior', name: 'Junior', order: 4, category: 'entry' },
+];
+
+export function inferTechLevelCategory(name: string): TechLevelCategory {
+  const n = name.trim().toLowerCase();
+  if (!n) return 'middle';
+  if (/(lead|leader|senior|kepala|kabag|kasi|supervisor|spv|koordinator|utama|ahli)/i.test(n)) {
+    return 'senior';
+  }
+  if (/(junior|pemula|trainee|magang|helper|asisten)/i.test(n)) {
+    return 'entry';
+  }
+  return 'middle';
+}
+
+export function normalizeTechLevels(raw: unknown, technicians: Technician[] = []): TechLevelDefinition[] {
+  const validCat = (c: unknown): TechLevelCategory =>
+    c === 'senior' || c === 'middle' || c === 'entry' || c === 'neutral' ? c : 'middle';
+
+  if (Array.isArray(raw)) {
+    const seen = new Set<string>();
+    const list: TechLevelDefinition[] = [];
+    raw.forEach((item, idx) => {
+      const r = (item && typeof item === 'object' ? item : {}) as Partial<TechLevelDefinition>;
+      const name = String(r.name || '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({
+        id: String(r.id || `lvl-${idx + 1}-${Math.random().toString(36).slice(2, 6)}`),
+        name,
+        order: typeof r.order === 'number' ? r.order : idx + 1,
+        category: r.category ? validCat(r.category) : inferTechLevelCategory(name),
+      });
+    });
+    return list
+      .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, undefined, { numeric: true }))
+      .map((item, idx) => ({ ...item, order: idx + 1 }));
+  }
+
+  // Legacy data without techLevels: check whether user already customized technician levels
+  const usedNames: string[] = [];
+  const seenUsed = new Set<string>();
+  technicians.forEach((t) => {
+    const lv = String(t.level || '').trim();
+    if (lv && !seenUsed.has(lv.toLowerCase())) {
+      seenUsed.add(lv.toLowerCase());
+      usedNames.push(lv);
+    }
+  });
+
+  const defaultByLower = new Map(DEFAULT_TECH_LEVELS.map((d) => [d.name.toLowerCase(), d]));
+  const hasCustom = usedNames.some((n) => !defaultByLower.has(n.toLowerCase()));
+  if (!hasCustom) {
+    return DEFAULT_TECH_LEVELS.map((d) => ({ ...d }));
+  }
+
+  return usedNames
+    .map((name, idx) => {
+      const def = defaultByLower.get(name.toLowerCase());
+      if (def) return { ...def };
+      return {
+        id: `lvl-migrated-${idx + 1}`,
+        name,
+        order: 100 + idx,
+        category: inferTechLevelCategory(name),
+      };
+    })
+    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, undefined, { numeric: true }))
+    .map((item, idx) => ({ ...item, order: idx + 1 }));
+}
 
 export const DEFAULT_OUTPUT_STYLE_CONFIG: OutputTableStyleConfig = {
   fontSize: 'md',
@@ -398,6 +477,8 @@ export function createDefaultState(): AppState {
     rotationDirection: 'forward',
     defaultOutputMode: 'matrix',
     outputStyleConfig: { ...DEFAULT_OUTPUT_STYLE_CONFIG },
+    techLevels: DEFAULT_TECH_LEVELS.map((d) => ({ ...d })),
+    enableLevelRiskCheck: true,
     technicians,
     deptLocks: {
       'dept-inj': true,
@@ -641,6 +722,8 @@ export function normalizeStateData(raw: unknown): AppState {
     defaultOutputMode:
       p.defaultOutputMode === 'dept' || p.defaultOutputMode === 'shift' ? p.defaultOutputMode : 'matrix',
     outputStyleConfig: normalizeOutputStyleConfig(p.outputStyleConfig),
+    techLevels: normalizeTechLevels(p.techLevels, technicians),
+    enableLevelRiskCheck: typeof p.enableLevelRiskCheck === 'boolean' ? p.enableLevelRiskCheck : true,
     technicians,
     deptLocks: (p.deptLocks && typeof p.deptLocks === 'object' ? p.deptLocks : def.deptLocks) as Record<string, boolean>,
     recurringSpecials: Array.isArray(p.recurringSpecials)

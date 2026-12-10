@@ -6,6 +6,14 @@ export type OutputMode = 'matrix' | 'dept' | 'shift';
 export type OutputTableTextSize = 'sm' | 'md' | 'lg';
 export type OutputTextAlign = 'left' | 'center' | 'right';
 export type OutputTextCase = 'normal' | 'capitalize' | 'uppercase';
+export type TechLevelCategory = 'senior' | 'middle' | 'entry' | 'neutral';
+
+export interface TechLevelDefinition {
+  id: string;
+  name: string;
+  order: number;
+  category: TechLevelCategory;
+}
 
 export interface OutputTableStyleConfig {
   fontSize: OutputTableTextSize;
@@ -257,6 +265,8 @@ export interface AppState {
   rotationDirection: RotationDirection;
   defaultOutputMode: OutputMode;
   outputStyleConfig?: OutputTableStyleConfig;
+  techLevels?: TechLevelDefinition[];
+  enableLevelRiskCheck?: boolean;
   technicians: Technician[];
   deptLocks: Record<string, boolean>;
   recurringSpecials: SpecialAssignment[];

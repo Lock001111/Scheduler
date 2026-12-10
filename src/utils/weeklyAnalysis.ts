@@ -3,8 +3,11 @@ import type {
   AppState,
   EffectiveAssignment,
   ScheduleRecord,
+  TechLevelCategory,
+  TechLevelDefinition,
   Technician,
 } from '../types/schedule';
+import { inferTechLevelCategory } from './defaults';
 import { formatSchedulePeriodText, getAllSortedShiftMetas, splitShiftLabelAndTime } from './outputView';
 import {
   findPreviousSchedule,
@@ -138,7 +141,7 @@ export interface WeeklyScheduleAnalysis {
   riskSummary: { critical: number; warning: number };
 }
 
-const LEVEL_RANK: Record<string, number> = {
+const FALLBACK_LEVEL_RANK: Record<string, number> = {
   lead: 1,
   leader: 1,
   senior: 2,
@@ -146,11 +149,20 @@ const LEVEL_RANK: Record<string, number> = {
   junior: 4,
 };
 
-function sortLevels(levels: string[]): string[] {
+export function sortLevelsByMaster(levels: string[], techLevels?: TechLevelDefinition[]): string[] {
+  const rankMap = new Map<string, number>();
+  (techLevels || []).forEach((item, idx) => {
+    const key = item.name.trim().toLowerCase();
+    if (key && !rankMap.has(key)) {
+      rankMap.set(key, typeof item.order === 'number' ? item.order : idx + 1);
+    }
+  });
   return [...levels].sort((a, b) => {
-    const ra = LEVEL_RANK[a.toLowerCase()] ?? 99;
-    const rb = LEVEL_RANK[b.toLowerCase()] ?? 99;
-    return ra !== rb ? ra - rb : a.localeCompare(b);
+    const ka = a.trim().toLowerCase();
+    const kb = b.trim().toLowerCase();
+    const ra = rankMap.get(ka) ?? (FALLBACK_LEVEL_RANK[ka] !== undefined ? 1000 + FALLBACK_LEVEL_RANK[ka] : 9999);
+    const rb = rankMap.get(kb) ?? (FALLBACK_LEVEL_RANK[kb] !== undefined ? 1000 + FALLBACK_LEVEL_RANK[kb] : 9999);
+    return ra !== rb ? ra - rb : a.localeCompare(b, undefined, { numeric: true });
   });
 }
 
@@ -255,17 +267,48 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
 
   const prevSchedule = findPreviousSchedule(state, schedule.weekNumber, schedule.year);
 
+  const masterLevels = state.techLevels || [];
+  const masterLevelMap = new Map<string, TechLevelDefinition>();
+  masterLevels.forEach((lv) => {
+    const k = lv.name.trim().toLowerCase();
+    if (k && !masterLevelMap.has(k)) masterLevelMap.set(k, lv);
+  });
+
   const specialtySet = new Set<string>();
   const levelSet = new Set<string>();
+  const levelKeySet = new Set<string>();
+  const addLevelName = (rawName: string) => {
+    const trimmed = rawName.trim();
+    if (!trimmed) return;
+    const k = trimmed.toLowerCase();
+    if (!levelKeySet.has(k)) {
+      levelKeySet.add(k);
+      levelSet.add(trimmed);
+    }
+  };
+  masterLevels.forEach((lv) => addLevelName(lv.name));
   Object.keys(state.skillCategories || {}).forEach((cat) => {
     if (cat.trim()) specialtySet.add(cat.trim());
   });
   activeTechs.forEach((t) => {
     if (t.specialty) specialtySet.add(t.specialty);
-    if (t.level) levelSet.add(t.level);
+    if (t.level) addLevelName(t.level);
   });
   const specialties = [...specialtySet].sort((a, b) => a.localeCompare(b));
-  const levels = sortLevels([...levelSet]);
+  const levels = sortLevelsByMaster([...levelSet], masterLevels);
+
+  const canonicalLevelName = (rawName: string): string => {
+    const trimmed = rawName.trim();
+    if (!trimmed) return '';
+    return masterLevelMap.get(trimmed.toLowerCase())?.name || trimmed;
+  };
+
+  const getLevelCategory = (levelName: string): TechLevelCategory => {
+    const k = levelName.trim().toLowerCase();
+    const mapped = masterLevelMap.get(k);
+    if (mapped) return mapped.category;
+    return inferTechLevelCategory(levelName);
+  };
 
   // Build master skill list preserving category grouping
   const skillMetaList: { category: string; skill: string }[] = [];
@@ -333,7 +376,8 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
       if (!uniqueShiftTechs.has(a.techUid)) {
         uniqueShiftTechs.add(a.techUid);
         if (t.specialty) specialtyCounts[t.specialty] = (specialtyCounts[t.specialty] || 0) + 1;
-        if (t.level) levelCounts[t.level] = (levelCounts[t.level] || 0) + 1;
+        const cLv = canonicalLevelName(t.level);
+        if (cLv) levelCounts[cLv] = (levelCounts[cLv] || 0) + 1;
         (t.skills || []).forEach((sk) => {
           skillCounts[sk] = (skillCounts[sk] || 0) + 1;
         });
@@ -424,7 +468,8 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
             deptNames: [dName],
           });
           cellSpecCounts[t.specialty] = (cellSpecCounts[t.specialty] || 0) + 1;
-          cellLevelCounts[t.level] = (cellLevelCounts[t.level] || 0) + 1;
+          const cLv = canonicalLevelName(t.level);
+          if (cLv) cellLevelCounts[cLv] = (cellLevelCounts[cLv] || 0) + 1;
         } else {
           existing.slotCountInCell++;
           if (a.isRangkap) existing.isRangkapAny = true;
@@ -663,24 +708,33 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
       });
     }
 
-    // Per-building missing Senior/Lead (only Junior present in a building)
-    buildings.forEach((bn) => {
-      const cell = sr.byBuilding[bn];
-      if (!cell || cell.activeDeptSlots === 0 || cell.uniqueTechCount === 0) return;
-      const hasSeniorOrLead = cell.techs.some(
-        (tc) => tc.role === 'leader' || /^(senior|lead|middle)/i.test(tc.level)
-      );
-      const onlyJunior = cell.techs.every((tc) => /^junior/i.test(tc.level));
-      if (onlyJunior || !hasSeniorOrLead) {
-        risks.push({
-          id: `risk-junior-${sr.meta.key}-${bn}`,
-          severity: 'warning',
-          category: 'Komposisi Level',
-          title: `${bn} · ${sr.shiftTitle}: Hanya Diisi Level Junior`,
-          detail: `Personel di ${bn} (${cell.techs.map((x) => x.name).join(', ')}) seluruhnya level Junior tanpa pendampingan Senior/Middle/Leader di lokasi tersebut.`,
-        });
-      }
-    });
+    // Per-building missing Senior/Mentor (only Entry-level present in a building)
+    if (state.enableLevelRiskCheck !== false) {
+      const mentorNames = masterLevels
+        .filter((lv) => lv.category === 'senior' || lv.category === 'middle')
+        .map((lv) => lv.name);
+      const mentorHint = mentorNames.length ? mentorNames.slice(0, 3).join('/') : 'Senior/Kepala';
+
+      buildings.forEach((bn) => {
+        const cell = sr.byBuilding[bn];
+        if (!cell || cell.activeDeptSlots === 0 || cell.uniqueTechCount === 0) return;
+        const onlyEntry = cell.techs.every(
+          (tc) => tc.role !== 'leader' && getLevelCategory(tc.level) === 'entry'
+        );
+        if (onlyEntry) {
+          const presentLevels = [...new Set(cell.techs.map((x) => x.level))].join(' / ');
+          risks.push({
+            id: `risk-entry-only-${sr.meta.key}-${bn}`,
+            severity: 'warning',
+            category: 'Komposisi Level',
+            title: `${bn} · ${sr.shiftTitle}: Hanya Diisi Level Dasar (${presentLevels})`,
+            detail: `Personel di ${bn} (${cell.techs
+              .map((x) => `${x.name} [${x.level}]`)
+              .join(', ')}) seluruhnya berada di kategori Level Dasar tanpa pendamping (${mentorHint}) atau Leader di lokasi tersebut.`,
+          });
+        }
+      });
+    }
 
     // Specific critical skill gap on active shift where plant actually has that skill
     const missingSkillsShift = skillRows
@@ -727,13 +781,31 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
     });
   }
 
+  // Check if any scheduled/active technician has a level name not yet registered in Master Level
+  const unmappedLevels = [
+    ...new Set(
+      activeTechs
+        .map((t) => t.level.trim())
+        .filter((lv) => lv && !masterLevelMap.has(lv.toLowerCase()))
+    ),
+  ];
+  if (unmappedLevels.length > 0) {
+    risks.push({
+      id: 'risk-unmapped-levels',
+      severity: 'warning',
+      category: 'Mapping Level',
+      title: `${unmappedLevels.length} Nama Level Belum Terdaftar di Master Level`,
+      detail: `Level "${unmappedLevels.join(', ')}" belum dipetakan di Master Level & Keterampilan. Daftarkan dan tentukan kategori (Senior/Menengah/Dasar) agar urutan & analisa risiko akurat.`,
+    });
+  }
+
   if (risks.length === 0) {
     risks.push({
       id: 'risk-all-good',
       severity: 'ok',
       category: 'Kondisi Optimal',
       title: 'Sebaran Teknisi & Keterampilan Minggu Ini Seimbang',
-      detail: 'Seluruh slot jam kerja aktif terisi, tidak ada bagian yang hanya dijaga level Junior, dan tidak ada bentrok istirahat singkat.',
+      detail: 'Seluruh slot jam kerja aktif terisi, komposisi level teknisi seimbang, dan tidak ada bentrok istirahat singkat.',
     });
   }
 
