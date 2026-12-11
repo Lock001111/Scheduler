@@ -99,6 +99,16 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
   const [filterCat, setFilterCat] = useState('');
   const [detailWeekKey, setDetailWeekKey] = useState<string | null>(null);
 
+  // Export Preview Modals
+  const [logExportPreview, setLogExportPreview] = useState<{
+    rows: TechTransitionRow[];
+    filename: string;
+    scopeLabel: string;
+  } | null>(null);
+  const [logPreviewSheet, setLogPreviewSheet] = useState<'log' | 'fairness'>('log');
+  const [analysisExportPreviewOpen, setAnalysisExportPreviewOpen] = useState(false);
+  const [analysisPreviewSheet, setAnalysisPreviewSheet] = useState<'summary' | 'shifts' | 'skills' | 'workload'>('summary');
+
   const allRows = useMemo(() => buildTechTransitionLogs(state), [state]);
   const fairnessRows = useMemo(
     () => buildTechFairnessStats(state, fairShowAll ? { year: fairNav.year } : fairNav),
@@ -182,7 +192,10 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
     [detailWeekKey, weeklyGroups]
   );
 
-  const exportTransitionsExcel = async (rowsToExport: TechTransitionRow[] = filteredRows) => {
+  const exportTransitionsExcel = async (
+    rowsToExport: TechTransitionRow[] = filteredRows,
+    filename = 'Log_Rotasi_Shift_Teknisi.xlsx'
+  ) => {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Log Pergeseran Shift');
     ws.addRow([
@@ -276,10 +289,10 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
     const url = URL.createObjectURL(bl);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Log_Pergeseran_Shift_Teknisi.xlsx`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
-    onNotify('Log pergeseran shift berhasil diexport ke Excel.', 'success');
+    onNotify('Log rotasi shift berhasil diexport ke Excel.', 'success');
   };
 
   const logHasSaved = state.history.some((h) => h.weekNumber === logNav.week && h.year === logNav.year);
@@ -300,7 +313,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
             }`}
           >
             <Users className="h-3.5 w-3.5 shrink-0" />
-            <span>Log Pergeseran &amp; Keadilan</span>
+            <span>Log Rotasi</span>
           </button>
           <button
             type="button"
@@ -348,7 +361,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
               Dikelompokkan per minggu agar ringkas. Klik baris minggu atau <strong>Lihat Detail</strong> untuk membuka rincian pergeseran tiap teknisi aktif &amp; terjadwal.
             </p>
           </div>
-          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full lg:w-auto lg:ml-auto">
             <WeekNavigator
               week={logNav.week}
               year={logNav.year}
@@ -370,8 +383,17 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
             <button
               type="button"
               disabled={!filteredRows.length}
-              onClick={() => void exportTransitionsExcel(filteredRows)}
-              className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+              onClick={() => {
+                setLogPreviewSheet('log');
+                setLogExportPreview({
+                  rows: filteredRows,
+                  filename: logShowAll
+                    ? `Log_Rotasi_Semua_Minggu_${logNav.year}.xlsx`
+                    : `Log_Rotasi_W${logNav.week}_${logNav.year}.xlsx`,
+                  scopeLabel: logShowAll ? `Semua Minggu Tahun ${logNav.year}` : `Week #${logNav.week} (${logNav.year})`,
+                });
+              }}
+              className="w-full sm:w-auto sm:ml-auto lg:ml-0 justify-center inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               Export Log (.xlsx)
@@ -678,7 +700,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
                     : `Belum ada jadwal tersimpan pada W#${anNav.week}/${anNav.year}. Pilih minggu yang sudah tersimpan untuk melihat analisa lengkap.`}
                 </p>
               </div>
-              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full lg:w-auto lg:ml-auto">
                 <WeekNavigator
                   week={anNav.week}
                   year={anNav.year}
@@ -691,15 +713,12 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
                 <button
                   type="button"
                   disabled={!weeklyAnalysis}
-                  onClick={async () => {
+                  onClick={() => {
                     if (!weeklyAnalysis) return;
-                    await exportWeeklyAnalysisToExcel(weeklyAnalysis);
-                    onNotify(
-                      `Laporan analisa W#${anNav.week}/${anNav.year} berhasil diexport ke Excel.`,
-                      'success'
-                    );
+                    setAnalysisPreviewSheet('summary');
+                    setAnalysisExportPreviewOpen(true);
                   }}
-                  className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+                  className="w-full sm:w-auto sm:ml-auto lg:ml-0 justify-center inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap shrink-0"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" />
                   Export Analisa (.xlsx)
@@ -1387,21 +1406,29 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
         }
         size="xl"
         footer={
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => activeDetailGroup && void exportTransitionsExcel(activeDetailGroup.rows)}
+              onClick={() => setDetailWeekKey(null)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Tutup
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeDetailGroup) return;
+                setLogPreviewSheet('log');
+                setLogExportPreview({
+                  rows: activeDetailGroup.rows,
+                  filename: `Log_Rotasi_W${activeDetailGroup.weekNumber}_${activeDetailGroup.year}.xlsx`,
+                  scopeLabel: `Week #${activeDetailGroup.weekNumber} (${activeDetailGroup.year})`,
+                });
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               Export Minggu Ini (.xlsx)
-            </button>
-            <button
-              type="button"
-              onClick={() => setDetailWeekKey(null)}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-            >
-              Tutup
             </button>
           </div>
         }
@@ -1479,6 +1506,521 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Preview Export Modal: Log Rotasi (.xlsx) */}
+      <Modal
+        open={Boolean(logExportPreview)}
+        onClose={() => setLogExportPreview(null)}
+        title="Preview Export Log Rotasi (.xlsx)"
+        size="xl"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setLogExportPreview(null)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Tutup
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!logExportPreview) return;
+                const { rows, filename } = logExportPreview;
+                setLogExportPreview(null);
+                await exportTransitionsExcel(rows, filename);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Download .xlsx
+            </button>
+          </div>
+        }
+      >
+        {logExportPreview && (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <div className="space-y-0.5">
+                <div className="font-mono-data font-semibold text-slate-700 break-all">
+                  File: {logExportPreview.filename}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Cakupan: {logExportPreview.scopeLabel} · {logExportPreview.rows.length} baris log
+                </div>
+              </div>
+              <div className="inline-flex rounded-lg bg-slate-200/80 p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setLogPreviewSheet('log')}
+                  className={`rounded-md px-3 py-1 text-[11px] font-semibold whitespace-nowrap ${
+                    logPreviewSheet === 'log' ? 'bg-white text-blue-950 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Sheet 1: Log Pergeseran ({logExportPreview.rows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogPreviewSheet('fairness')}
+                  className={`rounded-md px-3 py-1 text-[11px] font-semibold whitespace-nowrap ${
+                    logPreviewSheet === 'fairness' ? 'bg-white text-blue-950 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Sheet 2: Rekap Distribusi ({fairnessRows.length})
+                </button>
+              </div>
+            </div>
+
+            {logPreviewSheet === 'log' ? (
+              <div className="overflow-x-auto rounded-lg border border-slate-300">
+                <table className="w-full min-w-[920px] border-collapse text-[11px] bg-white">
+                  <thead>
+                    <tr className="bg-blue-950 text-white">
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Week</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">ID</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Nama Teknisi</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Peran</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Gedung Utama</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Shift Minggu Lalu</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Lokasi Lalu</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Shift Minggu Ini</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Lokasi Sekarang</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Jenis Pergeseran</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Catatan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {logExportPreview.rows.map((r, idx) => (
+                      <tr key={r.id} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'}>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono-data font-semibold whitespace-nowrap">
+                          W#{r.weekNumber}/{r.year}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono-data">{r.empId}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-900 whitespace-nowrap">
+                          {r.techName}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">
+                          {r.role === 'leader' ? 'Leader' : 'Teknisi'}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">
+                          {r.homeBuilding === 'ALL' ? 'Semua Gedung' : r.homeBuilding}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono-data">{r.prevShiftLabel}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">{r.prevLocation}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono-data font-semibold">
+                          {r.currShiftLabel}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">{r.currLocation}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-semibold">{r.categoryLabel}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-slate-600">{r.note}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-slate-300">
+                <table className="w-full min-w-[760px] border-collapse text-[11px] bg-white">
+                  <thead>
+                    <tr className="bg-slate-900 text-white">
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">ID</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Nama</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Peran</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Gedung Utama</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Total Minggu</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Shift 1</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Shift 2</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Shift 3</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Non-Shift</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Rangkap</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Backup</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Tukar</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Cuti</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-right">Istirahat &lt;8j</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fairnessRows.map((f, idx) => (
+                      <tr key={f.techUid} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'}>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono-data">{f.empId}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-900">
+                          {f.techName}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">
+                          {f.role === 'leader' ? 'Leader' : 'Teknisi'}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">
+                          {f.homeBuilding === 'ALL' ? 'Semua Gedung' : f.homeBuilding}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data font-bold">
+                          {f.totalWeeks}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.shift1Count}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.shift2Count}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.shift3Count}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.nonShiftCount}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.rangkapCount}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.backupCount}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.swapCount}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.leaveCount}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-right font-mono-data">{f.shortRestCount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Preview Export Modal: Analisa Jadwal Mingguan (.xlsx) */}
+      <Modal
+        open={analysisExportPreviewOpen && Boolean(weeklyAnalysis)}
+        onClose={() => setAnalysisExportPreviewOpen(false)}
+        title={
+          weeklyAnalysis
+            ? `Preview Export Analisa Jadwal — W#${weeklyAnalysis.schedule.weekNumber}/${weeklyAnalysis.schedule.year}`
+            : 'Preview Export Analisa Jadwal'
+        }
+        size="xl"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setAnalysisExportPreviewOpen(false)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Tutup
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!weeklyAnalysis) return;
+                setAnalysisExportPreviewOpen(false);
+                await exportWeeklyAnalysisToExcel(weeklyAnalysis);
+                onNotify(
+                  `Laporan analisa W#${weeklyAnalysis.schedule.weekNumber}/${weeklyAnalysis.schedule.year} berhasil diexport ke Excel.`,
+                  'success'
+                );
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Download .xlsx
+            </button>
+          </div>
+        }
+      >
+        {weeklyAnalysis && (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <div className="space-y-0.5">
+                <div className="font-mono-data font-semibold text-slate-700 break-all">
+                  File: Analisa_Jadwal_W{weeklyAnalysis.schedule.weekNumber}_{weeklyAnalysis.schedule.year}.xlsx
+                </div>
+                <div className="text-[11px] text-slate-500">{weeklyAnalysis.periodText} · 4 Sheet Excel</div>
+              </div>
+              <div className="flex flex-wrap rounded-lg bg-slate-200/80 p-1 gap-1">
+                {(
+                  [
+                    ['summary', '1. Ringkasan & Risiko'],
+                    ['shifts', '2. Shift × Gedung'],
+                    ['skills', '3. Spesialisasi, Level & Skill'],
+                    ['workload', '4. Beban Teknisi'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setAnalysisPreviewSheet(key)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
+                      analysisPreviewSheet === key ? 'bg-white text-blue-950 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {analysisPreviewSheet === 'summary' && (
+              <div className="space-y-4">
+                <div className="overflow-x-auto rounded-lg border border-slate-300">
+                  <table className="w-full min-w-[600px] border-collapse text-[11px] bg-white">
+                    <thead>
+                      <tr className="bg-slate-900 text-white">
+                        <th className="border border-slate-700 px-3 py-2 text-left">Metrik Utama</th>
+                        <th className="border border-slate-700 px-3 py-2 text-left">Nilai</th>
+                        <th className="border border-slate-700 px-3 py-2 text-left">Keterangan / Delta Minggu Lalu</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[
+                        [
+                          'Total Teknisi Aktif',
+                          String(weeklyAnalysis.kpi.activeTechTotal),
+                          `Leader: ${weeklyAnalysis.kpi.leaderAssignedCount}/${weeklyAnalysis.kpi.leaderTotalCount} bertugas`,
+                        ],
+                        [
+                          'Teknisi Bertugas',
+                          String(weeklyAnalysis.kpi.assignedTechCount),
+                          weeklyAnalysis.deltas.hasPrev
+                            ? `Delta vs minggu lalu: ${weeklyAnalysis.deltas.assignedTechDelta >= 0 ? '+' : ''}${weeklyAnalysis.deltas.assignedTechDelta}`
+                            : 'Minggu awal',
+                        ],
+                        [
+                          'Cuti / Izin',
+                          String(weeklyAnalysis.kpi.leaveTechCount),
+                          weeklyAnalysis.deltas.hasPrev
+                            ? `Delta: ${weeklyAnalysis.deltas.leaveDelta >= 0 ? '+' : ''}${weeklyAnalysis.deltas.leaveDelta}`
+                            : '-',
+                        ],
+                        ['Stand-by / Belum Terjadwal', String(weeklyAnalysis.kpi.standbyTechCount), '-'],
+                        [
+                          'Okupansi Slot Aktif',
+                          `${weeklyAnalysis.kpi.filledSlots} / ${weeklyAnalysis.kpi.totalActiveSlots} (${weeklyAnalysis.kpi.slotFillRatePct}%)`,
+                          `Kosong: ${weeklyAnalysis.kpi.vacantSlots} (Kritis: ${weeklyAnalysis.kpi.criticalVacantSlots})`,
+                        ],
+                        [
+                          'Teknisi Rangkap',
+                          String(weeklyAnalysis.kpi.rangkapTechCount),
+                          `Rangkap ≥3 bagian: ${weeklyAnalysis.kpi.multi3PlusCount} orang`,
+                        ],
+                        [
+                          'Lintas Gedung / Backup / Tukar',
+                          `${weeklyAnalysis.kpi.crossBuildingTechCount} lintas · ${weeklyAnalysis.kpi.backupCount} backup · ${weeklyAnalysis.kpi.swapCount} tukar`,
+                          `Istirahat <8j: ${weeklyAnalysis.kpi.shortRestCount} orang`,
+                        ],
+                      ].map(([m, v, note]) => (
+                        <tr key={m} className="hover:bg-slate-50">
+                          <td className="border border-slate-200 px-3 py-1.5 font-semibold text-slate-800">{m}</td>
+                          <td className="border border-slate-200 px-3 py-1.5 font-mono-data font-bold text-slate-900">{v}</td>
+                          <td className="border border-slate-200 px-3 py-1.5 text-slate-600">{note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-slate-300">
+                  <table className="w-full min-w-[640px] border-collapse text-[11px] bg-white">
+                    <thead>
+                      <tr className="bg-amber-700 text-white">
+                        <th className="border border-amber-800 px-3 py-2 text-left w-24">Level Risiko</th>
+                        <th className="border border-amber-800 px-3 py-2 text-left w-40">Kategori</th>
+                        <th className="border border-amber-800 px-3 py-2 text-left">Temuan</th>
+                        <th className="border border-amber-800 px-3 py-2 text-left">Detail &amp; Rekomendasi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {weeklyAnalysis.risks.map((rk) => (
+                        <tr key={rk.id} className="hover:bg-slate-50">
+                          <td className="border border-slate-200 px-3 py-1.5 font-bold">
+                            {rk.severity === 'critical' ? 'KRITIS' : rk.severity === 'warning' ? 'PERHATIAN' : 'AMAN'}
+                          </td>
+                          <td className="border border-slate-200 px-3 py-1.5 font-semibold text-slate-700">{rk.category}</td>
+                          <td className="border border-slate-200 px-3 py-1.5 font-semibold text-slate-900">{rk.title}</td>
+                          <td className="border border-slate-200 px-3 py-1.5 text-slate-600">{rk.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {analysisPreviewSheet === 'shifts' && (
+              <div className="overflow-x-auto rounded-lg border border-slate-300">
+                <table className="w-full min-w-[760px] border-collapse text-[11px] bg-white">
+                  <thead>
+                    <tr className="bg-blue-950 text-white">
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Jam Kerja / Shift</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Waktu</th>
+                      {weeklyAnalysis.buildings.map((bn) => (
+                        <th key={bn} className="border border-slate-700 px-2.5 py-2 text-left">
+                          {bn}
+                        </th>
+                      ))}
+                      <th className="border border-slate-700 px-2.5 py-2 text-center">Total Unik</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-center">Slot Terisi / Aktif</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {weeklyAnalysis.shiftRows.map((sr) => (
+                      <tr key={sr.meta.key} className="hover:bg-slate-50 align-top">
+                        <td className="border border-slate-200 px-2.5 py-2 font-bold text-slate-900">{sr.shiftTitle}</td>
+                        <td className="border border-slate-200 px-2.5 py-2 font-mono-data text-slate-600">
+                          {sr.timeRange || '-'}
+                        </td>
+                        {weeklyAnalysis.buildings.map((bn) => {
+                          const cell = sr.byBuilding[bn];
+                          if (!cell || (cell.activeDeptSlots === 0 && cell.uniqueTechCount === 0)) {
+                            return (
+                              <td key={bn} className="border border-slate-200 px-2.5 py-2 text-slate-400 text-center">
+                                —
+                              </td>
+                            );
+                          }
+                          const names = cell.techs.map((t) => `${t.name} (${t.specialty}/${t.level})`).join(', ');
+                          return (
+                            <td key={bn} className="border border-slate-200 px-2.5 py-2">
+                              <div className="font-bold text-slate-900">
+                                {cell.uniqueTechCount} org ({cell.filledDeptSlots}/{cell.activeDeptSlots} slot)
+                              </div>
+                              <div className="text-slate-600">{names || 'Kosong'}</div>
+                            </td>
+                          );
+                        })}
+                        <td className="border border-slate-200 px-2.5 py-2 text-center font-mono-data font-bold">
+                          {sr.totalUniqueTechs}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-2 text-center font-mono-data font-bold">
+                          {sr.totalActiveDeptSlots - sr.totalVacantDeptSlots} / {sr.totalActiveDeptSlots}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {analysisPreviewSheet === 'skills' && (
+              <div className="space-y-4">
+                <div className="overflow-x-auto rounded-lg border border-slate-300">
+                  <table className="w-full min-w-[660px] border-collapse text-[11px] bg-white">
+                    <thead>
+                      <tr className="bg-blue-800 text-white">
+                        <th className="border border-blue-900 px-2.5 py-2 text-left">Shift</th>
+                        <th className="border border-blue-900 px-2.5 py-2 text-center">Total Unik</th>
+                        {weeklyAnalysis.specialties.map((s) => (
+                          <th key={`p-sp-${s}`} className="border border-blue-900 px-2.5 py-2 text-center">
+                            Spesialisasi: {s}
+                          </th>
+                        ))}
+                        {weeklyAnalysis.levels.map((l) => (
+                          <th key={`p-lv-${l}`} className="border border-blue-900 px-2.5 py-2 text-center">
+                            Level: {l}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {weeklyAnalysis.shiftRows.map((sr) => (
+                        <tr key={`p-sr-${sr.meta.key}`} className="hover:bg-slate-50">
+                          <td className="border border-slate-200 px-2.5 py-1.5 font-bold">{sr.shiftTitle}</td>
+                          <td className="border border-slate-200 px-2.5 py-1.5 text-center font-mono-data font-bold">
+                            {sr.totalUniqueTechs}
+                          </td>
+                          {weeklyAnalysis.specialties.map((s) => (
+                            <td key={`pv-sp-${s}`} className="border border-slate-200 px-2.5 py-1.5 text-center font-mono-data">
+                              {sr.specialtyCounts[s] || 0}
+                            </td>
+                          ))}
+                          {weeklyAnalysis.levels.map((l) => (
+                            <td key={`pv-lv-${l}`} className="border border-slate-200 px-2.5 py-1.5 text-center font-mono-data">
+                              {sr.levelCounts[l] || 0}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-slate-300">
+                  <table className="w-full min-w-[660px] border-collapse text-[11px] bg-white">
+                    <thead>
+                      <tr className="bg-slate-900 text-white">
+                        <th className="border border-slate-700 px-2.5 py-2 text-left">Kategori</th>
+                        <th className="border border-slate-700 px-2.5 py-2 text-left">Keterampilan (Skill)</th>
+                        <th className="border border-slate-700 px-2.5 py-2 text-center">Master Aktif</th>
+                        <th className="border border-slate-700 px-2.5 py-2 text-center">Terjadwal</th>
+                        {weeklyAnalysis.shiftRows.map((sr) => (
+                          <th key={`p-skh-${sr.meta.key}`} className="border border-slate-700 px-2.5 py-2 text-center">
+                            {sr.shiftTitle}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {weeklyAnalysis.skillRows.map((sk) => (
+                        <tr key={`p-skr-${sk.category}-${sk.skill}`} className="hover:bg-slate-50">
+                          <td className="border border-slate-200 px-2.5 py-1.5">{sk.category}</td>
+                          <td className="border border-slate-200 px-2.5 py-1.5 font-bold">{sk.skill}</td>
+                          <td className="border border-slate-200 px-2.5 py-1.5 text-center font-mono-data">
+                            {sk.totalMasterTechs}
+                          </td>
+                          <td className="border border-slate-200 px-2.5 py-1.5 text-center font-mono-data font-bold">
+                            {sk.activeScheduledTechs}
+                          </td>
+                          {weeklyAnalysis.shiftRows.map((sr) => (
+                            <td
+                              key={`p-skv-${sk.skill}-${sr.meta.key}`}
+                              className="border border-slate-200 px-2.5 py-1.5 text-center font-mono-data"
+                            >
+                              {sk.perShiftCount[sr.meta.key] || 0}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {analysisPreviewSheet === 'workload' && (
+              <div className="overflow-x-auto rounded-lg border border-slate-300">
+                <table className="w-full min-w-[920px] border-collapse text-[11px] bg-white">
+                  <thead>
+                    <tr className="bg-blue-950 text-white">
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">ID</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Nama</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Peran</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Level</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Spesialisasi</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Skills</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Status</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Shift</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Gedung</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-center">Jml Bagian</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Bagian Ditangani</th>
+                      <th className="border border-slate-700 px-2.5 py-2 text-left">Atribut / Catatan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {weeklyAnalysis.techWorkloads.map((w, idx) => (
+                      <tr key={w.uid} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'}>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono-data">{w.empId}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 font-bold">{w.name}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">
+                          {w.role === 'leader' ? 'Leader' : 'Teknisi'}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">{w.level}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">{w.specialty}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">{w.skills.join(', ') || '-'}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">{w.status}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">{w.shiftsText}</td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">
+                          {w.buildingsCovered.join(', ') || '-'}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5 text-center font-mono-data font-bold">
+                          {w.slotCount}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">
+                          {w.deptsCovered.join(', ') || '-'}
+                        </td>
+                        <td className="border border-slate-200 px-2.5 py-1.5">{w.flags.join(' · ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </Modal>

@@ -17,11 +17,30 @@ const SIZE_CLASSES: Record<NonNullable<ModalProps['size']>, string> = {
   xl: 'max-w-6xl',
 };
 
+let openModalCount = 0;
+let lockedScrollY = 0;
+
 export const Modal: React.FC<ModalProps> = ({ open, onClose, title, size = 'md', children, footer }) => {
   const backdropMouseDown = useRef(false);
 
   useEffect(() => {
     if (!open) return;
+    if (openModalCount === 0) {
+      lockedScrollY = window.scrollY;
+      const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+      document.documentElement.style.overflow = 'hidden';
+      document.body.style.overflow = 'hidden';
+      document.body.style.position = 'fixed';
+      document.body.style.top = `-${lockedScrollY}px`;
+      document.body.style.left = '0';
+      document.body.style.right = '0';
+      document.body.style.width = '100%';
+      if (scrollbarWidth > 0) {
+        document.body.style.paddingRight = `${scrollbarWidth}px`;
+      }
+    }
+    openModalCount += 1;
+
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -29,14 +48,28 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, size = 'md',
       }
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      openModalCount = Math.max(0, openModalCount - 1);
+      if (openModalCount === 0) {
+        document.documentElement.style.overflow = '';
+        document.body.style.overflow = '';
+        document.body.style.position = '';
+        document.body.style.top = '';
+        document.body.style.left = '';
+        document.body.style.right = '';
+        document.body.style.width = '';
+        document.body.style.paddingRight = '';
+        window.scrollTo({ top: lockedScrollY, behavior: 'auto' });
+      }
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 sm:p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden overscroll-none bg-slate-900/60 p-2 sm:p-4 backdrop-blur-[1px]"
       onMouseDown={(e) => {
         backdropMouseDown.current = e.target === e.currentTarget;
       }}

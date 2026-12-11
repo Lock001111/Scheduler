@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, Lock, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
+import { ArrowDown, ArrowLeftRight, ArrowUp, ArrowUpDown, Lock, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
 import type {
   AppState,
   Department,
@@ -204,6 +204,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   const [rotEditBuilding, setRotEditBuilding] = useState('');
   const [rotEditScope, setRotEditScope] = useState<'this_week' | 'future'>('this_week');
   const [rotEditRows, setRotEditRows] = useState<ManualRotRow[]>([]);
+
+  // Swap Mode & Placement between two technicians
+  const [swapTechModalOpen, setSwapTechModalOpen] = useState(false);
+  const [swapTechAUid, setSwapTechAUid] = useState('');
+  const [swapTechBUid, setSwapTechBUid] = useState('');
+  const [swapIncludeHomeBuilding, setSwapIncludeHomeBuilding] = useState(true);
 
   const buildings = [...new Set(state.departments.map((d) => d.building).filter(Boolean))];
   const skillCategories = Object.keys(state.skillCategories || {});
@@ -687,6 +693,95 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
     onSaveState({ ...state, technicians: nextTechs, techLevels: nextTechLevels });
     setTechModalOpen(false);
     onNotify('Data teknisi disimpan.', 'success');
+  };
+
+  const openSwapTechModal = (preselectUid?: string) => {
+    if (state.technicians.length < 2) {
+      onNotify('Minimal perlu 2 teknisi untuk menukar mode dan penempatan.', 'error');
+      return;
+    }
+    const first = preselectUid && state.technicians.some((t) => t.uid === preselectUid)
+      ? preselectUid
+      : state.technicians[0].uid;
+    const second = state.technicians.find((t) => t.uid !== first)?.uid || '';
+    setSwapTechAUid(first);
+    setSwapTechBUid(second);
+    setSwapIncludeHomeBuilding(true);
+    setSwapTechModalOpen(true);
+  };
+
+  const describeTechPlacementLines = (t: Technician) => {
+    const homeLabel = t.homeBuilding === 'ALL' ? 'Semua Gedung' : t.homeBuilding;
+    if (t.placementMode === 'flexible') {
+      return {
+        modeLabel: 'Flexible (Standby / Leader / Konfirmasi)',
+        homeLabel,
+        details: ['Tidak terikat rotasi bagian tetap (prioritas non-shift / backup)'],
+      };
+    }
+    if (t.placementMode === 'fixed') {
+      const fd = state.departments.find((d) => d.id === t.fixedDeptId);
+      const fs = state.shifts.find((s) => s.id === t.fixedShiftId);
+      return {
+        modeLabel: 'Fix (Tetap Non-Rotasi)',
+        homeLabel,
+        details: [
+          `Bagian: ${fd ? `${fd.building} — ${fd.name}` : '-'}`,
+          `Shift: ${fs ? formatCompactShiftLabel(fs) : 'Ikuti Jam Kerja Bagian (Otomatis)'}`,
+        ],
+      };
+    }
+    const lines = t.placements.map((p) => {
+      const d = state.departments.find((x) => x.id === p.deptId);
+      if (!d) return `-`;
+      const isCross = t.homeBuilding !== 'ALL' && d.building !== t.homeBuilding;
+      return `${d.building} — ${d.name} (${isCross ? 'Lintas Gedung' : `P${p.priority}`})`;
+    });
+    return {
+      modeLabel: 'Reguler (Rotasi per Bagian)',
+      homeLabel,
+      details: lines.length ? lines : ['Belum ada bagian penempatan'],
+    };
+  };
+
+  const handleConfirmSwapTechPlacement = () => {
+    const tA = state.technicians.find((t) => t.uid === swapTechAUid);
+    const tB = state.technicians.find((t) => t.uid === swapTechBUid);
+    if (!tA || !tB || tA.uid === tB.uid) {
+      onNotify('Pilih dua teknisi yang berbeda untuk ditukar.', 'error');
+      return;
+    }
+
+    const clonePlacements = (list: TechPlacement[]) =>
+      list.map((p) => ({ deptId: p.deptId, priority: p.priority, order: p.order }));
+
+    const nextTechs = state.technicians.map((t) => {
+      if (t.uid === tA.uid) {
+        return {
+          ...t,
+          homeBuilding: swapIncludeHomeBuilding ? tB.homeBuilding : t.homeBuilding,
+          placementMode: tB.placementMode,
+          fixedDeptId: tB.fixedDeptId,
+          fixedShiftId: tB.fixedShiftId,
+          placements: clonePlacements(tB.placements),
+        };
+      }
+      if (t.uid === tB.uid) {
+        return {
+          ...t,
+          homeBuilding: swapIncludeHomeBuilding ? tA.homeBuilding : t.homeBuilding,
+          placementMode: tA.placementMode,
+          fixedDeptId: tA.fixedDeptId,
+          fixedShiftId: tA.fixedShiftId,
+          placements: clonePlacements(tA.placements),
+        };
+      }
+      return t;
+    });
+
+    onSaveState({ ...state, technicians: nextTechs });
+    setSwapTechModalOpen(false);
+    onNotify(`Mode & penempatan ${tA.name} ↔ ${tB.name} berhasil ditukar.`, 'success');
   };
 
   /* --- DEPT HANDLERS --- */
@@ -1478,6 +1573,15 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 />
                 <button
                   type="button"
+                  onClick={() => openSwapTechModal()}
+                  disabled={state.technicians.length < 2}
+                  className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                  Tukar Mode &amp; Penempatan
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSubTab('skills')}
                   className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                 >
@@ -1650,6 +1754,16 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                           {act ? getTechNavStatus(t.uid) : <span className="text-slate-400">Nonaktif</span>}
                         </td>
                         <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openSwapTechModal(t.uid)}
+                            disabled={state.technicians.length < 2}
+                            className="rounded border border-blue-200 bg-blue-50/70 p-1.5 text-blue-800 hover:bg-blue-100 mr-1 disabled:opacity-40"
+                            title="Tukar Mode & Penempatan dengan teknisi lain"
+                            aria-label="Tukar Mode dan Penempatan"
+                          >
+                            <ArrowLeftRight className="h-3.5 w-3.5 inline" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => openTechModal(t)}
@@ -3230,6 +3344,161 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* MODAL: SWAP TECH MODE & PLACEMENT */}
+      <Modal
+        open={swapTechModalOpen}
+        onClose={() => setSwapTechModalOpen(false)}
+        title="Tukar Mode & Penempatan Antar Teknisi"
+        size="lg"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setSwapTechModalOpen(false)}
+              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={!swapTechAUid || !swapTechBUid || swapTechAUid === swapTechBUid}
+              onClick={handleConfirmSwapTechPlacement}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-40"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              Tukar Mode &amp; Penempatan
+            </button>
+          </>
+        }
+      >
+        {(() => {
+          const tA = state.technicians.find((t) => t.uid === swapTechAUid) || null;
+          const tB = state.technicians.find((t) => t.uid === swapTechBUid) || null;
+          const infoA = tA ? describeTechPlacementLines(tA) : null;
+          const infoB = tB ? describeTechPlacementLines(tB) : null;
+
+          return (
+            <div className="space-y-4 text-xs">
+              <p className="text-slate-600">
+                Menukar konfigurasi <strong>Mode Penempatan</strong> (Reguler / Flexible / Fix),{' '}
+                <strong>Bagian Produksi &amp; Prioritas</strong>, serta <strong>Gedung Utama</strong> antara dua teknisi tanpa mengubah ID, nama, level, maupun skill masing-masing.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Teknisi Pertama</label>
+                  <select
+                    value={swapTechAUid}
+                    onChange={(e) => {
+                      const nextA = e.target.value;
+                      setSwapTechAUid(nextA);
+                      if (nextA === swapTechBUid) {
+                        const alt = state.technicians.find((t) => t.uid !== nextA)?.uid || '';
+                        setSwapTechBUid(alt);
+                      }
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-900"
+                  >
+                    {state.technicians.map((t) => (
+                      <option key={t.uid} value={t.uid}>
+                        {t.empId} — {t.name} ({t.placementMode === 'flexible' ? 'Flexible' : t.placementMode === 'fixed' ? 'Fix' : 'Reguler'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Teknisi Kedua (Pasangan Tukar)</label>
+                  <select
+                    value={swapTechBUid}
+                    onChange={(e) => setSwapTechBUid(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-900"
+                  >
+                    {state.technicians
+                      .filter((t) => t.uid !== swapTechAUid)
+                      .map((t) => (
+                        <option key={t.uid} value={t.uid}>
+                          {t.empId} — {t.name} ({t.placementMode === 'flexible' ? 'Flexible' : t.placementMode === 'fixed' ? 'Fix' : 'Reguler'})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={swapIncludeHomeBuilding}
+                  onChange={(e) => setSwapIncludeHomeBuilding(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-blue-700 shrink-0"
+                />
+                <span className="text-slate-700">
+                  <strong className="text-slate-900">Ikut tukar Gedung Utama</strong> — disarankan aktif agar status bagian utama (P1–P3) dan status Lintas Gedung tetap sesuai dengan penempatan barunya.
+                </span>
+              </label>
+
+              {tA && tB && infoA && infoB && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                    <div className="border-b border-slate-100 pb-2">
+                      <div className="font-bold text-slate-900 text-sm">{tA.name}</div>
+                      <div className="text-[11px] text-slate-500 font-mono-data">
+                        {tA.empId} · {tA.level} · {tA.specialty}
+                      </div>
+                    </div>
+                    <div className="space-y-1 text-[11px]">
+                      <div className="font-semibold text-slate-500">Saat Ini:</div>
+                      <div className="text-slate-700">
+                        {infoA.modeLabel} · {infoA.homeLabel}
+                      </div>
+                      <div className="text-slate-500">{infoA.details.join('; ')}</div>
+                    </div>
+                    <div className="rounded-md border border-blue-200 bg-blue-50/70 p-2.5 space-y-1 text-[11px]">
+                      <div className="font-bold text-blue-900">Menjadi Setelah Ditukar:</div>
+                      <div className="font-semibold text-slate-900">
+                        {infoB.modeLabel} · {swapIncludeHomeBuilding ? infoB.homeLabel : infoA.homeLabel}
+                      </div>
+                      <ul className="list-disc pl-4 text-slate-700 space-y-0.5">
+                        {infoB.details.map((line, i) => (
+                          <li key={i}>{line}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                    <div className="border-b border-slate-100 pb-2">
+                      <div className="font-bold text-slate-900 text-sm">{tB.name}</div>
+                      <div className="text-[11px] text-slate-500 font-mono-data">
+                        {tB.empId} · {tB.level} · {tB.specialty}
+                      </div>
+                    </div>
+                    <div className="space-y-1 text-[11px]">
+                      <div className="font-semibold text-slate-500">Saat Ini:</div>
+                      <div className="text-slate-700">
+                        {infoB.modeLabel} · {infoB.homeLabel}
+                      </div>
+                      <div className="text-slate-500">{infoB.details.join('; ')}</div>
+                    </div>
+                    <div className="rounded-md border border-blue-200 bg-blue-50/70 p-2.5 space-y-1 text-[11px]">
+                      <div className="font-bold text-blue-900">Menjadi Setelah Ditukar:</div>
+                      <div className="font-semibold text-slate-900">
+                        {infoA.modeLabel} · {swapIncludeHomeBuilding ? infoA.homeLabel : infoB.homeLabel}
+                      </div>
+                      <ul className="list-disc pl-4 text-slate-700 space-y-0.5">
+                        {infoA.details.map((line, i) => (
+                          <li key={i}>{line}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </Modal>
     </div>
   );

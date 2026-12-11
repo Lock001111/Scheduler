@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Shield,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -396,11 +397,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     <div className="space-y-4 sm:space-y-6">
       {/* General Settings */}
       <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-5">
-        <div className="border-b border-slate-100 pb-3.5">
-          <h2 className="text-sm sm:text-base font-bold text-slate-900">Pengaturan Umum Penjadwalan &amp; Output</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Atur tampilan default, ukuran teks, perataan nama teknisi, dan format huruf tabel jadwal. (Arah rotasi diatur di menu Master &amp; Rotasi → Urutan Rotasi).
-          </p>
+        <div className="flex items-start gap-3 border-b border-slate-100 pb-4">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+            <SlidersHorizontal className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">Pengaturan Umum Penjadwalan &amp; Output</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Atur tampilan default, ukuran teks, perataan nama teknisi, dan format huruf tabel jadwal. (Arah rotasi diatur di menu Master &amp; Rotasi → Urutan Rotasi).
+            </p>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
