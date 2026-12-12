@@ -11,7 +11,7 @@ import {
   SlidersHorizontal,
   Users,
 } from 'lucide-react';
-import type { AppState, TechTransitionRow, TransitionCategory } from '../types/schedule';
+import type { ActivityLogCategory, AppState, TechTransitionRow, TransitionCategory } from '../types/schedule';
 import { formatDateID, getActualWeekInfo, stepWeekPair } from '../utils/dates';
 import { buildTechFairnessStats, buildTechTransitionLogs } from '../utils/transitions';
 import { buildWeeklyScheduleAnalysis, exportWeeklyAnalysisToExcel } from '../utils/weeklyAnalysis';
@@ -26,6 +26,7 @@ interface TransitionsTabProps {
   dashboardWeek: number;
   dashboardYear: number;
   onOpenMasterLevels?: () => void;
+  onLogActivity?: (category: ActivityLogCategory, action: string, detail: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -60,6 +61,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
   dashboardWeek,
   dashboardYear,
   onOpenMasterLevels,
+  onLogActivity,
   onNotify,
 }) => {
   const actual = getActualWeekInfo();
@@ -292,6 +294,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
     a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+    onLogActivity?.('ekspor', 'Export Log Rotasi (Excel)', `Mengunduh file ${filename} (${rowsToExport.length} baris).`);
     onNotify('Log rotasi shift berhasil diexport ke Excel.', 'success');
   };
 
@@ -1702,6 +1705,11 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
                 if (!weeklyAnalysis) return;
                 setAnalysisExportPreviewOpen(false);
                 await exportWeeklyAnalysisToExcel(weeklyAnalysis);
+                onLogActivity?.(
+                  'ekspor',
+                  'Export Analisa Jadwal (Excel)',
+                  `Analisa mingguan W#${weeklyAnalysis.schedule.weekNumber}/${weeklyAnalysis.schedule.year} diunduh.`
+                );
                 onNotify(
                   `Laporan analisa W#${weeklyAnalysis.schedule.weekNumber}/${weeklyAnalysis.schedule.year} berhasil diexport ke Excel.`,
                   'success'

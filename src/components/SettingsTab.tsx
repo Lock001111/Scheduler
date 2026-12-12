@@ -4,14 +4,17 @@ import {
   AlignLeft,
   AlignRight,
   CheckCircle2,
+  ClipboardList,
   Download,
   Eye,
+  FileSpreadsheet,
   FolderOpen,
   HardDrive,
   KeyRound,
   Lock,
   RefreshCw,
   RotateCcw,
+  Search,
   Shield,
   ShieldAlert,
   SlidersHorizontal,
@@ -19,14 +22,19 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  ActivityLogCategory,
   AppState,
   InternalBackupSnapshot,
   OutputMode,
+  OutputPeriodFontSize,
+  OutputPeriodPosition,
+  OutputPeriodWeight,
   OutputTableStyleConfig,
   OutputTableTextSize,
   OutputTextAlign,
   OutputTextCase,
 } from '../types/schedule';
+import { ACTIVITY_CATEGORY_LABELS, appendActivityLog } from '../utils/activityLogger';
 import {
   createSecretVerifier,
   decryptBackupPayload,
@@ -40,14 +48,17 @@ import {
 import {
   createDefaultState,
   DEFAULT_OUTPUT_STYLE_CONFIG,
+  DEFAULT_OUTPUT_TITLE,
   normalizeOutputStyleConfig,
   normalizeStateData,
 } from '../utils/defaults';
 import { formatDateID } from '../utils/dates';
-import { formatSchedulePeriodText } from '../utils/outputView';
+import { exportActivityLogsToExcel } from '../utils/exportUtils';
 import { getInternalBackups, saveInternalBackups } from '../utils/storage';
 import { Modal } from './Modal';
+import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
+import { PaginationBar, type PageSizeOption } from './PaginationBar';
 import { WeekNavigator } from './WeekNavigator';
 
 interface SettingsTabProps {
@@ -121,6 +132,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
+  // Activity Log Filters & Pagination
+  const [logCatFilter, setLogCatFilter] = useState<'all' | ActivityLogCategory>('all');
+  const [logSearch, setLogSearch] = useState('');
+  const [logPage, setLogPage] = useState(1);
+  const [logPageSize, setLogPageSize] = useState<PageSizeOption>(10);
+  const [clearLogsConfirmOpen, setClearLogsConfirmOpen] = useState(false);
+
   useEffect(() => {
     setDefOut(state.defaultOutputMode);
     setDraftStyle(normalizeOutputStyleConfig(state.outputStyleConfig));
@@ -146,11 +164,23 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   }, [state.backupConfig.lastBackupAt, activeDek]);
 
   const handleSaveGeneral = async () => {
-    await onSaveState({
-      ...state,
-      defaultOutputMode: defOut,
-      outputStyleConfig: { ...draftStyle },
-    });
+    const cleanStyle: OutputTableStyleConfig = {
+      ...draftStyle,
+      outputTitle: draftStyle.outputTitle.trim() || DEFAULT_OUTPUT_TITLE,
+    };
+    setDraftStyle(cleanStyle);
+    await onSaveState(
+      appendActivityLog(
+        {
+          ...state,
+          defaultOutputMode: defOut,
+          outputStyleConfig: cleanStyle,
+        },
+        'pengaturan',
+        'Simpan Pengaturan Umum & Output',
+        `Judul "${cleanStyle.outputTitle}" · Periode (${cleanStyle.periodFontSize}/${cleanStyle.periodPosition})`
+      )
+    );
     onNotify('Pengaturan umum & tampilan output disimpan.', 'success');
   };
 
@@ -214,7 +244,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         nextLock.wrappedDekByRecovery = await wrapDekWithSecret(dek, generatedRecKey.toUpperCase(), recAuth.salt);
       }
 
-      await onSaveState({ ...state, appLock: nextLock }, dek);
+      await onSaveState(
+        appendActivityLog(
+          { ...state, appLock: nextLock },
+          'keamanan',
+          state.appLock.enabled ? 'Perbarui Keamanan & Sandi' : 'Aktifkan Enkripsi & Kunci',
+          `Idle ${Math.max(1, Number(idleMin) || 5)} menit${lockOnLeave ? ', kunci saat tab ditinggalkan' : ''}`
+        ),
+        dek
+      );
       setPinInput('');
       setPinConfirm('');
       setRecAnswer('');
@@ -238,15 +276,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     const recAuth = await createSecretVerifier(newRecKey.toUpperCase());
     const wrapped = await wrapDekWithSecret(activeDek, newRecKey.toUpperCase(), recAuth.salt);
     await onSaveState(
-      {
-        ...state,
-        appLock: {
-          ...state.appLock,
-          recoverySalt: recAuth.salt,
-          recoveryVerifier: recAuth.verifier,
-          wrappedDekByRecovery: wrapped,
+      appendActivityLog(
+        {
+          ...state,
+          appLock: {
+            ...state.appLock,
+            recoverySalt: recAuth.salt,
+            recoveryVerifier: recAuth.verifier,
+            wrappedDekByRecovery: wrapped,
+          },
         },
-      },
+        'keamanan',
+        'Buat Kode Darurat Baru',
+        'Kode pemulihan darurat diperbarui.'
+      ),
       activeDek
     );
     setOneTimeRecoveryKey(newRecKey);
@@ -273,26 +316,41 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       recoveryVerifier: '',
       wrappedDekByRecovery: '',
     };
-    await onSaveState({ ...state, appLock: nextLock }, null);
+    await onSaveState(
+      appendActivityLog(
+        { ...state, appLock: nextLock },
+        'keamanan',
+        'Nonaktifkan Kunci Aplikasi',
+        'Enkripsi lokal & layar kunci dinonaktifkan.'
+      ),
+      null
+    );
     setDisablePinCheck('');
     setDisableLockModal(false);
     onNotify('Kunci aplikasi dinonaktifkan dan penyimpanan dibuka.', 'info');
   };
 
   const handleSaveBackupConfig = async () => {
-    await onSaveState({
-      ...state,
-      backupConfig: {
-        ...state.backupConfig,
-        enabled: bkEnabled,
-        intervalMinutes: Math.max(5, Number(bkInterval) || 30),
-        maxInternalSnapshots: Math.min(25, Math.max(2, Number(bkMaxSnap) || 8)),
-        filePrefix: bkPrefix.trim() || 'JadwalTeknisi_Backup',
-        overwriteSingle: bkOverwrite,
-        autoDownloadFallback: bkAutoDl,
-        encryptBackups: bkEncrypt,
-      },
-    });
+    await onSaveState(
+      appendActivityLog(
+        {
+          ...state,
+          backupConfig: {
+            ...state.backupConfig,
+            enabled: bkEnabled,
+            intervalMinutes: Math.max(5, Number(bkInterval) || 30),
+            maxInternalSnapshots: Math.min(25, Math.max(2, Number(bkMaxSnap) || 8)),
+            filePrefix: bkPrefix.trim() || 'JadwalTeknisi_Backup',
+            overwriteSingle: bkOverwrite,
+            autoDownloadFallback: bkAutoDl,
+            encryptBackups: bkEncrypt,
+          },
+        },
+        'backup',
+        'Simpan Konfigurasi Backup',
+        bkEnabled ? `Auto-backup tiap ${Math.max(5, Number(bkInterval) || 30)} menit` : 'Auto-backup nonaktif'
+      )
+    );
     onNotify('Konfigurasi backup disimpan.', 'success');
   };
 
@@ -312,7 +370,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       return;
     }
     const d = new Date().toISOString().slice(0, 10);
-    downloadJsonObject(state, `${bkPrefix || 'JadwalTeknisi_Backup'}_${d}.json`);
+    const fn = `${bkPrefix || 'JadwalTeknisi_Backup'}_${d}.json`;
+    downloadJsonObject(state, fn);
+    void onSaveState(
+      appendActivityLog(state, 'backup', 'Ekspor Backup (.json)', `Mengunduh file backup ${fn}`)
+    );
     onNotify('File backup JSON standar berhasil diunduh.', 'success');
   };
 
@@ -324,9 +386,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
     const envelope = await encryptBackupPayload(state, encDownloadPass);
     const d = new Date().toISOString().slice(0, 10);
-    downloadJsonObject(envelope, `${bkPrefix || 'JadwalTeknisi_Backup'}_${d}.enc.json`);
+    const fn = `${bkPrefix || 'JadwalTeknisi_Backup'}_${d}.enc.json`;
+    downloadJsonObject(envelope, fn);
     setEncDownloadModal(false);
     setEncDownloadPass('');
+    await onSaveState(
+      appendActivityLog(state, 'backup', 'Ekspor Backup Terenkripsi', `Mengunduh file ${fn}`)
+    );
     onNotify('File backup terenkripsi (.enc.json) berhasil diunduh.', 'success');
   };
 
@@ -334,7 +400,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     const normalized = normalizeStateData(rawPayload);
     // Preserve current device lock configuration unless restored file had none
     const preservedLock = state.appLock.enabled ? state.appLock : normalized.appLock;
-    await onSaveState({ ...normalized, appLock: preservedLock }, activeDek);
+    await onSaveState(
+      appendActivityLog(
+        { ...normalized, appLock: preservedLock },
+        'backup',
+        'Restore Data dari File Backup',
+        `Memulihkan ${normalized.history.length} minggu, ${normalized.technicians.length} teknisi.`
+      ),
+      activeDek
+    );
     onNotify('Data berhasil dipulihkan dari file backup.', 'success');
   };
 
@@ -375,22 +449,54 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const handleRestoreSnapshot = async (snap: InternalBackupSnapshot) => {
     const normalized = normalizeStateData(snap.payload);
-    await onSaveState({ ...normalized, appLock: state.appLock }, activeDek);
+    await onSaveState(
+      appendActivityLog(
+        { ...normalized, appLock: state.appLock },
+        'backup',
+        'Pulihkan Snapshot Internal',
+        `Snapshot ${snap.type} (${new Date(snap.timestamp).toLocaleString('id-ID')})`
+      ),
+      activeDek
+    );
     onNotify(`Snapshot ${formatDateID(snap.timestamp.slice(0, 10))} berhasil dipulihkan.`, 'success');
   };
 
   const handleDeleteSnapshot = async (id: string) => {
+    const targetSnap = snapshots.find((s) => s.id === id);
     const nextList = snapshots.filter((s) => s.id !== id);
     await saveInternalBackups(nextList, activeDek, Boolean(state.appLock.enabled && activeDek));
     setSnapshots(nextList);
+    await onSaveState(
+      appendActivityLog(
+        state,
+        'backup',
+        'Hapus Snapshot Internal',
+        targetSnap ? `Snapshot ${targetSnap.type} (${targetSnap.summary})` : id
+      )
+    );
     onNotify('Snapshot internal dihapus.', 'info');
   };
 
   const handleResetFactoryDefault = async () => {
     const fresh = createDefaultState();
-    await onSaveState({ ...fresh, appLock: state.appLock }, activeDek);
+    await onSaveState(
+      appendActivityLog(
+        { ...fresh, appLock: state.appLock },
+        'pengaturan',
+        'Reset Data Awal Pabrik',
+        'Seluruh data dikembalikan ke konfigurasi standar awal.'
+      ),
+      activeDek
+    );
     setResetConfirmOpen(false);
     onNotify('Data dikembalikan ke konfigurasi standar (10 Teknisi, 3 Gedung + 1 Leader).', 'success');
+  };
+
+  const handleClearActivityLogs = async () => {
+    await onSaveState({ ...state, activityLogs: [] });
+    setClearLogsConfirmOpen(false);
+    setLogPage(1);
+    onNotify('Log histori aktivitas berhasil dibersihkan.', 'info');
   };
 
   return (
@@ -409,7 +515,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="md:col-span-2 lg:col-span-1">
+            <label className="mb-1.5 block text-xs font-semibold text-slate-600">Judul Output Jadwal</label>
+            <input
+              type="text"
+              value={draftStyle.outputTitle}
+              onChange={(e) =>
+                setDraftStyle((prev) => ({ ...prev, outputTitle: e.target.value }))
+              }
+              placeholder={DEFAULT_OUTPUT_TITLE}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
+            />
+          </div>
+
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-600">Tampilan Output Default</label>
             <select
@@ -469,6 +588,139 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+          <div>
+            <div className="text-xs font-bold text-slate-800">
+              Pengaturan Periode pada Output Jadwal
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Sesuaikan ukuran font, posisi teks periode, ketebalan huruf, format kapitalisasi, dan komponen tanggal/jam yang ditampilkan.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Ukuran Font Periode</label>
+              <select
+                value={draftStyle.periodFontSize}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({
+                    ...prev,
+                    periodFontSize: e.target.value as OutputPeriodFontSize,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
+                <option value="sm">Kecil</option>
+                <option value="md">Normal (Default)</option>
+                <option value="lg">Besar</option>
+                <option value="xl">Sangat Besar</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Posisi Teks Periode</label>
+              <select
+                value={draftStyle.periodPosition}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({
+                    ...prev,
+                    periodPosition: e.target.value as OutputPeriodPosition,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
+                <option value="left">Kiri (Bawah Judul)</option>
+                <option value="center">Tengah (Baris Penuh)</option>
+                <option value="right">Kanan (Bawah Week #)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Ketebalan Font Periode</label>
+              <select
+                value={draftStyle.periodWeight}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({
+                    ...prev,
+                    periodWeight: e.target.value as OutputPeriodWeight,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
+                <option value="normal">Normal</option>
+                <option value="semibold">Sedang (Semibold)</option>
+                <option value="bold">Tebal (Bold)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Format Huruf Periode</label>
+              <select
+                value={draftStyle.periodTextCase}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({
+                    ...prev,
+                    periodTextCase: e.target.value as OutputTextCase,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
+                <option value="normal">Normal (Default)</option>
+                <option value="capitalize">Capitalized (Awal Kata)</option>
+                <option value="uppercase">KAPITAL (Huruf Besar)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 pt-1">
+            <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+              <input
+                type="checkbox"
+                checked={draftStyle.periodIncludeTime}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({ ...prev, periodIncludeTime: e.target.checked }))
+                }
+                className="h-4 w-4 accent-blue-700 shrink-0"
+              />
+              <span>Tampilkan Jam (Mulai–Selesai)</span>
+            </label>
+            <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+              <input
+                type="checkbox"
+                checked={draftStyle.periodIncludeDayName}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({ ...prev, periodIncludeDayName: e.target.checked }))
+                }
+                className="h-4 w-4 accent-blue-700 shrink-0"
+              />
+              <span>Tampilkan Nama Hari</span>
+            </label>
+            <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+              <input
+                type="checkbox"
+                checked={draftStyle.periodIncludeCustomNote}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({ ...prev, periodIncludeCustomNote: e.target.checked }))
+                }
+                className="h-4 w-4 accent-blue-700 shrink-0"
+              />
+              <span>Tampilkan Catatan Periode</span>
+            </label>
+            <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+              <input
+                type="checkbox"
+                checked={draftStyle.periodShowBox}
+                onChange={(e) =>
+                  setDraftStyle((prev) => ({ ...prev, periodShowBox: e.target.checked }))
+                }
+                className="h-4 w-4 accent-blue-700 shrink-0"
+              />
+              <span>Tampilkan Kotak Latar</span>
+            </label>
           </div>
         </div>
 
@@ -1004,6 +1256,145 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       </div>
 
+      {/* Application Usage & Activity Log */}
+      {(() => {
+        const allLogs = state.activityLogs || [];
+        const q = logSearch.trim().toLowerCase();
+        const filteredLogs = allLogs.filter((entry) => {
+          if (logCatFilter !== 'all' && entry.category !== logCatFilter) return false;
+          if (q) {
+            const hay = `${entry.action} ${entry.detail} ${ACTIVITY_CATEGORY_LABELS[entry.category] || entry.category}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+        const totalPages = Math.max(1, Math.ceil(filteredLogs.length / logPageSize));
+        const safePage = Math.min(logPage, totalPages);
+        const pageSlice = filteredLogs.slice((safePage - 1) * logPageSize, safePage * logPageSize);
+
+        return (
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+                  <ClipboardList className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                    Log Histori Penggunaan &amp; Aktivitas Aplikasi
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Mencatat penambahan/perubahan data, pengelolaan jadwal, rotasi, penguncian/pembukaan aplikasi, backup, dan export (maks. 500 entri terbaru).
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={filteredLogs.length === 0}
+                  onClick={() => void exportActivityLogsToExcel(filteredLogs)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Export Log (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  disabled={allLogs.length === 0}
+                  onClick={() => setClearLogsConfirmOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Bersihkan Log
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1">
+                <select
+                  value={logCatFilter}
+                  onChange={(e) => {
+                    setLogCatFilter(e.target.value as 'all' | ActivityLogCategory);
+                    setLogPage(1);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <option value="all">Semua Kategori ({allLogs.length})</option>
+                  {(Object.entries(ACTIVITY_CATEGORY_LABELS) as [ActivityLogCategory, string][]).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      {lbl}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative flex-1 max-w-sm">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={logSearch}
+                    onChange={(e) => {
+                      setLogSearch(e.target.value);
+                      setLogPage(1);
+                    }}
+                    placeholder="Cari aktivitas atau detail..."
+                    className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="text-[11px] font-medium text-slate-500 font-mono-data tabular-nums">
+                Menampilkan {filteredLogs.length} dari {allLogs.length} entri
+              </div>
+            </div>
+
+            {pageSlice.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-200 py-6 text-center text-xs text-slate-400">
+                Belum ada catatan aktivitas yang sesuai dengan filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full min-w-[640px] lg:min-w-0 border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-900 text-white text-left">
+                      <th className="border border-slate-700 px-3 py-2 font-semibold w-40">Waktu</th>
+                      <th className="border border-slate-700 px-3 py-2 font-semibold w-32">Kategori</th>
+                      <th className="border border-slate-700 px-3 py-2 font-semibold w-52">Aktivitas</th>
+                      <th className="border border-slate-700 px-3 py-2 font-semibold">Keterangan / Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pageSlice.map((entry) => (
+                      <tr key={entry.id} className="border-b border-slate-100 last:border-none hover:bg-slate-50/80">
+                        <td className="px-3 py-2 font-mono-data tabular-nums text-[11px] text-slate-600 whitespace-nowrap">
+                          {new Date(entry.timestamp).toLocaleString('id-ID')}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span className="inline-block rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                            {ACTIVITY_CATEGORY_LABELS[entry.category] || entry.category}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-semibold text-slate-900">{entry.action}</td>
+                        <td className="px-3 py-2 text-slate-600">{entry.detail || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <PaginationBar
+              totalItems={filteredLogs.length}
+              currentPage={safePage}
+              pageSize={logPageSize}
+              onPageChange={setLogPage}
+              onPageSizeChange={(sz) => {
+                setLogPageSize(sz);
+                setLogPage(1);
+              }}
+            />
+          </div>
+        );
+      })()}
+
       {/* One-time Emergency Recovery Key Modal */}
       <Modal
         open={Boolean(oneTimeRecoveryKey)}
@@ -1237,19 +1628,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
               {previewSchedule ? (
                 <div className="rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-800 pb-2.5 mb-3">
-                    <div>
-                      <h4 className="text-sm sm:text-base font-extrabold text-slate-900">
-                        JADWAL SHIFT TEKNISI PRODUKSI
-                      </h4>
-                      <p className="text-xs font-semibold text-slate-700 mt-0.5">
-                        {formatSchedulePeriodText(previewSchedule, previewState)}
-                      </p>
-                    </div>
-                    <span className="text-xs font-bold font-mono-data text-blue-900">
-                      Week #{previewSchedule.weekNumber} ({previewSchedule.year})
-                    </span>
-                  </div>
+                  <OutputHeaderBanner
+                    schedule={previewSchedule}
+                    state={previewState}
+                    fallbackWeek={previewSchedule.weekNumber}
+                    fallbackYear={previewSchedule.year}
+                    titleClassName="text-sm sm:text-base font-extrabold text-slate-900"
+                    borderClassName="border-b-2 border-slate-800 pb-2.5 mb-3"
+                  />
                   <OutputTable
                     schedule={previewSchedule}
                     state={previewState}
@@ -1266,6 +1652,36 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </Modal>
         );
       })()}
+
+      {/* Clear Activity Logs Confirmation */}
+      <Modal
+        open={clearLogsConfirmOpen}
+        onClose={() => setClearLogsConfirmOpen(false)}
+        title="Konfirmasi Bersihkan Log Aktivitas"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Seluruh catatan log aktivitas aplikasi yang tersimpan saat ini akan dihapus secara permanen. Jadwal dan data master Anda tetap aman.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setClearLogsConfirmOpen(false)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClearActivityLogs()}
+              className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+            >
+              Ya, Bersihkan Log
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Reset Factory Confirmation */}
       <Modal

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { AppState, ScheduleRecord, SpecialLogEntry, SwapLogEntry } from '../types/schedule';
+import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair } from '../utils/dates';
 import {
   buildScheduleRecord,
@@ -305,7 +306,14 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     });
 
     const nextHistory = state.history.map((h) => (h.id === editingSch.id ? updated : h));
-    onSaveState({ ...state, history: nextHistory });
+    onSaveState(
+      appendActivityLog(
+        { ...state, history: nextHistory },
+        'jadwal',
+        'Edit Histori Jadwal',
+        `Memperbarui histori jadwal W#${editWeek}/${editYear}.`
+      )
+    );
     setEditingSch(null);
     onNotify(`Histori W#${editWeek}/${editYear} diperbarui.`, 'success');
   };
@@ -316,7 +324,14 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     const nextActiveId =
       state.activeScheduleId === confirmDelete.id ? nextHistory[nextHistory.length - 1]?.id || null : state.activeScheduleId;
     if (detailScheduleId === confirmDelete.id) setDetailScheduleId(null);
-    onSaveState({ ...state, history: nextHistory, activeScheduleId: nextActiveId });
+    onSaveState(
+      appendActivityLog(
+        { ...state, history: nextHistory, activeScheduleId: nextActiveId },
+        'jadwal',
+        'Hapus Histori Jadwal',
+        `Menghapus jadwal tersimpan W#${confirmDelete.weekNumber}/${confirmDelete.year}.`
+      )
+    );
     setConfirmDelete(null);
     onNotify('Histori jadwal dihapus.', 'info');
   };

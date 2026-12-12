@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowLeftRight, ArrowUp, ArrowUpDown, Lock, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
+import { ArrowDown, ArrowLeftRight, ArrowUp, ArrowUpDown, Lock, Pencil, Plus, RotateCcw, RotateCw, SlidersHorizontal, Trash2, Unlock } from 'lucide-react';
 import type {
+  ActivityLogCategory,
   AppState,
   Department,
   ManualRotationSlotEntry,
@@ -14,6 +15,7 @@ import type {
   TechPlacement,
   TechRole,
 } from '../types/schedule';
+import { appendActivityLog } from '../utils/activityLogger';
 import { uid } from '../utils/dates';
 import { DEFAULT_TECH_LEVELS, inferTechLevelCategory } from '../utils/defaults';
 import { sortLevelsByMaster } from '../utils/weeklyAnalysis';
@@ -36,6 +38,7 @@ import {
   priorityTierWeight,
 } from '../utils/scheduler';
 import { Modal } from './Modal';
+import { RotationDiagramModal } from './RotationDiagramModal';
 import { WeekNavigator } from './WeekNavigator';
 
 type SortDir = 'asc' | 'desc';
@@ -112,6 +115,7 @@ interface MasterRotationTabProps {
   activeSubTab?: MasterSubTab;
   onChangeSubTab?: (next: MasterSubTab) => void;
   onSaveState: (next: AppState) => void;
+  onLogActivity?: (category: ActivityLogCategory, action: string, detail: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -122,6 +126,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   activeSubTab,
   onChangeSubTab,
   onSaveState,
+  onLogActivity,
   onNotify,
 }) => {
   const [localSubTab, setLocalSubTab] = useState<MasterSubTab>('rotation');
@@ -210,6 +215,16 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   const [swapTechAUid, setSwapTechAUid] = useState('');
   const [swapTechBUid, setSwapTechBUid] = useState('');
   const [swapIncludeHomeBuilding, setSwapIncludeHomeBuilding] = useState(true);
+  const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
+
+  const saveWithLog = (
+    nextState: AppState,
+    category: ActivityLogCategory,
+    action: string,
+    detail: string
+  ) => {
+    onSaveState(appendActivityLog(nextState, category, action, detail));
+  };
 
   const buildings = [...new Set(state.departments.map((d) => d.building).filter(Boolean))];
   const skillCategories = Object.keys(state.skillCategories || {});
@@ -218,7 +233,13 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   /* --- ROTATION ACTIONS --- */
   const toggleDeptLock = (deptId: string) => {
     const cur = state.deptLocks[deptId] !== false;
-    onSaveState({ ...state, deptLocks: { ...state.deptLocks, [deptId]: !cur } });
+    const deptNm = state.departments.find((d) => d.id === deptId)?.name || deptId;
+    saveWithLog(
+      { ...state, deptLocks: { ...state.deptLocks, [deptId]: !cur } },
+      'rotasi',
+      !cur ? 'Kunci Urutan Bagian' : 'Buka Kunci Urutan Bagian',
+      deptNm
+    );
   };
 
   const setAllLocks = (locked: boolean) => {
@@ -226,7 +247,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
     state.departments.forEach((d) => {
       next[d.id] = locked;
     });
-    onSaveState({ ...state, deptLocks: next });
+    saveWithLog(
+      { ...state, deptLocks: next },
+      'rotasi',
+      locked ? 'Kunci Semua Bagian' : 'Buka Kunci Semua Bagian',
+      'Semua bagian produksi'
+    );
   };
 
   const changeTechDeptPriority = (deptId: string, techUid: string, priority: 1 | 2 | 3) => {
@@ -238,7 +264,14 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         placements: t.placements.map((p) => (p.deptId === deptId ? { ...p, priority } : p)),
       };
     });
-    onSaveState({ ...state, technicians: nextTechs });
+    const techNm = state.technicians.find((t) => t.uid === techUid)?.name || '-';
+    const deptNm = state.departments.find((d) => d.id === deptId)?.name || '-';
+    saveWithLog(
+      { ...state, technicians: nextTechs },
+      'rotasi',
+      'Ubah Prioritas Penempatan',
+      `${techNm} di ${deptNm} → P${priority}`
+    );
   };
 
   const moveTechOrder = (deptId: string, techUid: string, delta: -1 | 1) => {
@@ -272,7 +305,14 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         placements: t.placements.map((p) => (p.deptId === deptId ? { ...p, order: newOrd } : p)),
       };
     });
-    onSaveState({ ...state, technicians: nextTechs });
+    const techNm = state.technicians.find((t) => t.uid === techUid)?.name || '-';
+    const deptNm = state.departments.find((d) => d.id === deptId)?.name || '-';
+    saveWithLog(
+      { ...state, technicians: nextTechs },
+      'rotasi',
+      'Ubah Urutan Antrean Bagian',
+      `${techNm} digeser ${delta < 0 ? 'naik' : 'turun'} di ${deptNm}`
+    );
   };
 
   /* --- MANUAL ROTATION OVERRIDE MODAL HANDLERS --- */
@@ -490,7 +530,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         if (Object.keys(filtered).length > 0) nextOverrides[weekKey] = filtered;
         else delete nextOverrides[weekKey];
       }
-      onSaveState({ ...state, history: nextHistory, manualRotationOverrides: nextOverrides });
+      saveWithLog(
+        { ...state, history: nextHistory, manualRotationOverrides: nextOverrides },
+        'rotasi',
+        'Edit Urutan Rotasi Manual',
+        `${rotEditBuilding} W#${rotNav.week}/${rotNav.year} (${rotEditScope === 'this_week' ? 'Khusus minggu ini' : 'Dasar minggu berikutnya'})`
+      );
       setRotModalOpen(false);
       onNotify(
         rotEditScope === 'this_week'
@@ -516,7 +561,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         existingWeek[r.selectedTechUid] = entry;
       });
       nextOverrides[weekKey] = existingWeek;
-      onSaveState({ ...state, manualRotationOverrides: nextOverrides });
+      saveWithLog(
+        { ...state, manualRotationOverrides: nextOverrides },
+        'rotasi',
+        'Simpan Override Rotasi Manual',
+        `${rotEditBuilding} W#${rotNav.week}/${rotNav.year} (${rotEditScope === 'this_week' ? 'Minggu ini' : 'Berlanjut'})`
+      );
       setRotModalOpen(false);
       onNotify(
         rotEditScope === 'this_week'
@@ -574,7 +624,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       }
     }
 
-    onSaveState({ ...state, history: nextHistory, manualRotationOverrides: nextOverrides });
+    saveWithLog(
+      { ...state, history: nextHistory, manualRotationOverrides: nextOverrides },
+      'rotasi',
+      'Reset Urutan Rotasi Manual',
+      `${rotEditBuilding} W#${rotNav.week}/${rotNav.year}`
+    );
     setRotModalOpen(false);
     onNotify(`Override rotasi manual ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} direset ke otomatis.`, 'info');
   };
@@ -690,7 +745,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
     const nextTechs = editTech
       ? state.technicians.map((t) => (t.uid === editTech.uid ? payload : t))
       : [...state.technicians, payload];
-    onSaveState({ ...state, technicians: nextTechs, techLevels: nextTechLevels });
+    saveWithLog(
+      { ...state, technicians: nextTechs, techLevels: nextTechLevels },
+      'master',
+      editTech ? 'Edit Data Teknisi' : 'Tambah Teknisi Baru',
+      `${payload.empId} · ${payload.name} (${payload.level}, mode ${payload.placementMode})`
+    );
     setTechModalOpen(false);
     onNotify('Data teknisi disimpan.', 'success');
   };
@@ -779,7 +839,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       return t;
     });
 
-    onSaveState({ ...state, technicians: nextTechs });
+    saveWithLog(
+      { ...state, technicians: nextTechs },
+      'master',
+      'Tukar Mode & Penempatan Teknisi',
+      `${tA.name} ↔ ${tB.name}${swapIncludeHomeBuilding ? ' (termasuk Gedung Utama)' : ''}`
+    );
     setSwapTechModalOpen(false);
     onNotify(`Mode & penempatan ${tA.name} ↔ ${tB.name} berhasil ditukar.`, 'success');
   };
@@ -836,7 +901,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             }
           : d
       );
-      onSaveState({ ...state, departments: nextDepts, buildingSettings: nextBs });
+      saveWithLog(
+        { ...state, departments: nextDepts, buildingSettings: nextBs },
+        'master',
+        'Edit Bagian Produksi',
+        `${bName} · ${dName.trim()}`
+      );
     } else {
       const nid = uid('dept');
       const nextDepts: Department[] = [
@@ -856,12 +926,17 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
           isIndependentTech: dIndependent,
         },
       ];
-      onSaveState({
-        ...state,
-        departments: nextDepts,
-        buildingSettings: nextBs,
-        deptLocks: { ...state.deptLocks, [nid]: true },
-      });
+      saveWithLog(
+        {
+          ...state,
+          departments: nextDepts,
+          buildingSettings: nextBs,
+          deptLocks: { ...state.deptLocks, [nid]: true },
+        },
+        'master',
+        'Tambah Bagian Produksi',
+        `${bName} · ${dName.trim()}`
+      );
     }
     setDeptModalOpen(false);
     onNotify('Data bagian disimpan.', 'success');
@@ -899,15 +974,25 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
           ? { ...s, code: sCode.trim(), shiftGroup: sGroup.trim() || sName.trim(), name: sName.trim(), start: sStart, end: sEnd, color: sColor }
           : s
       );
-      onSaveState({ ...state, shifts: nextShifts });
+      saveWithLog(
+        { ...state, shifts: nextShifts },
+        'master',
+        'Edit Jam Kerja',
+        `${sCode.trim()} · ${sName.trim()} (${sStart}-${sEnd})`
+      );
     } else {
-      onSaveState({
-        ...state,
-        shifts: [
-          ...state.shifts,
-          { id: uid('sh'), code: sCode.trim(), shiftGroup: sGroup.trim() || sName.trim(), name: sName.trim(), start: sStart, end: sEnd, color: sColor, isActive: true },
-        ],
-      });
+      saveWithLog(
+        {
+          ...state,
+          shifts: [
+            ...state.shifts,
+            { id: uid('sh'), code: sCode.trim(), shiftGroup: sGroup.trim() || sName.trim(), name: sName.trim(), start: sStart, end: sEnd, color: sColor, isActive: true },
+          ],
+        },
+        'master',
+        'Tambah Jam Kerja',
+        `${sCode.trim()} · ${sName.trim()} (${sStart}-${sEnd})`
+      );
     }
     setShiftModalOpen(false);
     onNotify('Jam kerja disimpan.', 'success');
@@ -1199,14 +1284,29 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                 <select
                   value={state.rotationDirection}
                   onChange={(e) => {
-                    onSaveState({ ...state, rotationDirection: e.target.value as RotationDirection });
-                    onNotify(`Arah rotasi diubah ke ${e.target.value === 'forward' ? 'Maju' : 'Mundur'}.`, 'success');
+                    const dir = e.target.value as RotationDirection;
+                    saveWithLog(
+                      { ...state, rotationDirection: dir },
+                      'rotasi',
+                      'Ubah Arah Rotasi',
+                      `Arah rotasi diubah ke ${dir === 'forward' ? 'Maju' : 'Mundur'}.`
+                    );
+                    onNotify(`Arah rotasi diubah ke ${dir === 'forward' ? 'Maju' : 'Mundur'}.`, 'success');
                   }}
                   className="w-full sm:w-auto max-w-full sm:max-w-md rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
                 >
                   <option value="forward">{forwardSelectLabel}</option>
                   <option value="backward">{backwardSelectLabel}</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={() => setRotDiagramOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-50 whitespace-nowrap"
+                  title="Lihat gambar skema perputaran teknisi searah jarum jam per gedung"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                  Skema Rotasi
+                </button>
                 <button
                   type="button"
                   onClick={() => openManualRotModal()}
@@ -1703,7 +1803,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               const nextTechs = state.technicians.map((x) =>
                                 x.uid === t.uid ? { ...x, isActive: e.target.checked } : x
                               );
-                              onSaveState({ ...state, technicians: nextTechs });
+                              saveWithLog(
+                                { ...state, technicians: nextTechs },
+                                'master',
+                                e.target.checked ? 'Aktifkan Teknisi' : 'Nonaktifkan Teknisi',
+                                `${t.empId} · ${t.name}`
+                              );
                             }}
                             className="h-4 w-4 accent-emerald-600 cursor-pointer"
                           />
@@ -1776,10 +1881,15 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              onSaveState({
-                                ...state,
-                                technicians: state.technicians.filter((x) => x.uid !== t.uid),
-                              })
+                              saveWithLog(
+                                {
+                                  ...state,
+                                  technicians: state.technicians.filter((x) => x.uid !== t.uid),
+                                },
+                                'master',
+                                'Hapus Teknisi',
+                                `${t.empId} · ${t.name}`
+                              )
                             }
                             className="rounded p-1.5 text-red-600 hover:bg-red-50"
                             title="Hapus"
@@ -1895,13 +2005,18 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <select
                                 value={bPriority}
                                 onChange={(e) =>
-                                  onSaveState({
-                                    ...state,
-                                    buildingSettings: {
-                                      ...state.buildingSettings,
-                                      [building]: { ...bs, priorityTier: e.target.value as PriorityTier },
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      buildingSettings: {
+                                        ...state.buildingSettings,
+                                        [building]: { ...bs, priorityTier: e.target.value as PriorityTier },
+                                      },
                                     },
-                                  })
+                                    'master',
+                                    'Ubah Prioritas Gedung',
+                                    `${building} → ${e.target.value}`
+                                  )
                                 }
                                 className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
                               >
@@ -1915,13 +2030,18 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 type="checkbox"
                                 checked={bs.isActive !== false}
                                 onChange={(e) =>
-                                  onSaveState({
-                                    ...state,
-                                    buildingSettings: {
-                                      ...state.buildingSettings,
-                                      [building]: { ...bs, isActive: e.target.checked },
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      buildingSettings: {
+                                        ...state.buildingSettings,
+                                        [building]: { ...bs, isActive: e.target.checked },
+                                      },
                                     },
-                                  })
+                                    'master',
+                                    e.target.checked ? 'Aktifkan Gedung' : 'Nonaktifkan Gedung',
+                                    building
+                                  )
                                 }
                                 className="h-4 w-4 accent-emerald-600"
                               />
@@ -1931,13 +2051,18 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 type="checkbox"
                                 checked={bs.mergeSchedule}
                                 onChange={(e) =>
-                                  onSaveState({
-                                    ...state,
-                                    buildingSettings: {
-                                      ...state.buildingSettings,
-                                      [building]: { ...bs, mergeSchedule: e.target.checked },
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      buildingSettings: {
+                                        ...state.buildingSettings,
+                                        [building]: { ...bs, mergeSchedule: e.target.checked },
+                                      },
                                     },
-                                  })
+                                    'master',
+                                    'Ubah Gabung Jadwal Gedung',
+                                    `${building} (${e.target.checked ? 'Gabung 1 Kolom' : 'Pisah Per Bagian'})`
+                                  )
                                 }
                                 className="h-4 w-4 accent-blue-700"
                               />
@@ -1950,13 +2075,18 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 value={bs.minTech === null ? '' : bs.minTech}
                                 onChange={(e) => {
                                   const v = e.target.value === '' ? null : Math.max(1, parseInt(e.target.value, 10) || 1);
-                                  onSaveState({
-                                    ...state,
-                                    buildingSettings: {
-                                      ...state.buildingSettings,
-                                      [building]: { ...bs, minTech: v, maxTech: null },
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      buildingSettings: {
+                                        ...state.buildingSettings,
+                                        [building]: { ...bs, minTech: v, maxTech: null },
+                                      },
                                     },
-                                  });
+                                    'master',
+                                    'Ubah Minimal Teknisi Gedung',
+                                    `${building} → ${v ?? 'Default'}`
+                                  );
                                 }}
                                 className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-data"
                               />
@@ -2067,12 +2197,17 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 type="checkbox"
                                 checked={d.isActive !== false}
                                 onChange={(e) =>
-                                  onSaveState({
-                                    ...state,
-                                    departments: state.departments.map((x) =>
-                                      x.id === d.id ? { ...x, isActive: e.target.checked } : x
-                                    ),
-                                  })
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      departments: state.departments.map((x) =>
+                                        x.id === d.id ? { ...x, isActive: e.target.checked } : x
+                                      ),
+                                    },
+                                    'master',
+                                    e.target.checked ? 'Aktifkan Bagian' : 'Nonaktifkan Bagian',
+                                    `${d.building} · ${d.name}`
+                                  )
                                 }
                                 className="h-4 w-4 accent-emerald-600"
                               />
@@ -2083,12 +2218,17 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <select
                                 value={d.priorityTier}
                                 onChange={(e) =>
-                                  onSaveState({
-                                    ...state,
-                                    departments: state.departments.map((x) =>
-                                      x.id === d.id ? { ...x, priorityTier: e.target.value as PriorityTier } : x
-                                    ),
-                                  })
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      departments: state.departments.map((x) =>
+                                        x.id === d.id ? { ...x, priorityTier: e.target.value as PriorityTier } : x
+                                      ),
+                                    },
+                                    'master',
+                                    'Ubah Prioritas Bagian',
+                                    `${d.building} · ${d.name} → ${e.target.value}`
+                                  )
                                 }
                                 className={`rounded border px-2 py-1 text-xs font-semibold ${
                                   d.priorityTier === 'critical'
@@ -2108,12 +2248,17 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 type="checkbox"
                                 checked={d.isFixedNoRotation}
                                 onChange={(e) =>
-                                  onSaveState({
-                                    ...state,
-                                    departments: state.departments.map((x) =>
-                                      x.id === d.id ? { ...x, isFixedNoRotation: e.target.checked } : x
-                                    ),
-                                  })
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      departments: state.departments.map((x) =>
+                                        x.id === d.id ? { ...x, isFixedNoRotation: e.target.checked } : x
+                                      ),
+                                    },
+                                    'master',
+                                    'Ubah Fix Non-Rotasi Bagian',
+                                    `${d.building} · ${d.name} (${e.target.checked ? 'Ya' : 'Tidak'})`
+                                  )
                                 }
                                 className="h-4 w-4 accent-violet-700"
                               />
@@ -2124,12 +2269,17 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                   type="checkbox"
                                   checked={Boolean(d.isIndependentTech)}
                                   onChange={(e) =>
-                                    onSaveState({
-                                      ...state,
-                                      departments: state.departments.map((x) =>
-                                        x.id === d.id ? { ...x, isIndependentTech: e.target.checked } : x
-                                      ),
-                                    })
+                                    saveWithLog(
+                                      {
+                                        ...state,
+                                        departments: state.departments.map((x) =>
+                                          x.id === d.id ? { ...x, isIndependentTech: e.target.checked } : x
+                                        ),
+                                      },
+                                      'master',
+                                      'Ubah Status Independen Bagian',
+                                      `${d.building} · ${d.name} (${e.target.checked ? 'Khusus' : 'Bisa Rangkap'})`
+                                    )
                                   }
                                   className="h-4 w-4 accent-blue-700"
                                 />
@@ -2158,10 +2308,15 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                     onNotify('Kosongkan dulu penempatan teknisi di bagian ini.', 'error');
                                     return;
                                   }
-                                  onSaveState({
-                                    ...state,
-                                    departments: state.departments.filter((x) => x.id !== d.id),
-                                  });
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      departments: state.departments.filter((x) => x.id !== d.id),
+                                    },
+                                    'master',
+                                    'Hapus Bagian Produksi',
+                                    `${d.building} · ${d.name}`
+                                  );
                                 }}
                                 className="rounded p-1.5 text-red-600 hover:bg-red-50"
                                 title="Hapus"
@@ -2195,13 +2350,18 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   <select
                     value={state.scheduleSpanConfig.startDayOffset}
                     onChange={(e) =>
-                      onSaveState({
-                        ...state,
-                        scheduleSpanConfig: {
-                          ...state.scheduleSpanConfig,
-                          startDayOffset: parseInt(e.target.value, 10),
+                      saveWithLog(
+                        {
+                          ...state,
+                          scheduleSpanConfig: {
+                            ...state.scheduleSpanConfig,
+                            startDayOffset: parseInt(e.target.value, 10),
+                          },
                         },
-                      })
+                        'master',
+                        'Ubah Hari Mulai Mingguan',
+                        `Offset hari mulai → ${e.target.value}`
+                      )
                     }
                     className="rounded border border-slate-300 px-2 py-1.5"
                   >
@@ -2217,14 +2377,19 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     value={state.scheduleSpanConfig.startShiftId}
                     onChange={(e) => {
                       const sh = state.shifts.find((s) => s.id === e.target.value);
-                      onSaveState({
-                        ...state,
-                        scheduleSpanConfig: {
-                          ...state.scheduleSpanConfig,
-                          startShiftId: e.target.value,
-                          startTime: sh ? sh.start : state.scheduleSpanConfig.startTime,
+                      saveWithLog(
+                        {
+                          ...state,
+                          scheduleSpanConfig: {
+                            ...state.scheduleSpanConfig,
+                            startShiftId: e.target.value,
+                            startTime: sh ? sh.start : state.scheduleSpanConfig.startTime,
+                          },
                         },
-                      });
+                        'master',
+                        'Ubah Shift Mulai Mingguan',
+                        sh ? sh.name : e.target.value
+                      );
                     }}
                     className="rounded border border-slate-300 px-2 py-1.5"
                   >
@@ -2238,10 +2403,15 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     type="time"
                     value={state.scheduleSpanConfig.startTime}
                     onChange={(e) =>
-                      onSaveState({
-                        ...state,
-                        scheduleSpanConfig: { ...state.scheduleSpanConfig, startTime: e.target.value },
-                      })
+                      saveWithLog(
+                        {
+                          ...state,
+                          scheduleSpanConfig: { ...state.scheduleSpanConfig, startTime: e.target.value },
+                        },
+                        'master',
+                        'Ubah Jam Mulai Mingguan',
+                        e.target.value
+                      )
                     }
                     className="rounded border border-slate-300 px-2 py-1.5 font-mono-data"
                   />
@@ -2254,13 +2424,18 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   <select
                     value={state.scheduleSpanConfig.endDayOffset}
                     onChange={(e) =>
-                      onSaveState({
-                        ...state,
-                        scheduleSpanConfig: {
-                          ...state.scheduleSpanConfig,
-                          endDayOffset: parseInt(e.target.value, 10),
+                      saveWithLog(
+                        {
+                          ...state,
+                          scheduleSpanConfig: {
+                            ...state.scheduleSpanConfig,
+                            endDayOffset: parseInt(e.target.value, 10),
+                          },
                         },
-                      })
+                        'master',
+                        'Ubah Hari Selesai Mingguan',
+                        `Offset hari selesai → ${e.target.value}`
+                      )
                     }
                     className="rounded border border-slate-300 px-2 py-1.5"
                   >
@@ -2276,14 +2451,19 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     value={state.scheduleSpanConfig.endShiftId}
                     onChange={(e) => {
                       const sh = state.shifts.find((s) => s.id === e.target.value);
-                      onSaveState({
-                        ...state,
-                        scheduleSpanConfig: {
-                          ...state.scheduleSpanConfig,
-                          endShiftId: e.target.value,
-                          endTime: sh ? sh.end : state.scheduleSpanConfig.endTime,
+                      saveWithLog(
+                        {
+                          ...state,
+                          scheduleSpanConfig: {
+                            ...state.scheduleSpanConfig,
+                            endShiftId: e.target.value,
+                            endTime: sh ? sh.end : state.scheduleSpanConfig.endTime,
+                          },
                         },
-                      });
+                        'master',
+                        'Ubah Shift Selesai Mingguan',
+                        sh ? sh.name : e.target.value
+                      );
                     }}
                     className="rounded border border-slate-300 px-2 py-1.5"
                   >
@@ -2297,10 +2477,15 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     type="time"
                     value={state.scheduleSpanConfig.endTime}
                     onChange={(e) =>
-                      onSaveState({
-                        ...state,
-                        scheduleSpanConfig: { ...state.scheduleSpanConfig, endTime: e.target.value },
-                      })
+                      saveWithLog(
+                        {
+                          ...state,
+                          scheduleSpanConfig: { ...state.scheduleSpanConfig, endTime: e.target.value },
+                        },
+                        'master',
+                        'Ubah Jam Selesai Mingguan',
+                        e.target.value
+                      )
                     }
                     className="rounded border border-slate-300 px-2 py-1.5 font-mono-data"
                   />
@@ -2367,10 +2552,15 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 type="checkbox"
                                 checked={s.isActive !== false}
                                 onChange={(e) =>
-                                  onSaveState({
-                                    ...state,
-                                    shifts: state.shifts.map((x) => (x.id === s.id ? { ...x, isActive: e.target.checked } : x)),
-                                  })
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      shifts: state.shifts.map((x) => (x.id === s.id ? { ...x, isActive: e.target.checked } : x)),
+                                    },
+                                    'master',
+                                    e.target.checked ? 'Aktifkan Jam Kerja' : 'Nonaktifkan Jam Kerja',
+                                    `${s.code} · ${s.name}`
+                                  )
                                 }
                                 className="h-4 w-4 accent-emerald-600"
                               />
@@ -2400,10 +2590,15 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  onSaveState({
-                                    ...state,
-                                    shifts: state.shifts.filter((x) => x.id !== s.id),
-                                  })
+                                  saveWithLog(
+                                    {
+                                      ...state,
+                                      shifts: state.shifts.filter((x) => x.id !== s.id),
+                                    },
+                                    'master',
+                                    'Hapus Jam Kerja',
+                                    `${s.code} · ${s.name}`
+                                  )
                                 }
                                 className="rounded p-1.5 text-red-600 hover:bg-red-50"
                                 title="Hapus"
@@ -2440,11 +2635,16 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
         const saveReindexedLevels = (list: TechLevelDefinition[], nextTechs?: Technician[]) => {
           const normalized = list.map((item, idx) => ({ ...item, order: idx + 1 }));
-          onSaveState({
-            ...state,
-            techLevels: normalized,
-            ...(nextTechs ? { technicians: nextTechs } : {}),
-          });
+          saveWithLog(
+            {
+              ...state,
+              techLevels: normalized,
+              ...(nextTechs ? { technicians: nextTechs } : {}),
+            },
+            'master',
+            'Perbarui Master Level Teknisi',
+            `${normalized.length} level terdaftar`
+          );
         };
 
         const handleAddLevel = () => {
@@ -2529,7 +2729,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   type="checkbox"
                   checked={state.enableLevelRiskCheck !== false}
                   onChange={(e) =>
-                    onSaveState({ ...state, enableLevelRiskCheck: e.target.checked })
+                    saveWithLog(
+                      { ...state, enableLevelRiskCheck: e.target.checked },
+                      'master',
+                      'Ubah Peringatan Risiko Level',
+                      e.target.checked ? 'Diaktifkan' : 'Dinonaktifkan'
+                    )
                   }
                   className="mt-0.5 h-4 w-4 accent-blue-700 shrink-0"
                 />
@@ -2730,7 +2935,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                     onClick={() => {
                       const cl = newSkillCat.trim();
                       if (!cl || state.skillCategories[cl]) return;
-                      onSaveState({ ...state, skillCategories: { ...state.skillCategories, [cl]: [] } });
+                      saveWithLog(
+                        { ...state, skillCategories: { ...state.skillCategories, [cl]: [] } },
+                        'master',
+                        'Tambah Kategori Skill',
+                        cl
+                      );
                       setNewSkillCat('');
                     }}
                     className="w-full sm:w-auto rounded-lg bg-blue-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap"
@@ -2750,7 +2960,12 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                         onClick={() => {
                           const next = { ...state.skillCategories };
                           delete next[cat];
-                          onSaveState({ ...state, skillCategories: next });
+                          saveWithLog(
+                            { ...state, skillCategories: next },
+                            'master',
+                            'Hapus Kategori Skill',
+                            cat
+                          );
                         }}
                         className="rounded p-1 text-red-600 hover:bg-red-50"
                         title="Hapus"
@@ -2769,13 +2984,18 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              onSaveState({
-                                ...state,
-                                skillCategories: {
-                                  ...state.skillCategories,
-                                  [cat]: state.skillCategories[cat].filter((x) => x !== sk),
+                              saveWithLog(
+                                {
+                                  ...state,
+                                  skillCategories: {
+                                    ...state.skillCategories,
+                                    [cat]: state.skillCategories[cat].filter((x) => x !== sk),
+                                  },
                                 },
-                              })
+                                'master',
+                                'Hapus Item Keterampilan',
+                                `${cat}: ${sk}`
+                              )
                             }
                             className="text-red-600 font-bold ml-1"
                           >
@@ -2792,13 +3012,18 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                           const v = (e.target as HTMLInputElement).value.trim();
                           if (!v) return;
                           if (!state.skillCategories[cat].includes(v)) {
-                            onSaveState({
-                              ...state,
-                              skillCategories: {
-                                ...state.skillCategories,
-                                [cat]: [...state.skillCategories[cat], v],
+                            saveWithLog(
+                              {
+                                ...state,
+                                skillCategories: {
+                                  ...state.skillCategories,
+                                  [cat]: [...state.skillCategories[cat], v],
+                                },
                               },
-                            });
+                              'master',
+                              'Tambah Item Keterampilan',
+                              `${cat}: ${v}`
+                            );
                           }
                           (e.target as HTMLInputElement).value = '';
                         }
@@ -3500,6 +3725,24 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
           );
         })()}
       </Modal>
+
+      <RotationDiagramModal
+        open={rotDiagramOpen}
+        onClose={() => setRotDiagramOpen(false)}
+        state={state}
+        initialWeek={rotNav.week}
+        initialYear={rotNav.year}
+        dashboardWeek={dashboardWeek}
+        dashboardYear={dashboardYear}
+        onExportPng={(w, y) => {
+          onLogActivity?.(
+            'ekspor',
+            'Export Skema Rotasi (PNG)',
+            `Skema putaran rotasi W#${w}/${y} disimpan sebagai gambar PNG.`
+          );
+          onNotify(`Skema rotasi W#${w}/${y} disimpan sebagai gambar PNG.`, 'success');
+        }}
+      />
     </div>
   );
 };

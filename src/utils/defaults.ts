@@ -1,7 +1,12 @@
 import type {
+  ActivityLogCategory,
+  ActivityLogEntry,
   AppLockConfig,
   AppState,
   Department,
+  OutputPeriodFontSize,
+  OutputPeriodPosition,
+  OutputPeriodWeight,
   OutputTableStyleConfig,
   PriorityTier,
   ScheduleRecord,
@@ -91,18 +96,37 @@ export function normalizeTechLevels(raw: unknown, technicians: Technician[] = []
     .map((item, idx) => ({ ...item, order: idx + 1 }));
 }
 
+export const DEFAULT_OUTPUT_TITLE = 'JADWAL SHIFT TEKNISI PRODUKSI';
+
 export const DEFAULT_OUTPUT_STYLE_CONFIG: OutputTableStyleConfig = {
   fontSize: 'md',
   techNameAlign: 'left',
   textTransformCols: 'normal',
   textTransformRows: 'normal',
   textTransformCells: 'normal',
+  outputTitle: DEFAULT_OUTPUT_TITLE,
+  periodFontSize: 'md',
+  periodPosition: 'left',
+  periodWeight: 'bold',
+  periodTextCase: 'normal',
+  periodIncludeTime: true,
+  periodIncludeDayName: true,
+  periodIncludeCustomNote: true,
+  periodShowBox: true,
 };
 
 export function normalizeOutputStyleConfig(raw: unknown): OutputTableStyleConfig {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<OutputTableStyleConfig>;
   const normalizeCase = (val: unknown) =>
     val === 'capitalize' || val === 'uppercase' ? val : 'normal';
+  const normalizePeriodSize = (val: unknown): OutputPeriodFontSize =>
+    val === 'sm' || val === 'lg' || val === 'xl' ? val : 'md';
+  const normalizePeriodPos = (val: unknown): OutputPeriodPosition =>
+    val === 'center' || val === 'right' ? val : 'left';
+  const normalizePeriodWeight = (val: unknown): OutputPeriodWeight =>
+    val === 'normal' || val === 'semibold' ? val : 'bold';
+  const rawTitle = typeof r.outputTitle === 'string' ? r.outputTitle.trim() : '';
+
   return {
     fontSize: r.fontSize === 'sm' || r.fontSize === 'lg' ? r.fontSize : 'md',
     techNameAlign:
@@ -110,6 +134,15 @@ export function normalizeOutputStyleConfig(raw: unknown): OutputTableStyleConfig
     textTransformCols: normalizeCase(r.textTransformCols),
     textTransformRows: normalizeCase(r.textTransformRows),
     textTransformCells: normalizeCase(r.textTransformCells),
+    outputTitle: rawTitle || DEFAULT_OUTPUT_TITLE,
+    periodFontSize: normalizePeriodSize(r.periodFontSize),
+    periodPosition: normalizePeriodPos(r.periodPosition),
+    periodWeight: normalizePeriodWeight(r.periodWeight),
+    periodTextCase: normalizeCase(r.periodTextCase),
+    periodIncludeTime: typeof r.periodIncludeTime === 'boolean' ? r.periodIncludeTime : true,
+    periodIncludeDayName: typeof r.periodIncludeDayName === 'boolean' ? r.periodIncludeDayName : true,
+    periodIncludeCustomNote: typeof r.periodIncludeCustomNote === 'boolean' ? r.periodIncludeCustomNote : true,
+    periodShowBox: typeof r.periodShowBox === 'boolean' ? r.periodShowBox : true,
   };
 }
 
@@ -494,6 +527,7 @@ export function createDefaultState(): AppState {
     history: [],
     swapLogs: [],
     specialLogs: [],
+    activityLogs: [],
     activeScheduleId: null,
   };
 
@@ -743,6 +777,31 @@ export function normalizeStateData(raw: unknown): AppState {
           ...sl,
           kind: sl.kind === 'leave' ? ('leave' as const) : ('special' as const),
         }))
+      : [],
+    activityLogs: Array.isArray(p.activityLogs)
+      ? (p.activityLogs as Partial<ActivityLogEntry>[])
+          .map((al, idx) => {
+            const cat = al.category;
+            const validCat: ActivityLogCategory =
+              cat === 'jadwal' ||
+              cat === 'master' ||
+              cat === 'rotasi' ||
+              cat === 'tukar_shift' ||
+              cat === 'keamanan' ||
+              cat === 'pengaturan' ||
+              cat === 'backup' ||
+              cat === 'ekspor'
+                ? cat
+                : 'pengaturan';
+            return {
+              id: String(al.id || `act-${idx}-${Math.random().toString(36).slice(2, 6)}`),
+              timestamp: String(al.timestamp || new Date().toISOString()),
+              category: validCat,
+              action: String(al.action || 'Aktivitas Aplikasi'),
+              detail: String(al.detail || '-'),
+            };
+          })
+          .slice(0, 500)
       : [],
     activeScheduleId: typeof p.activeScheduleId === 'string' ? p.activeScheduleId : history[history.length - 1]?.id || null,
   };

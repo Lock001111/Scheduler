@@ -8,6 +8,7 @@ import type {
   ShiftDefinition,
 } from '../types/schedule';
 import { computeSpanDatesForWeek, formatDateID, getDayName } from './dates';
+import { normalizeOutputStyleConfig } from './defaults';
 
 export function splitShiftLabelAndTime(
   label: string,
@@ -872,12 +873,24 @@ export function buildMatrixRowRuns(
 
 export function formatSchedulePeriodText(sch: ScheduleRecord | null, state: AppState): string {
   if (!sch) return 'Periode: -';
+  const styleCfg = normalizeOutputStyleConfig(state.outputStyleConfig);
   const span = computeSpanDatesForWeek(sch.weekNumber, sch.year, state.scheduleSpanConfig, state.shifts);
   const sD = sch.isCustomPeriod ? getDayName(sch.startDate) : span.startDayName;
   const eD = sch.isCustomPeriod ? getDayName(sch.endDate) : span.endDayName;
-  return `${sD}, ${formatDateID(sch.startDate)} (${sch.startTime || '-'}) s/d ${eD}, ${formatDateID(sch.endDate)} (${sch.endTime || '-'})${
-    sch.isCustomPeriod ? ' · Periode Khusus' + (sch.customPeriodNote ? ` (${sch.customPeriodNote})` : '') : ''
-  }`;
+  const startDatePart = styleCfg.periodIncludeDayName
+    ? `${sD}, ${formatDateID(sch.startDate)}`
+    : formatDateID(sch.startDate);
+  const endDatePart = styleCfg.periodIncludeDayName
+    ? `${eD}, ${formatDateID(sch.endDate)}`
+    : formatDateID(sch.endDate);
+  const startTimePart = styleCfg.periodIncludeTime ? ` (${sch.startTime || '-'})` : '';
+  const endTimePart = styleCfg.periodIncludeTime ? ` (${sch.endTime || '-'})` : '';
+  const customPart =
+    styleCfg.periodIncludeCustomNote && sch.isCustomPeriod
+      ? ` · Periode Khusus${sch.customPeriodNote ? ` (${sch.customPeriodNote})` : ''}`
+      : '';
+  const raw = `${startDatePart}${startTimePart} s/d ${endDatePart}${endTimePart}${customPart}`;
+  return applyTextTransform(raw, styleCfg.periodTextCase);
 }
 
 export function formatAssignmentTags(

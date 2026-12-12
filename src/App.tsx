@@ -21,7 +21,15 @@ import { SettingsTab } from './components/SettingsTab';
 import { TransitionsTab } from './components/TransitionsTab';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
-import type { AppLockConfig, AppState, InternalBackupSnapshot, OutputMode, ScheduleRecord } from './types/schedule';
+import type {
+  ActivityLogCategory,
+  AppLockConfig,
+  AppState,
+  InternalBackupSnapshot,
+  OutputMode,
+  ScheduleRecord,
+} from './types/schedule';
+import { appendActivityLog } from './utils/activityLogger';
 import {
   createSecretVerifier,
   encryptJsonWithDek,
@@ -233,9 +241,28 @@ export default function App() {
     []
   );
 
+  const handleLogActivity = useCallback(
+    async (category: ActivityLogCategory, action: string, detail: string) => {
+      const current = stateRef.current;
+      if (!current) return;
+      const logged = appendActivityLog(current, category, action, detail);
+      await persistState(logged);
+    },
+    [persistState]
+  );
+
   const lockNow = useCallback((reason = '') => {
-    if (!stateRef.current?.appLock?.enabled) return;
-    setLockMeta(stateRef.current.appLock);
+    const curState = stateRef.current;
+    const curDek = activeDekRef.current;
+    if (!curState?.appLock?.enabled) return;
+    const loggedState = appendActivityLog(
+      curState,
+      'keamanan',
+      'Aplikasi Dikunci',
+      reason || 'Aplikasi dikunci.'
+    );
+    void saveAppStateToStorage(loggedState, curDek);
+    setLockMeta(loggedState.appLock);
     setActiveDek(null);
     activeDekRef.current = null;
     setState(null);
@@ -285,11 +312,17 @@ export default function App() {
     const decrypted = await decryptStoredState(dek);
     if (!decrypted) return false;
 
+    const logged = appendActivityLog(
+      decrypted,
+      'keamanan',
+      'Aplikasi Dibuka (PIN)',
+      'Sesi dibuka kembali menggunakan PIN/sandi akses.'
+    );
     setActiveDek(dek);
     activeDekRef.current = dek;
-    setState(decrypted);
-    setOutputMode(decrypted.defaultOutputMode || 'matrix');
-    setDashboard(resolveInitialDraft(decrypted));
+    await persistState(logged, dek);
+    setOutputMode(logged.defaultOutputMode || 'matrix');
+    setDashboard(resolveInitialDraft(logged));
     setIsLocked(false);
     setLockReason('');
     return true;
@@ -315,16 +348,21 @@ export default function App() {
 
     const pinAuth = await createSecretVerifier(newPin);
     const wrappedDekByPin = await wrapDekWithSecret(dek, newPin, pinAuth.salt);
-    const nextState: AppState = {
-      ...decrypted,
-      appLock: {
-        ...decrypted.appLock,
-        enabled: true,
-        pinSalt: pinAuth.salt,
-        pinVerifier: pinAuth.verifier,
-        wrappedDekByPin,
+    const nextState = appendActivityLog(
+      {
+        ...decrypted,
+        appLock: {
+          ...decrypted.appLock,
+          enabled: true,
+          pinSalt: pinAuth.salt,
+          pinVerifier: pinAuth.verifier,
+          wrappedDekByPin,
+        },
       },
-    };
+      'keamanan',
+      'Pemulihan Akses & Reset PIN',
+      'Akses dipulihkan melalui pertanyaan pemulihan/recovery key.'
+    );
 
     await persistState(nextState, dek);
     setOutputMode(nextState.defaultOutputMode || 'matrix');
@@ -397,13 +435,18 @@ export default function App() {
       const nextSnaps = [snap, ...prevSnaps].slice(0, maxSnap);
       await saveInternalBackups(nextSnaps, dek, Boolean(current.appLock.enabled && dek));
 
-      const updated: AppState = {
-        ...current,
-        backupConfig: {
-          ...current.backupConfig,
-          lastBackupAt: nowIso,
+      const updated = appendActivityLog(
+        {
+          ...current,
+          backupConfig: {
+            ...current.backupConfig,
+            lastBackupAt: nowIso,
+          },
         },
-      };
+        'backup',
+        `Backup ${type}`,
+        `${snap.summary} (${dirResult})`
+      );
       await persistState(updated, dek);
       if (!silent) {
         notify(`Backup ${type.toLowerCase()} tersimpan (${dirResult}).`, 'success');
@@ -434,10 +477,17 @@ export default function App() {
       setDirHandle(handle);
       await saveDirHandleToIDB(handle);
       if (state) {
-        await persistState({
-          ...state,
-          backupConfig: { ...state.backupConfig, dirName: handle.name },
-        });
+        await persistState(
+          appendActivityLog(
+            {
+              ...state,
+              backupConfig: { ...state.backupConfig, dirName: handle.name },
+            },
+            'backup',
+            'Hubungkan Folder Backup',
+            `Folder tujuan: ${handle.name}`
+          )
+        );
       }
       notify(`Folder backup terhubung: ${handle.name}`, 'success');
     } catch {
@@ -461,10 +511,17 @@ export default function App() {
     await deleteDirHandleFromIDB();
     setDirHandle(null);
     if (state) {
-      await persistState({
-        ...state,
-        backupConfig: { ...state.backupConfig, dirName: '' },
-      });
+      await persistState(
+        appendActivityLog(
+          {
+            ...state,
+            backupConfig: { ...state.backupConfig, dirName: '' },
+          },
+          'backup',
+          'Putuskan Folder Backup',
+          'Koneksi folder backup lokal diputus.'
+        )
+      );
     }
     notify('Koneksi folder backup diputus.', 'info');
   };
@@ -650,6 +707,7 @@ export default function App() {
             onUpdateDashboard={setDashboard}
             onSelectSchedule={(sch) => void handleSelectSchedule(sch)}
             onSaveState={(next) => void persistState(next)}
+            onLogActivity={(cat, act, det) => void handleLogActivity(cat, act, det)}
             onNotify={notify}
           />
         )}
@@ -663,6 +721,7 @@ export default function App() {
               switchMasterSubTab('skills');
               switchMainTab('master');
             }}
+            onLogActivity={(cat, act, det) => void handleLogActivity(cat, act, det)}
             onNotify={notify}
           />
         )}
@@ -687,6 +746,7 @@ export default function App() {
             activeSubTab={masterSubTab}
             onChangeSubTab={switchMasterSubTab}
             onSaveState={(next) => void persistState(next)}
+            onLogActivity={(cat, act, det) => void handleLogActivity(cat, act, det)}
             onNotify={notify}
           />
         )}

@@ -12,10 +12,12 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCw,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
+  ActivityLogCategory,
   AppState,
   OutputDisplayOptions,
   OutputMode,
@@ -25,9 +27,10 @@ import type {
   SwapStepDetail,
   VacantSlotInfo,
 } from '../types/schedule';
+import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair, uid } from '../utils/dates';
 import { exportElementToPng, exportScheduleToExcel } from '../utils/exportUtils';
-import { buildModeDeptStructure, formatSchedulePeriodText } from '../utils/outputView';
+import { buildModeDeptStructure } from '../utils/outputView';
 import {
   buildScheduleRecord,
   findVacantMinSlots,
@@ -40,7 +43,9 @@ import {
   sortShiftIdsByScheduleStart,
 } from '../utils/scheduler';
 import { Modal } from './Modal';
+import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
+import { RotationDiagramModal } from './RotationDiagramModal';
 import {
   ExportPreviewModal,
   ManualNotesModal,
@@ -73,6 +78,7 @@ interface ScheduleTabProps {
   onUpdateDashboard: (next: DashboardDraft) => void;
   onSelectSchedule: (sch: ScheduleRecord) => void;
   onSaveState: (nextState: AppState) => void;
+  onLogActivity?: (category: ActivityLogCategory, action: string, detail: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -84,6 +90,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   onUpdateDashboard,
   onSelectSchedule,
   onSaveState,
+  onLogActivity,
   onNotify,
 }) => {
   const exportAreaRef = useRef<HTMLDivElement>(null);
@@ -145,6 +152,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     shiftLabel: string;
   } | null>(null);
   const [exportPreviewType, setExportPreviewType] = useState<'excel' | 'image' | null>(null);
+  const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
 
   const actual = getActualWeekInfo();
   const nextActual = stepWeekPair(actual.week, actual.year, 1);
@@ -366,16 +374,41 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const nextRecurring = state.recurringSpecials.filter((x) => x.id !== item.id);
     if (item.durationWeeks > 1) nextRecurring.push(item);
     const nextLogs = upsertSpecialLog(item, state.specialLogs);
-    onSaveState({ ...state, recurringSpecials: nextRecurring, specialLogs: nextLogs });
+    const techNm = state.technicians.find((x) => x.uid === item.techUid)?.name || '-';
+    const actionLabel =
+      idx !== -1
+        ? item.kind === 'leave'
+          ? 'Edit Data Cuti/Izin'
+          : 'Edit Penugasan Khusus'
+        : item.kind === 'leave'
+          ? 'Tambah Data Cuti/Izin'
+          : 'Tambah Penugasan Khusus';
+    onSaveState(
+      appendActivityLog(
+        { ...state, recurringSpecials: nextRecurring, specialLogs: nextLogs },
+        'jadwal',
+        actionLabel,
+        `${techNm} · W#${dashboard.weekNumber}/${dashboard.year}`
+      )
+    );
     onNotify(item.kind === 'leave' ? 'Data cuti/izin ditambahkan.' : 'Penugasan khusus ditambahkan.', 'success');
   };
 
   const handleDeleteSpecial = (saId: string) => {
+    const target = dashboard.specialAssignments.find((x) => x.id === saId);
+    const techNm = target ? state.technicians.find((x) => x.uid === target.techUid)?.name || '-' : '-';
     const nextSpecials = dashboard.specialAssignments.filter((x) => x.id !== saId);
     onUpdateDashboard({ ...dashboard, specialAssignments: nextSpecials });
     const nextRecurring = state.recurringSpecials.filter((x) => x.id !== saId);
     const nextLogs = state.specialLogs.map((l) => (l.saId === saId ? { ...l, status: 'Dihapus' as const } : l));
-    onSaveState({ ...state, recurringSpecials: nextRecurring, specialLogs: nextLogs });
+    onSaveState(
+      appendActivityLog(
+        { ...state, recurringSpecials: nextRecurring, specialLogs: nextLogs },
+        'jadwal',
+        'Hapus Penugasan Khusus/Cuti',
+        `${techNm} · W#${dashboard.weekNumber}/${dashboard.year}`
+      )
+    );
   };
 
   const finalizeScheduleSave = (rec: ScheduleRecord) => {
@@ -386,12 +419,17 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     rec.specialAssignments.forEach((sa) => {
       nextSpecialLogs = upsertSpecialLog(sa, nextSpecialLogs);
     });
-    const nextState: AppState = {
-      ...state,
-      history: nextHistory,
-      specialLogs: nextSpecialLogs,
-      activeScheduleId: rec.id,
-    };
+    const nextState = appendActivityLog(
+      {
+        ...state,
+        history: nextHistory,
+        specialLogs: nextSpecialLogs,
+        activeScheduleId: rec.id,
+      },
+      'jadwal',
+      existsIdx !== -1 ? 'Perbarui Jadwal Mingguan' : 'Simpan Jadwal Mingguan Baru',
+      `Week #${rec.weekNumber}/${rec.year} (${rec.startDate} s/d ${rec.endDate}).`
+    );
     onSaveState(nextState);
     onUpdateDashboard({
       ...dashboard,
@@ -497,7 +535,17 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         timestamp: now,
       },
     ];
-    onSaveState({ ...state, history: nextHistory, swapLogs: nextSwapLogs });
+    const participantNames = participants
+      .map((id) => state.technicians.find((t) => t.uid === id)?.name || '-')
+      .join(' ↔ ');
+    onSaveState(
+      appendActivityLog(
+        { ...state, history: nextHistory, swapLogs: nextSwapLogs },
+        'tukar_shift',
+        'Tukar Shift Mingguan',
+        `W#${activeSchedule.weekNumber}/${activeSchedule.year}: ${participantNames}${note ? ` (${note})` : ''}`
+      )
+    );
     onNotify('Tukar shift berhasil diterapkan.', 'success');
   };
 
@@ -509,25 +557,46 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     };
     const nextHistory = state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h));
     const nextSwapLogs = state.swapLogs.map((l) => (l.id === swId ? { ...l, status: 'Dibatalkan' as const } : l));
-    onSaveState({ ...state, history: nextHistory, swapLogs: nextSwapLogs });
+    onSaveState(
+      appendActivityLog(
+        { ...state, history: nextHistory, swapLogs: nextSwapLogs },
+        'tukar_shift',
+        'Batalkan Tukar Shift',
+        `Membatalkan tukar shift pada W#${activeSchedule.weekNumber}/${activeSchedule.year}.`
+      )
+    );
     onNotify('Tukar shift dibatalkan.', 'info');
   };
 
   const handleSaveManualNotes = (generalNote: string, manualNotes: Record<string, string>) => {
     if (!activeSchedule) return;
     const updatedSch: ScheduleRecord = { ...activeSchedule, generalNote, manualNotes };
-    onSaveState({
-      ...state,
-      history: state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h)),
-    });
+    onSaveState(
+      appendActivityLog(
+        {
+          ...state,
+          history: state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h)),
+        },
+        'jadwal',
+        'Simpan Keterangan Manual',
+        `Memperbarui catatan jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year}.`
+      )
+    );
     onNotify('Keterangan manual tersimpan.', 'success');
   };
 
   const handleUpdateScheduleDirect = (updated: ScheduleRecord) => {
-    onSaveState({
-      ...state,
-      history: state.history.map((h) => (h.id === updated.id ? updated : h)),
-    });
+    onSaveState(
+      appendActivityLog(
+        {
+          ...state,
+          history: state.history.map((h) => (h.id === updated.id ? updated : h)),
+        },
+        'jadwal',
+        'Edit Cepat Sel Jadwal',
+        `Mengubah penempatan teknisi pada W#${updated.weekNumber}/${updated.year}.`
+      )
+    );
   };
 
   // Matrix input helpers
@@ -1118,6 +1187,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
             <button
               type="button"
+              onClick={() => setRotDiagramOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100 whitespace-nowrap"
+              title="Lihat gambar skema perputaran teknisi searah jarum jam per gedung"
+            >
+              <RotateCw className="h-3.5 w-3.5 shrink-0" />
+              <span>Skema Rotasi</span>
+            </button>
+            <button
+              type="button"
               disabled={!activeSchedule}
               onClick={() => setNotesModalOpen(true)}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
@@ -1241,16 +1319,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
         {/* Exportable Printable Banner + Table */}
         <div ref={exportAreaRef} className="rounded-lg border border-slate-200 bg-[#f8fafd] p-2.5 sm:p-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b-2 border-slate-800 pb-3 mb-3">
-            <div>
-              <h3 className="text-base sm:text-lg font-extrabold text-slate-900">JADWAL SHIFT TEKNISI PRODUKSI</h3>
-              <div className="mt-1 inline-block rounded-md border border-slate-200 bg-[#eef3fa] px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-bold text-slate-800">
-                {activeSchedule
-                  ? formatSchedulePeriodText(activeSchedule, state)
-                  : `W#${dashboard.weekNumber}/${dashboard.year} — Belum ada jadwal tersimpan`}
-              </div>
-            </div>
-            <div className="text-left sm:text-right w-full sm:w-auto">
+          <OutputHeaderBanner
+            schedule={activeSchedule}
+            state={state}
+            fallbackWeek={dashboard.weekNumber}
+            fallbackYear={dashboard.year}
+            showSavedTimestamp
+            rightControls={
               <div className="inline-flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -1311,11 +1386,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   <span>{isCompactOutput ? 'Compact' : 'Standar'}</span>
                 </button>
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                {activeSchedule ? `Disimpan: ${new Date(activeSchedule.createdAt).toLocaleString('id-ID')}` : '-'}
-              </div>
-            </div>
-          </div>
+            }
+          />
 
           <OutputTable
             schedule={activeSchedule}
@@ -1423,14 +1495,42 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           if (!activeSchedule) return;
           if (exportPreviewType === 'excel') {
             await exportScheduleToExcel(activeSchedule, state, outputMode, displayOptions, isCompactOutput);
+            onLogActivity?.(
+              'ekspor',
+              'Export Jadwal (Excel)',
+              `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) diunduh sebagai .xlsx.`
+            );
             onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
           } else if (exportAreaRef.current) {
             await exportElementToPng(
               exportAreaRef.current,
               `Jadwal_Shift_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`
             );
+            onLogActivity?.(
+              'ekspor',
+              'Export Jadwal (PNG)',
+              `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) disimpan sebagai .png.`
+            );
             onNotify('Gambar (.png) berhasil disimpan.', 'success');
           }
+        }}
+      />
+
+      <RotationDiagramModal
+        open={rotDiagramOpen}
+        onClose={() => setRotDiagramOpen(false)}
+        state={state}
+        initialWeek={activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber}
+        initialYear={activeSchedule ? activeSchedule.year : dashboard.year}
+        dashboardWeek={dashboard.weekNumber}
+        dashboardYear={dashboard.year}
+        onExportPng={(w, y) => {
+          onLogActivity?.(
+            'ekspor',
+            'Export Skema Rotasi (PNG)',
+            `Skema putaran rotasi W#${w}/${y} disimpan sebagai gambar PNG.`
+          );
+          onNotify(`Skema rotasi W#${w}/${y} disimpan sebagai gambar PNG.`, 'success');
         }}
       />
     </div>

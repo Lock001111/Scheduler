@@ -6,6 +6,9 @@ export type OutputMode = 'matrix' | 'dept' | 'shift';
 export type OutputTableTextSize = 'sm' | 'md' | 'lg';
 export type OutputTextAlign = 'left' | 'center' | 'right';
 export type OutputTextCase = 'normal' | 'capitalize' | 'uppercase';
+export type OutputPeriodFontSize = 'sm' | 'md' | 'lg' | 'xl';
+export type OutputPeriodPosition = 'left' | 'center' | 'right';
+export type OutputPeriodWeight = 'normal' | 'semibold' | 'bold';
 export type TechLevelCategory = 'senior' | 'middle' | 'entry' | 'neutral';
 
 export interface TechLevelDefinition {
@@ -21,6 +24,15 @@ export interface OutputTableStyleConfig {
   textTransformCols: OutputTextCase;
   textTransformRows: OutputTextCase;
   textTransformCells: OutputTextCase;
+  outputTitle: string;
+  periodFontSize: OutputPeriodFontSize;
+  periodPosition: OutputPeriodPosition;
+  periodWeight: OutputPeriodWeight;
+  periodTextCase: OutputTextCase;
+  periodIncludeTime: boolean;
+  periodIncludeDayName: boolean;
+  periodIncludeCustomNote: boolean;
+  periodShowBox: boolean;
 }
 
 export interface OutputDisplayOptions {
@@ -274,7 +286,26 @@ export interface AppState {
   history: ScheduleRecord[];
   swapLogs: SwapLogEntry[];
   specialLogs: SpecialLogEntry[];
+  activityLogs?: ActivityLogEntry[];
   activeScheduleId: string | null;
+}
+
+export type ActivityLogCategory =
+  | 'jadwal'
+  | 'master'
+  | 'rotasi'
+  | 'tukar_shift'
+  | 'keamanan'
+  | 'pengaturan'
+  | 'backup'
+  | 'ekspor';
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  category: ActivityLogCategory;
+  action: string;
+  detail: string;
 }
 
 export interface InternalBackupSnapshot {

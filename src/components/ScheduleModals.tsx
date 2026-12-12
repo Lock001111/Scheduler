@@ -10,7 +10,6 @@ import type {
   VacantSlotInfo,
 } from '../types/schedule';
 import { uid } from '../utils/dates';
-import { formatSchedulePeriodText } from '../utils/outputView';
 import {
   formatCompactShiftLabel,
   getAssignmentShiftMeta,
@@ -21,6 +20,7 @@ import {
   makeStableKey,
 } from '../utils/scheduler';
 import { Modal } from './Modal';
+import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
 
 /* 1. SPECIAL ASSIGNMENT / LEAVE MODAL */
@@ -1147,15 +1147,14 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-blue-950 pb-3 mb-3">
-            <div>
-              <h4 className="text-sm sm:text-base font-extrabold text-blue-950">JADWAL SHIFT TEKNISI PRODUKSI</h4>
-              <p className="text-xs font-semibold text-slate-700 mt-0.5">{formatSchedulePeriodText(schedule, state)}</p>
-            </div>
-            <span className="text-xs font-bold font-mono-data text-blue-900">
-              Week #{schedule.weekNumber} ({schedule.year})
-            </span>
-          </div>
+          <OutputHeaderBanner
+            schedule={schedule}
+            state={state}
+            fallbackWeek={schedule.weekNumber}
+            fallbackYear={schedule.year}
+            titleClassName="text-sm sm:text-base font-extrabold text-blue-950"
+            borderClassName="border-b-2 border-blue-950 pb-3 mb-3"
+          />
           <OutputTable
             schedule={schedule}
             state={state}

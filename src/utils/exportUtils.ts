@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import html2canvas from 'html2canvas';
-import type { AppState, OutputDisplayOptions, OutputMode, ScheduleRecord } from '../types/schedule';
+import type { ActivityLogEntry, AppState, OutputDisplayOptions, OutputMode, ScheduleRecord } from '../types/schedule';
+import { ACTIVITY_CATEGORY_LABELS } from './activityLogger';
 import { normalizeOutputStyleConfig } from './defaults';
 import {
   applyTextTransform,
@@ -58,7 +59,7 @@ export async function exportScheduleToExcel(
 
   ws.mergeCells(1, 1, 1, tCols);
   const tc = ws.getCell(1, 1);
-  tc.value = `JADWAL SHIFT TEKNISI PRODUKSI — WEEK #${schedule.weekNumber} (${schedule.year})`;
+  tc.value = `${styleCfg.outputTitle} — WEEK #${schedule.weekNumber} (${schedule.year})`;
   tc.font = { name: 'Calibri', size: 15, bold: true, color: { argb: 'FFFFFFFF' } };
   tc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
   tc.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -66,11 +67,24 @@ export async function exportScheduleToExcel(
 
   ws.mergeCells(2, 1, 2, tCols);
   const sc = ws.getCell(2, 1);
+  const periodPt =
+    styleCfg.periodFontSize === 'sm'
+      ? 10
+      : styleCfg.periodFontSize === 'lg'
+        ? 13
+        : styleCfg.periodFontSize === 'xl'
+          ? 14.5
+          : 11.5;
   sc.value = formatSchedulePeriodText(schedule, state);
-  sc.font = { name: 'Calibri', size: 11.5, bold: true, color: { argb: 'FF1E293B' } };
+  sc.font = {
+    name: 'Calibri',
+    size: periodPt,
+    bold: styleCfg.periodWeight !== 'normal',
+    color: { argb: 'FF1E293B' },
+  };
   sc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
-  sc.alignment = { vertical: 'middle', horizontal: 'center' };
-  ws.getRow(2).height = 24;
+  sc.alignment = { vertical: 'middle', horizontal: styleCfg.periodPosition };
+  ws.getRow(2).height = styleCfg.periodFontSize === 'xl' ? 28 : styleCfg.periodFontSize === 'lg' ? 26 : 24;
   ws.getRow(3).height = 8;
 
   let cRow = 5;
@@ -618,4 +632,33 @@ export async function exportElementToPng(element: HTMLElement, fileName: string)
   a.download = fileName;
   a.href = canvas.toDataURL('image/png');
   a.click();
+}
+
+export async function exportActivityLogsToExcel(logs: ActivityLogEntry[]): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Log Aktivitas Aplikasi');
+  ws.addRow(['No', 'Waktu', 'Kategori', 'Aktivitas', 'Keterangan / Detail']);
+  ws.getRow(1).font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+  ws.getRow(1).eachCell((c) => {
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+    c.alignment = { vertical: 'middle', horizontal: 'left' };
+  });
+  logs.forEach((l, idx) => {
+    ws.addRow([
+      idx + 1,
+      new Date(l.timestamp).toLocaleString('id-ID'),
+      ACTIVITY_CATEGORY_LABELS[l.category] || l.category,
+      l.action,
+      l.detail,
+    ]);
+  });
+  ws.columns = [{ width: 6 }, { width: 22 }, { width: 18 }, { width: 30 }, { width: 58 }];
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Log_Aktivitas_ShiftTeknisi_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
