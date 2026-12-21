@@ -144,9 +144,39 @@ export interface ShiftMeta {
   color: string;
 }
 
-export function getAssignmentShiftMeta(asg: ScheduleAssignment, sr: AppState): ShiftMeta {
+export function getScheduleShiftPool(
+  schedule: Pick<ScheduleRecord, 'useCustomShifts' | 'customShifts'> | null | undefined,
+  sr: Pick<AppState, 'shifts'>
+): ShiftDefinition[] {
+  const base = sr.shifts || [];
+  if (Array.isArray(schedule?.customShifts) && schedule.customShifts.length > 0) {
+    const seen = new Set(base.map((s) => s.id));
+    const extras = schedule.customShifts.filter((s) => !seen.has(s.id));
+    return [...base, ...extras];
+  }
+  return base;
+}
+
+export function findShiftForSchedule(
+  shiftId: string | null | undefined,
+  schedule: Pick<ScheduleRecord, 'useCustomShifts' | 'customShifts'> | null | undefined,
+  sr: Pick<AppState, 'shifts'>
+): ShiftDefinition | undefined {
+  if (!shiftId) return undefined;
+  if (Array.isArray(schedule?.customShifts)) {
+    const custom = schedule.customShifts.find((s) => s.id === shiftId);
+    if (custom) return custom;
+  }
+  return sr.shifts.find((s) => s.id === shiftId);
+}
+
+export function getAssignmentShiftMeta(
+  asg: ScheduleAssignment,
+  sr: Pick<AppState, 'shifts'>,
+  schedule?: Pick<ScheduleRecord, 'useCustomShifts' | 'customShifts'> | null
+): ShiftMeta {
   if (asg.shiftId) {
-    const sh = sr.shifts.find((s) => s.id === asg.shiftId);
+    const sh = findShiftForSchedule(asg.shiftId, schedule, sr);
     if (sh) {
       return {
         key: 'sh:' + sh.id,
@@ -186,10 +216,15 @@ export function sortShiftMetasByScheduleStart<T extends { groupName: string; lab
   });
 }
 
-export function sortShiftIdsByScheduleStart(ids: string[], startTime: string, sr: AppState): string[] {
+export function sortShiftIdsByScheduleStart(
+  ids: string[],
+  startTime: string,
+  sr: Pick<AppState, 'shifts'>,
+  schedule?: Pick<ScheduleRecord, 'useCustomShifts' | 'customShifts'> | null
+): string[] {
   const ms = ids
     .map((id) => {
-      const s = sr.shifts.find((x) => x.id === id);
+      const s = findShiftForSchedule(id, schedule, sr);
       return s ? { id, groupName: s.shiftGroup || s.name, start: s.start, label: s.name } : null;
     })
     .filter((x): x is { id: string; groupName: string; start: string; label: string } => Boolean(x));
@@ -367,6 +402,8 @@ interface BuildScheduleParams {
   isCustomPeriod?: boolean;
   customPeriodNote?: string;
   deptSelections: Record<string, string[]>;
+  useCustomShifts?: boolean;
+  customShifts?: ShiftDefinition[];
   specialAssignments?: SpecialAssignment[];
   swaps?: ScheduleRecord['swaps'];
   generalNote?: string;
@@ -383,7 +420,14 @@ interface BuildScheduleParams {
  * 5. Prioritizes Critical ("Wajib Terisi Apapun Kondisinya") & Priority departments first, matches technicians by P1->P2->P3,
  *    applies targeted multi-dept coverage (rangkap) when technicians are limited, and uses cross-building fallback for unmet Min slots.
  */
-export function buildScheduleRecord(stateRef: AppState, params: BuildScheduleParams): ScheduleRecord {
+export function buildScheduleRecord(rawStateRef: AppState, params: BuildScheduleParams): ScheduleRecord {
+  const customShiftsClean: ShiftDefinition[] =
+    params.useCustomShifts && Array.isArray(params.customShifts)
+      ? (JSON.parse(JSON.stringify(params.customShifts)) as ShiftDefinition[])
+      : [];
+  const stateRef: AppState = customShiftsClean.length
+    ? { ...rawStateRef, shifts: [...rawStateRef.shifts, ...customShiftsClean] }
+    : rawStateRef;
   const wk = Math.max(1, parseInt(String(params.weekNumber), 10) || 1);
   const year = params.year || getActualWeekInfo().year;
   const rotDir = stateRef.rotationDirection || 'forward';
@@ -473,7 +517,7 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
     }
 
     if (!a.shiftId || prevTechShiftMap.has(a.techUid)) return;
-    const sh = stateRef.shifts.find((s) => s.id === a.shiftId);
+    const sh = findShiftForSchedule(a.shiftId, prevSchedule, stateRef);
     if (sh) {
       prevTechShiftMap.set(a.techUid, sh);
       if (!prevTechLogicalMap.has(a.techUid)) {
@@ -2015,6 +2059,9 @@ export function buildScheduleRecord(stateRef: AppState, params: BuildSchedulePar
     isCustomPeriod: Boolean(params.isCustomPeriod),
     customPeriodNote: params.customPeriodNote || '',
     deptSelections: JSON.parse(JSON.stringify(params.deptSelections)),
+    ...(params.useCustomShifts || customShiftsClean.length
+      ? { useCustomShifts: Boolean(params.useCustomShifts), customShifts: customShiftsClean }
+      : {}),
     mergedBuildings: mergedBuildingsSnapshot,
     specialAssignments: specials,
     baseAssignments,
@@ -2299,7 +2346,11 @@ export function applyManualRotationToSavedSchedule(
   return updated;
 }
 
-export function findVacantMinSlots(draft: ScheduleRecord, sr: AppState): VacantSlotInfo[] {
+export function findVacantMinSlots(draft: ScheduleRecord, rawSr: AppState): VacantSlotInfo[] {
+  const sr: AppState =
+    draft.useCustomShifts && draft.customShifts?.length
+      ? { ...rawSr, shifts: getScheduleShiftPool(draft, rawSr) }
+      : rawSr;
   const emptySlots: VacantSlotInfo[] = [];
   getBuildingGroups(sr, true).forEach((bg) => {
     const merged = isBuildingMerged(bg.building, sr);

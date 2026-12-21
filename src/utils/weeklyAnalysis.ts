@@ -11,6 +11,7 @@ import { inferTechLevelCategory } from './defaults';
 import { formatSchedulePeriodText, getAllSortedShiftMetas, splitShiftLabelAndTime } from './outputView';
 import {
   findPreviousSchedule,
+  findShiftForSchedule,
   getAssignmentShiftMeta,
   getBuildingGroups,
   getEffectiveAssignments,
@@ -177,9 +178,9 @@ function getAssignmentDeptLabel(asg: EffectiveAssignment, state: AppState): stri
   return state.departments.find((x) => x.id === asg.deptId)?.name || '-';
 }
 
-function checkIsNonShiftMeta(meta: ShiftMeta, state: AppState): boolean {
+function checkIsNonShiftMeta(meta: ShiftMeta, state: AppState, schedule?: ScheduleRecord | null): boolean {
   if (meta.key.startsWith('sh:')) {
-    const sh = state.shifts.find((s) => s.id === meta.key.slice(3));
+    const sh = findShiftForSchedule(meta.key.slice(3), schedule, state);
     if (sh) return isNonShiftObj(sh);
   }
   return /^(?:non[-\s]?shift\b|ns\b)/i.test((meta.groupName || meta.label).trim());
@@ -203,7 +204,7 @@ function computeCoreCounters(schedule: ScheduleRecord, state: AppState) {
         const deptIds = new Set(bg.depts.map((d) => d.id));
         const selected = m.key.startsWith('sh:') && (schedule.deptSelections[refD.id] || []).includes(m.key.slice(3));
         const asgs = eff.filter(
-          (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state).key === m.key
+          (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state, schedule).key === m.key
         );
         if (selected || asgs.length > 0) {
           totalActiveSlots++;
@@ -216,7 +217,7 @@ function computeCoreCounters(schedule: ScheduleRecord, state: AppState) {
       } else {
         bg.depts.forEach((d) => {
           const selected = m.key.startsWith('sh:') && (schedule.deptSelections[d.id] || []).includes(m.key.slice(3));
-          const asgs = eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state).key === m.key);
+          const asgs = eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state, schedule).key === m.key);
           if (selected || asgs.length > 0) {
             totalActiveSlots++;
             if (asgs.length > 0) filledSlots++;
@@ -349,8 +350,8 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
   // Build ShiftAnalysisRow for each active shift meta
   const shiftRows: ShiftAnalysisRow[] = metas.map((m) => {
     const shiftParts = splitShiftLabelAndTime(m.label, m.start, m.end);
-    const isNonShift = checkIsNonShiftMeta(m, state);
-    const shiftAsgs = eff.filter((a) => getAssignmentShiftMeta(a, state).key === m.key);
+    const isNonShift = checkIsNonShiftMeta(m, state, schedule);
+    const shiftAsgs = eff.filter((a) => getAssignmentShiftMeta(a, state, schedule).key === m.key);
 
     const uniqueShiftTechs = new Set<string>();
     const specialtyCounts: Record<string, number> = {};
@@ -581,7 +582,7 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
       };
     }
 
-    const shiftTitles = [...new Set(asgs.map((a) => splitShiftLabelAndTime(getAssignmentShiftMeta(a, state).label).title))];
+    const shiftTitles = [...new Set(asgs.map((a) => splitShiftLabelAndTime(getAssignmentShiftMeta(a, state, schedule).label).title))];
     const buildingsCovered = [...new Set(asgs.map((a) => getAssignmentBuilding(a, state)))];
     const deptsCovered = [...new Set(asgs.map((a) => getAssignmentDeptLabel(a, state)))];
     const slotCount = deptsCovered.length;

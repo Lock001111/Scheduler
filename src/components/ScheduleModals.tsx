@@ -5,6 +5,7 @@ import type {
   OutputMode,
   ScheduleAssignment,
   ScheduleRecord,
+  ShiftDefinition,
   SpecialAssignment,
   SwapStepDetail,
   VacantSlotInfo,
@@ -31,6 +32,7 @@ interface SpecialAssignModalProps {
   weekNumber: number;
   year: number;
   deptSelections: Record<string, string[]>;
+  customShifts?: ShiftDefinition[];
   existingList: SpecialAssignment[];
   editingItem: SpecialAssignment | null;
   onSave: (item: SpecialAssignment) => void;
@@ -43,10 +45,12 @@ export const SpecialAssignModal: React.FC<SpecialAssignModalProps> = ({
   weekNumber,
   year,
   deptSelections,
+  customShifts,
   existingList,
   editingItem,
   onSave,
 }) => {
+  const shiftPool = [...state.shifts, ...(customShifts || [])];
   const usedUids = new Set(existingList.filter((x) => x.id !== editingItem?.id).map((x) => x.techUid));
   const availTechs = state.technicians
     .filter((t) => t.isActive !== false && !usedUids.has(t.uid))
@@ -94,7 +98,7 @@ export const SpecialAssignModal: React.FC<SpecialAssignModalProps> = ({
       setMode('shift');
       const firstDeptId = activeDepts[0]?.id || '';
       const checkedShifts = (deptSelections[firstDeptId] || []).filter((id) =>
-        state.shifts.some((s) => s.id === id && s.isActive !== false)
+        shiftPool.some((s) => s.id === id && s.isActive !== false)
       );
       setShiftId(checkedShifts[0] || '');
       setManualLabel('Tugas Khusus');
@@ -107,7 +111,7 @@ export const SpecialAssignModal: React.FC<SpecialAssignModalProps> = ({
   }, [open, editingItem]);
 
   const deptShifts = (deptSelections[deptId] || [])
-    .map((id) => state.shifts.find((s) => s.id === id && s.isActive !== false))
+    .map((id) => shiftPool.find((s) => s.id === id && s.isActive !== false))
     .filter((s): s is NonNullable<typeof s> => Boolean(s));
 
   useEffect(() => {
@@ -429,7 +433,7 @@ export const VacantBackupModal: React.FC<VacantBackupModalProps> = ({
   const scheduledMap: Record<string, { summary: string; hasCriticalOrigin: boolean }> = {};
   draft.baseAssignments.forEach((a) => {
     const d = state.departments.find((x) => x.id === a.deptId);
-    const m = getAssignmentShiftMeta(a, state);
+    const m = getAssignmentShiftMeta(a, state, draft);
     if (!scheduledMap[a.techUid]) {
       scheduledMap[a.techUid] = { summary: `${d?.name || '-'} (${m.label})`, hasCriticalOrigin: false };
     } else {
@@ -619,7 +623,7 @@ export const SwapModal: React.FC<SwapModalProps> = ({
     const t = state.technicians.find((x) => x.uid === a.techUid);
     if (!t) return;
     const d = state.departments.find((x) => x.id === a.deptId);
-    const m = getAssignmentShiftMeta(a, state);
+    const m = getAssignmentShiftMeta(a, state, schedule);
     const loc = a.isMergedBuildingSlot ? a.buildingName || '-' : d ? `${d.building} · ${d.name}` : '-';
     const cur = techSummaryMap.get(t.uid);
     if (!cur) {
@@ -882,7 +886,7 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
             {eff.map((a) => {
               const t = state.technicians.find((x) => x.uid === a.techUid);
               const d = state.departments.find((x) => x.id === a.deptId);
-              const m = getAssignmentShiftMeta(a, state);
+              const m = getAssignmentShiftMeta(a, state, schedule);
               return (
                 <div
                   key={a.slotId}

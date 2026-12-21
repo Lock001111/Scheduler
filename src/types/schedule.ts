@@ -213,6 +213,8 @@ export interface ScheduleRecord {
   isCustomPeriod: boolean;
   customPeriodNote: string;
   deptSelections: Record<string, string[]>;
+  useCustomShifts?: boolean;
+  customShifts?: ShiftDefinition[];
   mergedBuildings: Record<string, boolean>;
   specialAssignments: SpecialAssignment[];
   baseAssignments: ScheduleAssignment[];
@@ -286,8 +288,33 @@ export interface AppState {
   history: ScheduleRecord[];
   swapLogs: SwapLogEntry[];
   specialLogs: SpecialLogEntry[];
+  overtimeLogs?: OvertimeLogEntry[];
+  overtimeReviewThresholdCount?: number;
+  overtimeReviewThresholdHours?: number;
   activityLogs?: ActivityLogEntry[];
   activeScheduleId: string | null;
+}
+
+export type OvertimeDayType = 'Sabtu' | 'Minggu';
+export type OvertimeStatus = 'Terjadwal' | 'Selesai' | 'Dibatalkan';
+
+export interface OvertimeLogEntry {
+  id: string;
+  techUid: string;
+  date: string;
+  dayType: OvertimeDayType;
+  weekNumber: number;
+  year: number;
+  deptId: string;
+  building: string;
+  startTime: string;
+  endTime: string;
+  durationHours: number;
+  reason: string;
+  note: string;
+  status: OvertimeStatus;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export type ActivityLogCategory =
@@ -295,6 +322,7 @@ export type ActivityLogCategory =
   | 'master'
   | 'rotasi'
   | 'tukar_shift'
+  | 'lembur'
   | 'keamanan'
   | 'pengaturan'
   | 'backup'

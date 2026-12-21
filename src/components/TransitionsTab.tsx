@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
+  CalendarClock,
   CheckCircle2,
   Eye,
   FileSpreadsheet,
@@ -13,18 +14,23 @@ import {
 } from 'lucide-react';
 import type { ActivityLogCategory, AppState, TechTransitionRow, TransitionCategory } from '../types/schedule';
 import { formatDateID, getActualWeekInfo, stepWeekPair } from '../utils/dates';
+import { buildYearlyOvertimeAnalysis } from '../utils/overtimeAnalysis';
 import { buildTechFairnessStats, buildTechTransitionLogs } from '../utils/transitions';
 import { buildWeeklyScheduleAnalysis, exportWeeklyAnalysisToExcel } from '../utils/weeklyAnalysis';
 import { Modal } from './Modal';
+import { OvertimeSection } from './OvertimeSection';
 import { PaginationBar, type PageSizeOption } from './PaginationBar';
 import { WeekNavigator } from './WeekNavigator';
 
-type TransitionsSubTab = 'logs' | 'analysis';
+export type TransitionsSubTab = 'logs' | 'analysis' | 'overtime';
 
 interface TransitionsTabProps {
   state: AppState;
   dashboardWeek: number;
   dashboardYear: number;
+  activeSubTab?: TransitionsSubTab;
+  onChangeSubTab?: (sub: TransitionsSubTab) => void;
+  onSaveState?: (next: AppState) => void;
   onOpenMasterLevels?: () => void;
   onLogActivity?: (category: ActivityLogCategory, action: string, detail: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -60,6 +66,9 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
   state,
   dashboardWeek,
   dashboardYear,
+  activeSubTab,
+  onChangeSubTab,
+  onSaveState,
   onOpenMasterLevels,
   onLogActivity,
   onNotify,
@@ -73,8 +82,15 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
     [state.history, dashboardYear, actual.year]
   );
 
-  // Sub-tab switcher: Transition Logs & Fairness vs Weekly Schedule Analysis
-  const [subTab, setSubTab] = useState<TransitionsSubTab>('logs');
+  // Sub-tab switcher: Transition Logs vs Weekly Schedule Analysis vs Weekend Overtime
+  const [internalSubTab, setInternalSubTab] = useState<TransitionsSubTab>('logs');
+  const subTab = activeSubTab ?? internalSubTab;
+  const setSubTab = onChangeSubTab ?? setInternalSubTab;
+
+  const overtimeReviewBadgeCount = useMemo(
+    () => buildYearlyOvertimeAnalysis(state, dashboardYear || actual.year).kpi.reviewTechCount,
+    [state, dashboardYear, actual.year]
+  );
 
   // Independent week navigators per section/table, seeded from Dashboard week upon entry
   const [logNav, setLogNav] = useState({ week: dashboardWeek, year: dashboardYear });
@@ -305,11 +321,11 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
     <div className="space-y-4 sm:space-y-6">
       {/* Sub-navigation bar */}
       <div className="rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="grid grid-cols-2 sm:inline-flex gap-1.5 w-full sm:w-auto">
+        <div className="grid grid-cols-1 sm:grid-cols-3 sm:inline-flex gap-1.5 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setSubTab('logs')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
               subTab === 'logs'
                 ? 'bg-blue-800 text-white'
                 : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
@@ -321,7 +337,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('analysis')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
               subTab === 'analysis'
                 ? 'bg-blue-800 text-white'
                 : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
@@ -343,10 +359,37 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
               </span>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('overtime')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              subTab === 'overtime'
+                ? 'bg-blue-800 text-white'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+            <span>Log &amp; Analisa Lembur</span>
+            {overtimeReviewBadgeCount > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                  subTab === 'overtime' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800'
+                }`}
+                title={`${overtimeReviewBadgeCount} teknisi perlu dikaji`}
+              >
+                {overtimeReviewBadgeCount}
+              </span>
+            )}
+          </button>
         </div>
         {subTab === 'analysis' && weeklyAnalysis && (
           <div className="text-[11px] font-medium text-slate-500 hidden md:block">
             Menganalisa kecukupan teknisi, sebaran spesialisasi, level &amp; skill per shift untuk W#{anNav.week}/{anNav.year}.
+          </div>
+        )}
+        {subTab === 'overtime' && (
+          <div className="text-[11px] font-medium text-slate-500 hidden md:block">
+            Monitoring lembur Sabtu/Minggu &amp; evaluasi teknisi yang paling sering lembur sepanjang tahun.
           </div>
         )}
       </div>
@@ -2032,6 +2075,17 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
           </div>
         )}
       </Modal>
+
+      {subTab === 'overtime' && (
+        <OvertimeSection
+          state={state}
+          dashboardWeek={dashboardWeek}
+          dashboardYear={dashboardYear}
+          onSaveState={(next) => onSaveState?.(next)}
+          onLogActivity={onLogActivity}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 };

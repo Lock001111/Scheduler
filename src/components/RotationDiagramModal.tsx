@@ -5,6 +5,7 @@ import { exportElementToPng } from '../utils/exportUtils';
 import {
   computeBuildingRotationCycles,
   findPreviousSchedule,
+  findShiftForSchedule,
   formatCompactShiftLabel,
   formatLogicalSlotLabel,
   getBuildingGroups,
@@ -132,7 +133,7 @@ function buildBuildingDiagrams(
         const t = state.technicians.find((x) => x.uid === a.techUid);
         if (t && (t.role === 'leader' || t.placementMode === 'flexible') && !leadersSeen.has(t.uid)) {
           leadersSeen.add(t.uid);
-          const sh = a.shiftId ? state.shifts.find((s) => s.id === a.shiftId) : null;
+          const sh = findShiftForSchedule(a.shiftId, refSch, state);
           fixedAndLeaderNotes.push(`${t.name} (${t.role === 'leader' ? 'Leader' : 'Flexible'}: ${sh ? sh.shiftGroup || sh.code : 'Khusus'})`);
         }
       });
@@ -190,12 +191,12 @@ function buildBuildingDiagrams(
         }
 
         const primaryAsg = asgs[0];
-        const primarySh = primaryAsg.shiftId ? state.shifts.find((s) => s.id === primaryAsg.shiftId) : null;
+        const primarySh = findShiftForSchedule(primaryAsg.shiftId, refSch, state);
         const shLabels = [
           ...new Set(
             asgs.map((a) => {
               if (!a.shiftId) return a.manualShiftLabel || 'Khusus';
-              const sh = state.shifts.find((s) => s.id === a.shiftId);
+              const sh = findShiftForSchedule(a.shiftId, refSch, state);
               return sh ? formatCompactShiftLabel(sh) : '-';
             })
           ),

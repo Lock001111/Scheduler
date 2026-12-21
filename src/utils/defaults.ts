@@ -8,6 +8,7 @@ import type {
   OutputPeriodPosition,
   OutputPeriodWeight,
   OutputTableStyleConfig,
+  OvertimeLogEntry,
   PriorityTier,
   ScheduleRecord,
   ShiftDefinition,
@@ -16,7 +17,7 @@ import type {
   TechLevelDefinition,
   Technician,
 } from '../types/schedule';
-import { computeSpanDatesForWeek, getActualWeekInfo, stepWeekPair } from './dates';
+import { computeSpanDatesForWeek, getActualWeekInfo, getISOWeekInfoFromDate, stepWeekPair } from './dates';
 import { buildScheduleRecord } from './scheduler';
 
 export const DEFAULT_TECH_LEVELS: TechLevelDefinition[] = [
@@ -527,6 +528,9 @@ export function createDefaultState(): AppState {
     history: [],
     swapLogs: [],
     specialLogs: [],
+    overtimeLogs: [],
+    overtimeReviewThresholdCount: 6,
+    overtimeReviewThresholdHours: 36,
     activityLogs: [],
     activeScheduleId: null,
   };
@@ -665,6 +669,21 @@ export function normalizeStateData(raw: unknown): AppState {
             `${a.deptId}::${a.shiftId || a.manualShiftLabel || 'manual'}::${a.techUid}`,
         }))
       : [];
+    const customShifts: ShiftDefinition[] = Array.isArray(rec.customShifts)
+      ? rec.customShifts.map((cs, cIdx) => {
+          const item = (cs && typeof cs === 'object' ? cs : {}) as Partial<ShiftDefinition>;
+          return {
+            id: item.id || `csh-${idxOrRand(cIdx)}`,
+            code: item.code || 'CSH',
+            shiftGroup: item.shiftGroup || 'Shift 1',
+            name: item.name || 'Shift Custom',
+            start: item.start || '07:00',
+            end: item.end || '15:30',
+            color: item.color || '#0284c7',
+            isActive: item.isActive !== false,
+          };
+        })
+      : [];
     return {
       id: rec.id || `sch-${Math.random().toString(36).slice(2, 7)}`,
       weekNumber: rec.weekNumber || getActualWeekInfo().week,
@@ -676,6 +695,9 @@ export function normalizeStateData(raw: unknown): AppState {
       isCustomPeriod: Boolean(rec.isCustomPeriod),
       customPeriodNote: rec.customPeriodNote || '',
       deptSelections: rec.deptSelections || {},
+      ...(Boolean(rec.useCustomShifts) || customShifts.length > 0
+        ? { useCustomShifts: Boolean(rec.useCustomShifts), customShifts }
+        : {}),
       mergedBuildings: rec.mergedBuildings || {},
       specialAssignments: Array.isArray(rec.specialAssignments)
         ? rec.specialAssignments.map((sa) => ({ ...sa, kind: sa.kind === 'leave' ? ('leave' as const) : ('special' as const) }))
@@ -778,6 +800,41 @@ export function normalizeStateData(raw: unknown): AppState {
           kind: sl.kind === 'leave' ? ('leave' as const) : ('special' as const),
         }))
       : [],
+    overtimeLogs: Array.isArray(p.overtimeLogs)
+      ? (p.overtimeLogs as Partial<OvertimeLogEntry>[]).map((ol, idx) => {
+          const date = String(ol.date || new Date().toISOString().slice(0, 10));
+          const info = getISOWeekInfoFromDate(date);
+          const dayType = ol.dayType === 'Minggu' ? 'Minggu' : ol.dayType === 'Sabtu' ? 'Sabtu' : info.dayOfWeek === 0 ? 'Minggu' : 'Sabtu';
+          const status =
+            ol.status === 'Selesai' || ol.status === 'Dibatalkan' ? ol.status : ('Terjadwal' as const);
+          return {
+            id: String(ol.id || `ot-${idx}-${Math.random().toString(36).slice(2, 6)}`),
+            techUid: String(ol.techUid || ''),
+            date,
+            dayType,
+            weekNumber: Number(ol.weekNumber || info.week),
+            year: Number(ol.year || info.year),
+            deptId: String(ol.deptId || ''),
+            building: String(ol.building || ''),
+            startTime: String(ol.startTime || '08:00'),
+            endTime: String(ol.endTime || '16:00'),
+            durationHours: typeof ol.durationHours === 'number' && ol.durationHours > 0 ? ol.durationHours : 8,
+            reason: String(ol.reason || ''),
+            note: String(ol.note || ''),
+            status,
+            createdAt: String(ol.createdAt || new Date().toISOString()),
+            ...(ol.updatedAt ? { updatedAt: String(ol.updatedAt) } : {}),
+          };
+        })
+      : [],
+    overtimeReviewThresholdCount:
+      typeof p.overtimeReviewThresholdCount === 'number' && p.overtimeReviewThresholdCount >= 1
+        ? p.overtimeReviewThresholdCount
+        : 6,
+    overtimeReviewThresholdHours:
+      typeof p.overtimeReviewThresholdHours === 'number' && p.overtimeReviewThresholdHours >= 1
+        ? p.overtimeReviewThresholdHours
+        : 36,
     activityLogs: Array.isArray(p.activityLogs)
       ? (p.activityLogs as Partial<ActivityLogEntry>[])
           .map((al, idx) => {
@@ -787,6 +844,7 @@ export function normalizeStateData(raw: unknown): AppState {
               cat === 'master' ||
               cat === 'rotasi' ||
               cat === 'tukar_shift' ||
+              cat === 'lembur' ||
               cat === 'keamanan' ||
               cat === 'pengaturan' ||
               cat === 'backup' ||
@@ -805,4 +863,8 @@ export function normalizeStateData(raw: unknown): AppState {
       : [],
     activeScheduleId: typeof p.activeScheduleId === 'string' ? p.activeScheduleId : history[history.length - 1]?.id || null,
   };
+}
+
+function idxOrRand(idx: number): string {
+  return `${idx}-${Math.random().toString(36).slice(2, 6)}`;
 }

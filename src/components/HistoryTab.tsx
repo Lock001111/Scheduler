@@ -1,16 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Eye, Pencil, Plus, Trash2 } from 'lucide-react';
-import type { AppState, ScheduleRecord, SpecialLogEntry, SwapLogEntry } from '../types/schedule';
+import { BarChart3, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
+import type { AppState, OvertimeLogEntry, ScheduleRecord, SpecialLogEntry, SwapLogEntry } from '../types/schedule';
 import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair } from '../utils/dates';
 import {
   buildScheduleRecord,
+  findShiftForSchedule,
   getBuildingGroups,
+  getScheduleShiftPool,
   getShiftGroupKey,
   sortShiftIdsByScheduleStart,
   isBuildingMerged,
 } from '../utils/scheduler';
 import { Modal } from './Modal';
+import { OvertimeFormModal } from './OvertimeModals';
 import { PaginationBar, type PageSizeOption } from './PaginationBar';
 import { WeekNavigator } from './WeekNavigator';
 
@@ -20,6 +23,7 @@ interface HistoryTabProps {
   dashboardYear: number;
   onViewSchedule: (sch: ScheduleRecord) => void;
   onPrepareNewWeek: () => void;
+  onOpenOvertimeAnalysis?: () => void;
   onSaveState: (next: AppState) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -52,6 +56,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   dashboardYear,
   onViewSchedule,
   onPrepareNewWeek,
+  onOpenOvertimeAnalysis,
   onSaveState,
   onNotify,
 }) => {
@@ -65,11 +70,12 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           ...state.history.map((h) => h.year),
           ...state.specialLogs.map((l) => l.startYear),
           ...state.swapLogs.map((l) => l.year),
+          ...(state.overtimeLogs || []).map((l) => l.year),
           dashboardYear,
           actual.year,
         ]),
       ].sort((a, b) => a - b),
-    [state.history, state.specialLogs, state.swapLogs, dashboardYear, actual.year]
+    [state.history, state.specialLogs, state.swapLogs, state.overtimeLogs, dashboardYear, actual.year]
   );
 
   // Independent week navigators per table, seeded from Dashboard week on menu entry
@@ -87,6 +93,14 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   const [swapShowAll, setSwapShowAll] = useState(true);
   const [swapPage, setSwapPage] = useState(1);
   const [swapPageSize, setSwapPageSize] = useState<PageSizeOption>(10);
+
+  const [otNav, setOtNav] = useState({ week: dashboardWeek, year: dashboardYear });
+  const [otShowAll, setOtShowAll] = useState(true);
+  const [otPage, setOtPage] = useState(1);
+  const [otPageSize, setOtPageSize] = useState<PageSizeOption>(10);
+  const [otFormOpen, setOtFormOpen] = useState(false);
+  const [otEditing, setOtEditing] = useState<OvertimeLogEntry | null>(null);
+  const [otConfirmDelete, setOtConfirmDelete] = useState<OvertimeLogEntry | null>(null);
 
   // Detail modal state per section
   const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
@@ -239,6 +253,52 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     [detailSwapGroupKey, swapWeeklyGroups]
   );
 
+  const filteredOvertimeLogs = useMemo(() => {
+    const all = [...(state.overtimeLogs || [])].sort(
+      (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+    );
+    if (otShowAll) return all.filter((l) => l.year === otNav.year);
+    return all.filter((l) => l.weekNumber === otNav.week && l.year === otNav.year);
+  }, [state.overtimeLogs, otShowAll, otNav]);
+
+  const totalOtPages = Math.max(1, Math.ceil(filteredOvertimeLogs.length / otPageSize));
+  const safeOtPage = Math.min(otPage, totalOtPages);
+  const paginatedOvertimeLogs = useMemo(() => {
+    const start = (safeOtPage - 1) * otPageSize;
+    return filteredOvertimeLogs.slice(start, start + otPageSize);
+  }, [filteredOvertimeLogs, safeOtPage, otPageSize]);
+
+  const handleSaveOvertime = (entry: OvertimeLogEntry, isEdit: boolean) => {
+    const cur = state.overtimeLogs || [];
+    const nextLogs = isEdit ? cur.map((l) => (l.id === entry.id ? entry : l)) : [entry, ...cur];
+    const techName = state.technicians.find((t) => t.uid === entry.techUid)?.name || '-';
+    onSaveState(
+      appendActivityLog(
+        { ...state, overtimeLogs: nextLogs },
+        'lembur',
+        isEdit ? 'Edit Log Lembur Akhir Pekan' : 'Tambah Log Lembur Akhir Pekan',
+        `${techName} · ${entry.dayType} ${formatDateID(entry.date)} (${entry.durationHours} jam)`
+      )
+    );
+    onNotify(isEdit ? 'Log lembur akhir pekan diperbarui.' : 'Log lembur akhir pekan ditambahkan.', 'success');
+  };
+
+  const handleDeleteOvertime = () => {
+    if (!otConfirmDelete) return;
+    const techName = state.technicians.find((t) => t.uid === otConfirmDelete.techUid)?.name || '-';
+    const nextLogs = (state.overtimeLogs || []).filter((l) => l.id !== otConfirmDelete.id);
+    onSaveState(
+      appendActivityLog(
+        { ...state, overtimeLogs: nextLogs },
+        'lembur',
+        'Hapus Log Lembur Akhir Pekan',
+        `${techName} · ${otConfirmDelete.dayType} ${formatDateID(otConfirmDelete.date)}`
+      )
+    );
+    setOtConfirmDelete(null);
+    onNotify('Log lembur dihapus.', 'info');
+  };
+
   const [editingSch, setEditingSch] = useState<ScheduleRecord | null>(null);
   const [editWeek, setEditWeek] = useState(1);
   const [editYear, setEditYear] = useState(actual.year);
@@ -251,6 +311,11 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     setEditYear(sch.year);
     setEditSelections(JSON.parse(JSON.stringify(sch.deptSelections || {})));
   };
+
+  const editShiftPool = useMemo(
+    () => (editingSch ? getScheduleShiftPool(editingSch, state) : state.shifts),
+    [editingSch, state]
+  );
 
   const toggleEditCell = (deptIds: string[], shiftId: string) => {
     const primary = deptIds[0];
@@ -265,9 +330,9 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         onNotify('Maksimal 3 jam kerja per bagian/kolom.', 'error');
         return;
       }
-      const ts = state.shifts.find((s) => s.id === shiftId);
+      const ts = editShiftPool.find((s) => s.id === shiftId);
       const tg = getShiftGroupKey(ts);
-      if (arr.some((id) => getShiftGroupKey(state.shifts.find((s) => s.id === id)) === tg)) {
+      if (arr.some((id) => getShiftGroupKey(editShiftPool.find((s) => s.id === id)) === tg)) {
         onNotify(`Grup shift sama (${ts?.shiftGroup || ts?.name})!`, 'error');
         return;
       }
@@ -298,6 +363,8 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       endTime: editingSch.isCustomPeriod ? editingSch.endTime : sp.endTime,
       isCustomPeriod: editingSch.isCustomPeriod,
       customPeriodNote: editingSch.customPeriodNote,
+      useCustomShifts: Boolean(editingSch.useCustomShifts),
+      customShifts: editingSch.useCustomShifts ? editingSch.customShifts || [] : [],
       deptSelections: editSelections,
       specialAssignments: editingSch.specialAssignments || [],
       swaps: editingSch.swaps || [],
@@ -775,6 +842,162 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         />
       </section>
 
+      {/* 4. Weekend Overtime Logs (Sabtu / Minggu) */}
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
+          <div>
+            <h2 className="text-sm sm:text-base font-bold text-slate-900">
+              Log Lembur Akhir Pekan Teknisi (Sabtu / Minggu)
+              {otShowAll ? ` (Semua Minggu ${otNav.year})` : ` (W#${otNav.week}/${otNav.year})`}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Input manual kebutuhan lembur Sabtu/Minggu sebagai arsip dan bahan evaluasi tahunan beban lembur teknisi.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
+            <WeekNavigator
+              week={otNav.week}
+              year={otNav.year}
+              onChange={(next) => {
+                setOtNav(next);
+                setOtPage(1);
+              }}
+              dashboardWeek={dashboardWeek}
+              dashboardYear={dashboardYear}
+              availableYears={availableYears}
+              showAllToggle
+              showAll={otShowAll}
+              onToggleShowAll={(all) => {
+                setOtShowAll(all);
+                setOtPage(1);
+              }}
+              hasSavedSchedule={state.history.some((h) => h.weekNumber === otNav.week && h.year === otNav.year)}
+            />
+            {onOpenOvertimeAnalysis && (
+              <button
+                type="button"
+                onClick={onOpenOvertimeAnalysis}
+                className="w-full sm:w-auto justify-center inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                Analisa Tahunan
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setOtEditing(null);
+                setOtFormOpen(true);
+              }}
+              className="w-full sm:w-auto justify-center inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Input Lembur Manual
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
+          <table className="w-full min-w-[740px] lg:min-w-0 border-collapse text-xs bg-[#fbfcfe]">
+            <thead>
+              <tr className="bg-slate-800 text-slate-50">
+                <th className="border border-slate-300/40 px-3 py-2.5 text-left">Tanggal / Hari</th>
+                <th className="border border-slate-300/40 px-3 py-2.5 text-center">Minggu</th>
+                <th className="border border-slate-300/40 px-3 py-2.5 text-left">Teknisi</th>
+                <th className="border border-slate-300/40 px-3 py-2.5 text-left">Gedung / Bagian</th>
+                <th className="border border-slate-300/40 px-3 py-2.5 text-center">Jam &amp; Durasi</th>
+                <th className="border border-slate-300/40 px-3 py-2.5 text-left">Keperluan</th>
+                <th className="border border-slate-300/40 px-3 py-2.5 text-center">Status</th>
+                <th className="border border-slate-300/40 px-3 py-2.5 text-center w-24">Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              {paginatedOvertimeLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                    {otShowAll
+                      ? `Belum ada catatan lembur akhir pekan pada tahun ${otNav.year}.`
+                      : `Belum ada catatan lembur akhir pekan pada W#${otNav.week}/${otNav.year}.`}
+                  </td>
+                </tr>
+              ) : (
+                paginatedOvertimeLogs.map((l, idx) => {
+                  const tech = state.technicians.find((t) => t.uid === l.techUid);
+                  const dept = state.departments.find((d) => d.id === l.deptId);
+                  return (
+                    <tr
+                      key={l.id}
+                      className={
+                        l.status === 'Dibatalkan'
+                          ? 'opacity-60 bg-slate-50'
+                          : idx % 2 === 0
+                            ? 'bg-[#fbfcfe] hover:bg-blue-50/70'
+                            : 'bg-[#eff4fa] hover:bg-blue-50/70'
+                      }
+                    >
+                      <td className="border border-slate-200 px-3 py-2 whitespace-nowrap">
+                        <div className="font-mono-data font-bold text-slate-900">{formatDateID(l.date)}</div>
+                        <div className="text-[11px] font-semibold text-blue-800">{l.dayType}</div>
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2 text-center font-mono-data font-semibold text-slate-700 whitespace-nowrap">
+                        W#{l.weekNumber}/{l.year}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2 font-bold text-slate-900">
+                        {tech?.name || '(Teknisi Dihapus)'}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2 text-slate-700">
+                        {dept ? `${dept.building} · ${dept.name}` : l.building || 'Umum / Lintas'}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2 text-center font-mono-data whitespace-nowrap">
+                        {l.startTime}-{l.endTime} (<strong>{l.durationHours}j</strong>)
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2">
+                        <div className="font-semibold text-slate-900">{l.reason}</div>
+                        {l.note && <div className="text-[11px] text-slate-500">{l.note}</div>}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2 text-center font-semibold">{l.status}</td>
+                      <td className="border border-slate-200 px-3 py-2 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOtEditing(l);
+                              setOtFormOpen(true);
+                            }}
+                            className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100"
+                            title="Edit"
+                            aria-label="Edit"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOtConfirmDelete(l)}
+                            className="rounded p-1.5 text-red-600 hover:bg-red-50"
+                            title="Hapus"
+                            aria-label="Hapus"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+        <PaginationBar
+          totalItems={filteredOvertimeLogs.length}
+          pageSize={otPageSize}
+          currentPage={safeOtPage}
+          onPageSizeChange={setOtPageSize}
+          onPageChange={setOtPage}
+          itemLabel="log lembur"
+        />
+      </section>
+
       {/* Weekly Schedule Detail Pop-up */}
       <Modal
         open={Boolean(activeDetailSchedule)}
@@ -878,7 +1101,12 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                     .filter(([, arr]) => arr && arr.length > 0)
                     .map(([deptId, shiftIds], idx) => {
                       const dept = state.departments.find((d) => d.id === deptId);
-                      const sortedShifts = sortShiftIdsByScheduleStart(shiftIds, activeDetailSchedule.startTime, state);
+                      const sortedShifts = sortShiftIdsByScheduleStart(
+                        shiftIds,
+                        activeDetailSchedule.startTime,
+                        state,
+                        activeDetailSchedule
+                      );
                       const asgs = activeDetailSchedule.baseAssignments.filter((a) => a.deptId === deptId);
                       return (
                         <tr key={deptId} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'}>
@@ -887,7 +1115,9 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                           </td>
                           <td className="border border-slate-200 px-3 py-2 text-slate-600">{dept?.building || '-'}</td>
                           <td className="border border-slate-200 px-3 py-2 font-mono-data text-slate-700">
-                            {sortedShifts.map((id) => state.shifts.find((s) => s.id === id)?.code || '?').join(', ')}
+                            {sortedShifts
+                              .map((id) => findShiftForSchedule(id, activeDetailSchedule, state)?.code || '?')
+                              .join(', ')}
                           </td>
                           <td className="border border-slate-200 px-3 py-2 text-slate-800">
                             {asgs.length === 0 ? (
@@ -897,7 +1127,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                                 {asgs.map((a, aIdx) => {
                                   const tName = state.technicians.find((t) => t.uid === a.techUid)?.name || a.techUid;
                                   const shCode = a.shiftId
-                                    ? state.shifts.find((s) => s.id === a.shiftId)?.code || '?'
+                                    ? findShiftForSchedule(a.shiftId, activeDetailSchedule, state)?.code || '?'
                                     : a.manualShiftLabel || 'Khusus';
                                   return (
                                     <span key={`${a.techUid}-${aIdx}`}>
@@ -1136,19 +1366,23 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {state.shifts.map((sh) => {
+                  {editShiftPool.map((sh) => {
                     const grp = getShiftGroupKey(sh);
+                    const isCustom = Boolean(editingSch?.useCustomShifts && editingSch.customShifts?.some((c) => c.id === sh.id));
                     return (
-                      <tr key={sh.id}>
+                      <tr key={sh.id} className={isCustom ? 'bg-amber-50/40' : ''}>
                         <td className="border border-slate-200 px-2.5 py-1.5 font-semibold">
                           {sh.name} ({sh.start}-{sh.end})
+                          {isCustom && (
+                            <span className="ml-1.5 text-[10px] font-bold text-amber-800">[Custom Minggu Ini]</span>
+                          )}
                         </td>
                         {matrixCols.map((col) => {
                           const arr = editSelections[col.deptIds[0]] || [];
                           const chk = arr.includes(sh.id);
                           const disabled =
                             (!chk && arr.length >= 3) ||
-                            (!chk && arr.some((id) => getShiftGroupKey(state.shifts.find((s) => s.id === id)) === grp));
+                            (!chk && arr.some((id) => getShiftGroupKey(editShiftPool.find((s) => s.id === id)) === grp));
                           return (
                             <td
                               key={col.deptIds.join(',')}
@@ -1198,6 +1432,46 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       >
         <p className="text-xs text-slate-700">
           Hapus jadwal tersimpan untuk <strong>W#{confirmDelete?.weekNumber}/{confirmDelete?.year}</strong>?
+        </p>
+      </Modal>
+
+      <OvertimeFormModal
+        open={otFormOpen}
+        onClose={() => setOtFormOpen(false)}
+        state={state}
+        defaultWeek={otNav.week}
+        defaultYear={otNav.year}
+        editingEntry={otEditing}
+        onSave={handleSaveOvertime}
+      />
+
+      <Modal
+        open={Boolean(otConfirmDelete)}
+        onClose={() => setOtConfirmDelete(null)}
+        title="Hapus Log Lembur Akhir Pekan"
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setOtConfirmDelete(null)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteOvertime}
+              className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
+            >
+              Ya, Hapus
+            </button>
+          </>
+        }
+      >
+        <p className="text-xs text-slate-700">
+          Hapus log lembur <strong>{otConfirmDelete?.dayType}</strong> tanggal{' '}
+          <strong>{otConfirmDelete ? formatDateID(otConfirmDelete.date) : ''}</strong>?
         </p>
       </Modal>
     </div>

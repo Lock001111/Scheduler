@@ -7,6 +7,7 @@ import type {
 } from '../types/schedule';
 import {
   computeRestHoursBetweenShifts,
+  findShiftForSchedule,
   formatLogicalSlotLabel,
   getAssignmentShiftMeta,
   getEffectiveAssignments,
@@ -44,6 +45,7 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
 
       const formatAsgList = (
         asgs: ReturnType<typeof getEffectiveAssignments>,
+        targetSch: ScheduleRecord | null,
         specialEntry?: (typeof sch.specialAssignments)[number]
       ) => {
         if (specialEntry?.kind === 'leave') {
@@ -60,7 +62,7 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
             firstShiftId: null as string | null,
           };
         }
-        const shiftLabels = [...new Set(asgs.map((a) => getAssignmentShiftMeta(a, state).label))];
+        const shiftLabels = [...new Set(asgs.map((a) => getAssignmentShiftMeta(a, state, targetSch).label))];
         const locs = [
           ...new Set(
             asgs.map((a) => {
@@ -78,9 +80,9 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
       };
 
       const prevInfo = prevSch
-        ? formatAsgList(prevAsgs, prevSpecial)
+        ? formatAsgList(prevAsgs, prevSch, prevSpecial)
         : { shiftLabel: 'Belum ada histori', location: '-', firstShiftId: null };
-      const currInfo = formatAsgList(currAsgs, currSpecial);
+      const currInfo = formatAsgList(currAsgs, sch, currSpecial);
 
       let category: TransitionCategory = 'same';
       let categoryLabel = 'Tetap';
@@ -117,8 +119,8 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
         category = 'initial';
         categoryLabel = 'Penempatan Awal';
       } else {
-        const prevSh = prevInfo.firstShiftId ? state.shifts.find((s) => s.id === prevInfo.firstShiftId) : null;
-        const currSh = currInfo.firstShiftId ? state.shifts.find((s) => s.id === currInfo.firstShiftId) : null;
+        const prevSh = prevInfo.firstShiftId ? findShiftForSchedule(prevInfo.firstShiftId, prevSch, state) : null;
+        const currSh = currInfo.firstShiftId ? findShiftForSchedule(currInfo.firstShiftId, sch, state) : null;
         const prevLogical = prevAsgs[0]?.logicalShiftGroup;
         const currLogical = currAsgs[0]?.logicalShiftGroup;
         const bucketFromLogical = (g?: string) => (g === 'shift1' ? 1 : g === 'shift2' ? 2 : g === 'shift3' ? 3 : 0);
@@ -156,7 +158,7 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
       const activeRank = currAsgs[0]?.logicalSlotRank;
       const activeTotal = currAsgs[0]?.logicalSlotTotal;
       if (activeLogical && activeLogical !== 'nonshift' && currInfo.firstShiftId) {
-        const currShObj = state.shifts.find((s) => s.id === currInfo.firstShiftId);
+        const currShObj = findShiftForSchedule(currInfo.firstShiftId, sch, state);
         const physGrp = (currShObj?.shiftGroup || currShObj?.name || '').toLowerCase().replace(/\s+/g, '');
         const slotLbl = formatLogicalSlotLabel(activeLogical, activeRank, activeTotal);
         if (physGrp !== activeLogical) {
@@ -236,7 +238,7 @@ export function buildTechFairnessStats(
       const eff = getEffectiveAssignments(sch).filter((a) => a.techUid === tech.uid);
       if (!eff.length) return;
       totalWeeks++;
-      const primarySh = eff[0].shiftId ? state.shifts.find((s) => s.id === eff[0].shiftId) : null;
+      const primarySh = eff[0].shiftId ? findShiftForSchedule(eff[0].shiftId, sch, state) : null;
       if (isShift1Obj(primarySh)) shift1Count++;
       else if (isShift2Obj(primarySh)) shift2Count++;
       else if (isShift3Obj(primarySh)) shift3Count++;

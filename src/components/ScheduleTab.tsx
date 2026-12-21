@@ -22,6 +22,7 @@ import type {
   OutputDisplayOptions,
   OutputMode,
   ScheduleRecord,
+  ShiftDefinition,
   SpecialAssignment,
   SpecialLogEntry,
   SwapStepDetail,
@@ -66,6 +67,8 @@ export interface DashboardDraft {
   customEndDate: string;
   customEndTime: string;
   customPeriodNote: string;
+  useCustomShifts: boolean;
+  customShifts: ShiftDefinition[];
   deptSelections: Record<string, string[]>;
   specialAssignments: SpecialAssignment[];
 }
@@ -154,6 +157,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const [exportPreviewType, setExportPreviewType] = useState<'excel' | 'image' | null>(null);
   const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
 
+  // Weekly custom shift builder form state
+  const [editingCustomShiftId, setEditingCustomShiftId] = useState<string | null>(null);
+  const [csGroup, setCsGroup] = useState<'Shift 1' | 'Shift 2' | 'Shift 3' | 'Non-Shift'>('Shift 1');
+  const [csCode, setCsCode] = useState('C-S1');
+  const [csName, setCsName] = useState('Shift 1 Custom');
+  const [csStart, setCsStart] = useState('07:00');
+  const [csEnd, setCsEnd] = useState('16:00');
+  const [csColor, setCsColor] = useState('#1d4ed8');
+
   const actual = getActualWeekInfo();
   const nextActual = stepWeekPair(actual.week, actual.year, 1);
 
@@ -212,6 +224,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       customEndDate: sp.endDate,
       customEndTime: sp.endTime,
       customPeriodNote: '',
+      useCustomShifts: false,
+      customShifts: [],
       deptSelections: {},
       specialAssignments: [],
     });
@@ -239,6 +253,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       customEndDate: existingForWeek.endDate,
       customEndTime: existingForWeek.endTime,
       customPeriodNote: existingForWeek.customPeriodNote || '',
+      useCustomShifts: Boolean(existingForWeek.useCustomShifts),
+      customShifts: JSON.parse(JSON.stringify(existingForWeek.customShifts || [])),
       deptSelections: JSON.parse(JSON.stringify(existingForWeek.deptSelections || {})),
       specialAssignments: JSON.parse(JSON.stringify(existingForWeek.specialAssignments || [])),
     });
@@ -250,6 +266,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     onSelectSchedule(existingForWeek);
     onNotify(`Mode Edit W#${existingForWeek.weekNumber}/${existingForWeek.year} dibatalkan.`, 'info');
   };
+
+  const activeCustomShifts = useMemo(
+    () => (dashboard.useCustomShifts ? dashboard.customShifts || [] : []),
+    [dashboard.useCustomShifts, dashboard.customShifts]
+  );
+
+  const shiftPool = useMemo(
+    () => [...state.shifts, ...activeCustomShifts],
+    [state.shifts, activeCustomShifts]
+  );
 
   const toggleMatrixCell = (deptIds: string[], shiftId: string) => {
     if (ro) return;
@@ -265,9 +291,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         onNotify('Maksimal 3 jam kerja per bagian/kolom.', 'error');
         return;
       }
-      const ts = state.shifts.find((s) => s.id === shiftId);
+      const ts = shiftPool.find((s) => s.id === shiftId);
       const tg = getShiftGroupKey(ts);
-      if (arr.some((id) => getShiftGroupKey(state.shifts.find((s) => s.id === id)) === tg)) {
+      if (arr.some((id) => getShiftGroupKey(shiftPool.find((s) => s.id === id)) === tg)) {
         onNotify(`Grup shift sama (${ts?.shiftGroup || ts?.name}) sudah dipilih.`, 'error');
         return;
       }
@@ -325,6 +351,124 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     onNotify(`${added.length} penugasan khusus/cuti disalin.`, 'success');
   };
 
+  const applyCustomPresetGroup = (grp: 'Shift 1' | 'Shift 2' | 'Shift 3' | 'Non-Shift') => {
+    setCsGroup(grp);
+    const ref = state.shifts.find((s) => (s.shiftGroup || s.name) === grp && s.isActive !== false);
+    if (grp === 'Shift 1') {
+      setCsCode('C-S1');
+      setCsName('Shift 1 Custom');
+      setCsStart(ref?.start || '07:00');
+      setCsEnd(ref?.end || '16:00');
+      setCsColor(ref?.color || '#1d4ed8');
+    } else if (grp === 'Shift 2') {
+      setCsCode('C-S2');
+      setCsName('Shift 2 Custom');
+      setCsStart(ref?.start || '15:00');
+      setCsEnd(ref?.end || '23:00');
+      setCsColor(ref?.color || '#d97706');
+    } else if (grp === 'Shift 3') {
+      setCsCode('C-S3');
+      setCsName('Shift 3 Custom');
+      setCsStart(ref?.start || '23:00');
+      setCsEnd(ref?.end || '07:00');
+      setCsColor(ref?.color || '#6d28d9');
+    } else {
+      setCsCode('C-NS');
+      setCsName('Non-Shift Custom');
+      setCsStart(ref?.start || '08:00');
+      setCsEnd(ref?.end || '17:00');
+      setCsColor(ref?.color || '#059669');
+    }
+  };
+
+  const resetCustomShiftForm = () => {
+    setEditingCustomShiftId(null);
+    applyCustomPresetGroup('Shift 1');
+  };
+
+  const handleToggleUseCustomShifts = (checked: boolean) => {
+    if (ro) return;
+    if (!checked) {
+      const customIds = new Set((dashboard.customShifts || []).map((c) => c.id));
+      const cleanedSel: Record<string, string[]> = {};
+      Object.entries(dashboard.deptSelections || {}).forEach(([deptId, ids]) => {
+        cleanedSel[deptId] = (ids || []).filter((id) => !customIds.has(id));
+      });
+      onUpdateDashboard({
+        ...dashboard,
+        useCustomShifts: false,
+        deptSelections: cleanedSel,
+      });
+      return;
+    }
+    onUpdateDashboard({ ...dashboard, useCustomShifts: true });
+  };
+
+  const handleSaveCustomShift = () => {
+    if (ro) return;
+    const code = csCode.trim().toUpperCase();
+    const name = csName.trim();
+    if (!code || !name || !csStart || !csEnd) {
+      onNotify('Lengkapi kode, nama, dan jam mulai/selesai shift custom.', 'error');
+      return;
+    }
+    if (editingCustomShiftId) {
+      const updated = (dashboard.customShifts || []).map((sh) =>
+        sh.id === editingCustomShiftId
+          ? { ...sh, code, name, shiftGroup: csGroup, start: csStart, end: csEnd, color: csColor }
+          : sh
+      );
+      onUpdateDashboard({ ...dashboard, useCustomShifts: true, customShifts: updated });
+      resetCustomShiftForm();
+      onNotify(`Jam shift custom "${name}" diperbarui untuk minggu ini.`, 'success');
+      return;
+    }
+    const newShift: ShiftDefinition = {
+      id: uid('csh'),
+      code,
+      name,
+      shiftGroup: csGroup,
+      start: csStart,
+      end: csEnd,
+      color: csColor,
+      isActive: true,
+    };
+    onUpdateDashboard({
+      ...dashboard,
+      useCustomShifts: true,
+      customShifts: [...(dashboard.customShifts || []), newShift],
+    });
+    resetCustomShiftForm();
+    onNotify(`Jam shift custom "${name}" ditambahkan ke tabel minggu ini.`, 'success');
+  };
+
+  const handleEditCustomShift = (sh: ShiftDefinition) => {
+    setEditingCustomShiftId(sh.id);
+    const grp = sh.shiftGroup;
+    setCsGroup(grp === 'Shift 1' || grp === 'Shift 2' || grp === 'Shift 3' || grp === 'Non-Shift' ? grp : 'Shift 1');
+    setCsCode(sh.code);
+    setCsName(sh.name);
+    setCsStart(sh.start);
+    setCsEnd(sh.end);
+    setCsColor(sh.color || '#1d4ed8');
+  };
+
+  const handleDeleteCustomShift = (shiftId: string) => {
+    if (ro) return;
+    const nextCustom = (dashboard.customShifts || []).filter((s) => s.id !== shiftId);
+    const cleanedSel: Record<string, string[]> = {};
+    Object.entries(dashboard.deptSelections || {}).forEach(([deptId, ids]) => {
+      cleanedSel[deptId] = (ids || []).filter((id) => id !== shiftId);
+    });
+    if (editingCustomShiftId === shiftId) resetCustomShiftForm();
+    onUpdateDashboard({
+      ...dashboard,
+      customShifts: nextCustom,
+      deptSelections: cleanedSel,
+    });
+    onNotify('Jam shift custom minggu ini dihapus.', 'info');
+  };
+
   const upsertSpecialLog = (sa: SpecialAssignment, currentLogs: SpecialLogEntry[]): SpecialLogEntry[] => {
     const t = state.technicians.find((x) => x.uid === sa.techUid);
     const d = state.departments.find((x) => x.id === sa.deptId);
@@ -332,7 +476,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       sa.kind === 'leave'
         ? `Cuti: ${sa.leaveReason || 'Off'}`
         : sa.mode === 'shift'
-        ? formatCompactShiftLabel(state.shifts.find((s) => s.id === sa.shiftId))
+        ? formatCompactShiftLabel(shiftPool.find((s) => s.id === sa.shiftId))
         : `${sa.manualLabel || 'Tugas Khusus'} (${sa.manualStart}-${sa.manualEnd})`;
     const rep = sa.needReplacement
       ? sa.replacementTechUid && sa.replacementTechUid !== 'auto'
@@ -446,7 +590,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       onNotify(`Jadwal W#${dashboard.weekNumber}/${dashboard.year} sudah ada di histori!`, 'error');
       return;
     }
-    const tot = Object.values(dashboard.deptSelections).reduce((s, a) => s + (a ? a.length : 0), 0);
+    const validShiftIds = new Set(
+      [...activeShifts, ...(dashboard.useCustomShifts ? dashboard.customShifts || [] : [])].map((s) => s.id)
+    );
+    const cleanedDeptSelections: Record<string, string[]> = {};
+    Object.entries(dashboard.deptSelections || {}).forEach(([deptId, ids]) => {
+      cleanedDeptSelections[deptId] = (ids || []).filter((id) => validShiftIds.has(id));
+    });
+
+    const tot = Object.values(cleanedDeptSelections).reduce((s, a) => s + (a ? a.length : 0), 0);
     if (!tot && !dashboard.specialAssignments.length) {
       onNotify('Centang minimal 1 jam kerja atau tambahkan penugasan khusus.', 'error');
       return;
@@ -467,7 +619,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       endTime: dashboard.isCustomPeriod ? dashboard.customEndTime || span.endTime : span.endTime,
       isCustomPeriod: dashboard.isCustomPeriod,
       customPeriodNote: dashboard.customPeriodNote,
-      deptSelections: dashboard.deptSelections,
+      useCustomShifts: dashboard.useCustomShifts,
+      customShifts: dashboard.useCustomShifts ? dashboard.customShifts || [] : [],
+      deptSelections: cleanedDeptSelections,
       specialAssignments: dashboard.specialAssignments,
       swaps: dashboard.replaceScheduleId && prevRecord ? prevRecord.swaps : [],
       generalNote: dashboard.replaceScheduleId && prevRecord ? prevRecord.generalNote : '',
@@ -602,6 +756,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   // Matrix input helpers
   const bGroups = getBuildingGroups(state, true);
   const activeShifts = state.shifts.filter((s) => s.isActive !== false);
+  const effectiveActiveShifts = dashboard.useCustomShifts
+    ? [...activeShifts, ...(dashboard.customShifts || []).filter((s) => s.isActive !== false)]
+    : activeShifts;
   const matrixCols: { type: 'merged' | 'single'; building: string; deptIds: string[]; label: string; isCritical: boolean }[] = [];
   bGroups.forEach((g) => {
     if (isBuildingMerged(g.building, state)) {
@@ -871,6 +1028,127 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </div>
         )}
 
+        {/* Weekly Custom Shift Checkbox & Inline Builder */}
+        <div className="mb-3">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-blue-950 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={ro}
+              checked={dashboard.useCustomShifts}
+              onChange={(e) => handleToggleUseCustomShifts(e.target.checked)}
+              className="h-4 w-4 accent-blue-700"
+            />
+            <span>Aktifkan Jam Shift Custom (Khusus Minggu Ini Saja)</span>
+            {dashboard.useCustomShifts && activeCustomShifts.length > 0 && (
+              <span className="font-mono-data text-[11px] font-bold text-amber-800">
+                ({activeCustomShifts.length} shift custom)
+              </span>
+            )}
+          </label>
+
+          {dashboard.useCustomShifts && (
+            <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-amber-950">
+                    Jam Shift Custom Berlaku Hanya untuk W#{dashboard.weekNumber}/{dashboard.year}
+                  </div>
+                  <div className="text-[11px] text-amber-900">
+                    Tidak mengubah Master Jam Kerja. Pilih basis grup shift agar aturan rotasi &amp; anti-duplikat shift tetap sinkron.
+                  </div>
+                </div>
+              </div>
+
+              {!ro && (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Basis Grup</label>
+                    <select
+                      value={csGroup}
+                      onChange={(e) =>
+                        applyCustomPresetGroup(
+                          e.target.value as 'Shift 1' | 'Shift 2' | 'Shift 3' | 'Non-Shift'
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="Shift 1">Shift 1</option>
+                      <option value="Shift 2">Shift 2</option>
+                      <option value="Shift 3">Shift 3</option>
+                      <option value="Non-Shift">Non-Shift</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Kode</label>
+                    <input
+                      type="text"
+                      value={csCode}
+                      onChange={(e) => setCsCode(e.target.value)}
+                      placeholder="C-S1"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-data"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Nama Jam Kerja</label>
+                    <input
+                      type="text"
+                      value={csName}
+                      onChange={(e) => setCsName(e.target.value)}
+                      placeholder="Shift 1 Custom"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">Mulai</label>
+                      <input
+                        type="time"
+                        value={csStart}
+                        onChange={(e) => setCsStart(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">Selesai</label>
+                      <input
+                        type="time"
+                        value={csEnd}
+                        onChange={(e) => setCsEnd(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-3 flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={csColor}
+                      onChange={(e) => setCsColor(e.target.value)}
+                      aria-label="Warna Shift Custom"
+                      className="h-8 w-9 shrink-0 rounded border border-slate-300 bg-white p-0.5 cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveCustomShift}
+                      className="flex-1 rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap"
+                    >
+                      {editingCustomShiftId ? 'Simpan Shift' : '+ Tambah ke Tabel'}
+                    </button>
+                    {editingCustomShiftId && (
+                      <button
+                        type="button"
+                        onClick={resetCustomShiftForm}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Batal
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Shift Selection Matrix */}
         <div className="overflow-x-auto rounded-lg border border-slate-200">
           <table className="w-full border-collapse text-xs bg-white">
@@ -919,19 +1197,54 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               </tr>
             </thead>
             <tbody>
-              {activeShifts.map((sh) => {
+              {effectiveActiveShifts.map((sh) => {
                 const grp = getShiftGroupKey(sh);
+                const isWeeklyCustom = activeCustomShifts.some((c) => c.id === sh.id);
                 return (
-                  <tr key={sh.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={sh.id}
+                    className={isWeeklyCustom ? 'bg-amber-50/45 hover:bg-amber-50/80' : 'hover:bg-slate-50/70'}
+                  >
                     <td className="border border-slate-200 px-2 sm:px-3 py-1.5 sm:py-2">
-                      <div className="flex items-center gap-1.5 sm:gap-2">
-                        <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: sh.color }} />
-                        <div>
-                          <div className="font-bold text-slate-900">{sh.name}</div>
-                          <div className="text-[11px] text-slate-500">
-                            {sh.shiftGroup} · {sh.code}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                          <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: sh.color }} />
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
+                              <span>{sh.name}</span>
+                              {isWeeklyCustom && (
+                                <span className="text-[10px] font-bold text-amber-800">
+                                  (Custom Minggu Ini)
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {sh.shiftGroup} · {sh.code}
+                            </div>
                           </div>
                         </div>
+                        {isWeeklyCustom && !ro && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleEditCustomShift(sh)}
+                              className="rounded p-1 text-slate-600 hover:bg-white hover:text-blue-800"
+                              title="Edit Shift Custom"
+                              aria-label="Edit Shift Custom"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomShift(sh.id)}
+                              className="rounded p-1 text-red-600 hover:bg-red-50"
+                              title="Hapus Shift Custom"
+                              aria-label="Hapus Shift Custom"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </td>
                     <td className="border border-slate-200 px-2 sm:px-3 py-1.5 sm:py-2 text-center font-bold font-mono-data text-blue-950 whitespace-nowrap">
@@ -943,7 +1256,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       const maxLock = !checked && arr.length >= 3;
                       const sameGrp =
                         !checked &&
-                        arr.some((id) => getShiftGroupKey(state.shifts.find((s) => s.id === id)) === grp);
+                        arr.some((id) => getShiftGroupKey(shiftPool.find((s) => s.id === id)) === grp);
                       const disabled = ro || maxLock || sameGrp;
                       return (
                         <td
@@ -1042,7 +1355,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     sa.kind === 'leave'
                       ? sa.leaveReason || 'Cuti / Izin'
                       : sa.mode === 'shift'
-                      ? formatCompactShiftLabel(state.shifts.find((s) => s.id === sa.shiftId))
+                      ? formatCompactShiftLabel(shiftPool.find((s) => s.id === sa.shiftId))
                       : `${sa.manualLabel || 'Tugas Khusus'} (${sa.manualStart}-${sa.manualEnd})`;
                   const repName =
                     sa.replacementTechUid && sa.replacementTechUid !== 'auto'
@@ -1437,6 +1750,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         weekNumber={dashboard.weekNumber}
         year={dashboard.year}
         deptSelections={dashboard.deptSelections}
+        customShifts={activeCustomShifts}
         existingList={dashboard.specialAssignments}
         editingItem={editingSa}
         onSave={handleSaveSpecialAssignment}

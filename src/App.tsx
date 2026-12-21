@@ -18,7 +18,7 @@ import { MasterRotationTab, type MasterSubTab } from './components/MasterRotatio
 import { Modal } from './components/Modal';
 import { ScheduleTab, type DashboardDraft } from './components/ScheduleTab';
 import { SettingsTab } from './components/SettingsTab';
-import { TransitionsTab } from './components/TransitionsTab';
+import { TransitionsTab, type TransitionsSubTab } from './components/TransitionsTab';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import type {
@@ -71,6 +71,8 @@ function buildDraftFromSchedule(sch: ScheduleRecord): DashboardDraft {
     customEndDate: sch.endDate,
     customEndTime: sch.endTime,
     customPeriodNote: sch.customPeriodNote || '',
+    useCustomShifts: Boolean(sch.useCustomShifts),
+    customShifts: JSON.parse(JSON.stringify(sch.customShifts || [])),
     deptSelections: JSON.parse(JSON.stringify(sch.deptSelections || {})),
     specialAssignments: JSON.parse(JSON.stringify(sch.specialAssignments || [])),
   };
@@ -89,6 +91,8 @@ function buildEmptyDraftForWeek(st: AppState, week: number, year: number): Dashb
     customEndDate: sp.endDate,
     customEndTime: sp.endTime,
     customPeriodNote: '',
+    useCustomShifts: false,
+    customShifts: [],
     deptSelections: {},
     specialAssignments: [],
   };
@@ -115,6 +119,7 @@ export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [activeTab, setActiveTab] = useState<MainTab>('schedule');
   const [masterSubTab, setMasterSubTab] = useState<MasterSubTab>('rotation');
+  const [transitionsSubTab, setTransitionsSubTab] = useState<TransitionsSubTab>('logs');
   const [outputMode, setOutputMode] = useState<OutputMode>('matrix');
   const [dashboard, setDashboard] = useState<DashboardDraft | null>(null);
   const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -128,7 +133,12 @@ export default function App() {
   const menuScrollMapRef = useRef<Record<string, number>>({});
   const isRestoringScrollRef = useRef(false);
 
-  const currentScrollKey = activeTab === 'master' ? `master:${masterSubTab}` : activeTab;
+  const currentScrollKey =
+    activeTab === 'master'
+      ? `master:${masterSubTab}`
+      : activeTab === 'transitions'
+        ? `transitions:${transitionsSubTab}`
+        : activeTab;
   const currentScrollKeyRef = useRef(currentScrollKey);
 
   useEffect(() => {
@@ -174,6 +184,12 @@ export default function App() {
     menuScrollMapRef.current[currentScrollKeyRef.current] = window.scrollY;
     isRestoringScrollRef.current = true;
     setMasterSubTab(nextSub);
+  }, []);
+
+  const switchTransitionsSubTab = useCallback((nextSub: TransitionsSubTab) => {
+    menuScrollMapRef.current[currentScrollKeyRef.current] = window.scrollY;
+    isRestoringScrollRef.current = true;
+    setTransitionsSubTab(nextSub);
   }, []);
 
   useEffect(() => {
@@ -717,6 +733,9 @@ export default function App() {
             state={state}
             dashboardWeek={dashboard.weekNumber}
             dashboardYear={dashboard.year}
+            activeSubTab={transitionsSubTab}
+            onChangeSubTab={switchTransitionsSubTab}
+            onSaveState={(next) => void persistState(next)}
             onOpenMasterLevels={() => {
               switchMasterSubTab('skills');
               switchMainTab('master');
@@ -733,6 +752,10 @@ export default function App() {
             dashboardYear={dashboard.year}
             onViewSchedule={(sch) => void handleSelectSchedule(sch)}
             onPrepareNewWeek={() => void handlePrepareNewWeekFromHistory()}
+            onOpenOvertimeAnalysis={() => {
+              switchTransitionsSubTab('overtime');
+              switchMainTab('transitions');
+            }}
             onSaveState={(next) => void persistState(next)}
             onNotify={notify}
           />

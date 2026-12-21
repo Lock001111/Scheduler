@@ -111,3 +111,47 @@ export function computeSpanDatesForWeek(
     endTime: cfg.endTime || (es ? es.end : '23:00'),
   };
 }
+
+export function getISOWeekInfoFromDate(ds: string): {
+  week: number;
+  year: number;
+  dayOfWeek: number;
+  dayName: string;
+} {
+  const fallback = getActualWeekInfo();
+  if (!ds) return { ...fallback, dayOfWeek: 6, dayName: 'Sabtu' };
+  const parts = ds.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return { ...fallback, dayOfWeek: 6, dayName: 'Sabtu' };
+  }
+  const [yy, mm, dd] = parts;
+  const t = new Date(Date.UTC(yy, mm - 1, dd));
+  const dow = t.getUTCDay();
+  const dn = dow || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - dn);
+  const isoYear = t.getUTCFullYear();
+  const ys = new Date(Date.UTC(isoYear, 0, 1));
+  const week = Math.ceil(((t.getTime() - ys.getTime()) / 86400000 + 1) / 7);
+  const dayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  return {
+    week,
+    year: isoYear,
+    dayOfWeek: dow,
+    dayName: dayNames[dow] || '',
+  };
+}
+
+export function getWeekendDateForWeek(w: number, y: number, dayType: 'Sabtu' | 'Minggu' = 'Sabtu'): string {
+  const mon = getMondayOfISOWeek(w, y);
+  const d = new Date(mon);
+  d.setUTCDate(mon.getUTCDate() + (dayType === 'Minggu' ? 6 : 5));
+  return d.toISOString().slice(0, 10);
+}
+
+export function computeDurationHours(start: string, end: string): number {
+  const s = parseTimeMins(start);
+  let e = parseTimeMins(end);
+  if (e <= s) e += 1440;
+  return Math.round(((e - s) / 60) * 10) / 10;
+}
+

@@ -9,6 +9,7 @@ import type {
 } from '../types/schedule';
 import { computeSpanDatesForWeek, formatDateID, getDayName } from './dates';
 import { normalizeOutputStyleConfig } from './defaults';
+import { findShiftForSchedule } from './scheduler';
 
 export function splitShiftLabelAndTime(
   label: string,
@@ -335,8 +336,8 @@ export function buildModeDeptStructure(
     const map = new Map<string, { meta: Omit<DeptShiftBlock, 'assigned'>; byDept: Map<string, EffectiveAssignment[]> }>();
 
     depts.forEach((d) => {
-      sortShiftIdsByScheduleStart(schedule.deptSelections[d.id] || [], schedule.startTime, state).forEach((sid) => {
-        const sh = state.shifts.find((s) => s.id === sid);
+      sortShiftIdsByScheduleStart(schedule.deptSelections[d.id] || [], schedule.startTime, state, schedule).forEach((sid) => {
+        const sh = findShiftForSchedule(sid, schedule, state);
         if (sh && !map.has('sh:' + sid)) {
           map.set('sh:' + sid, {
             meta: {
@@ -355,7 +356,7 @@ export function buildModeDeptStructure(
     eff
       .filter((a) => deptIds.has(a.deptId))
       .forEach((a) => {
-        const m = getAssignmentShiftMeta(a, state);
+        const m = getAssignmentShiftMeta(a, state, schedule);
         if (!map.has(m.key)) {
           map.set(m.key, {
             meta: { key: m.key, label: m.label, groupName: m.groupName, start: m.start, color: m.color },
@@ -386,8 +387,8 @@ export function buildModeDeptStructure(
       const map = new Map<string, DeptShiftBlock>();
       const refD = bg.depts[0];
       if (!refD) return;
-      sortShiftIdsByScheduleStart(schedule.deptSelections[refD.id] || [], schedule.startTime, state).forEach((sid) => {
-        const sh = state.shifts.find((s) => s.id === sid);
+      sortShiftIdsByScheduleStart(schedule.deptSelections[refD.id] || [], schedule.startTime, state, schedule).forEach((sid) => {
+        const sh = findShiftForSchedule(sid, schedule, state);
         if (sh) {
           map.set('sh:' + sid, {
             key: 'sh:' + sid,
@@ -400,7 +401,7 @@ export function buildModeDeptStructure(
         }
       });
       bAsgs.forEach((a) => {
-        const m = getAssignmentShiftMeta(a, state);
+        const m = getAssignmentShiftMeta(a, state, schedule);
         if (!map.has(m.key)) map.set(m.key, { ...m, assigned: [] });
         map.get(m.key)!.assigned.push(a);
       });
@@ -513,8 +514,8 @@ export function buildModeDeptStructure(
     bg.depts.forEach((d) => {
       const deptAsgs = eff.filter((a) => a.deptId === d.id);
       const map = new Map<string, DeptShiftBlock>();
-      sortShiftIdsByScheduleStart(schedule.deptSelections[d.id] || [], schedule.startTime, state).forEach((sid) => {
-        const sh = state.shifts.find((s) => s.id === sid);
+      sortShiftIdsByScheduleStart(schedule.deptSelections[d.id] || [], schedule.startTime, state, schedule).forEach((sid) => {
+        const sh = findShiftForSchedule(sid, schedule, state);
         if (sh) {
           map.set('sh:' + sid, {
             key: 'sh:' + sid,
@@ -527,7 +528,7 @@ export function buildModeDeptStructure(
         }
       });
       deptAsgs.forEach((a) => {
-        const m = getAssignmentShiftMeta(a, state);
+        const m = getAssignmentShiftMeta(a, state, schedule);
         if (!map.has(m.key)) map.set(m.key, { ...m, assigned: [] });
         map.get(m.key)!.assigned.push(a);
       });
@@ -558,7 +559,7 @@ export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState
   const map = new Map<string, ShiftMeta>();
   Object.values(schedule.deptSelections || {}).forEach((arr) =>
     (arr || []).forEach((sid) => {
-      const sh = state.shifts.find((s) => s.id === sid);
+      const sh = findShiftForSchedule(sid, schedule, state);
       if (sh && !map.has('sh:' + sid)) {
         map.set('sh:' + sid, {
           key: 'sh:' + sid,
@@ -572,7 +573,7 @@ export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState
     })
   );
   eff.forEach((a) => {
-    const m = getAssignmentShiftMeta(a, state);
+    const m = getAssignmentShiftMeta(a, state, schedule);
     if (!map.has(m.key)) map.set(m.key, m);
   });
 
@@ -584,7 +585,7 @@ export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState
   ) => {
     const exists = [...map.values()].some((m) => {
       if (m.key.startsWith('sh:')) {
-        const sh = state.shifts.find((s) => s.id === m.key.slice(3));
+        const sh = findShiftForSchedule(m.key.slice(3), schedule, state);
         if (sh) return shiftMatcher(sh);
       }
       return metaMatcher(m);
@@ -653,7 +654,7 @@ export function buildModeShiftStructure(
         if (!refD) return;
         const chk = m.key.startsWith('sh:') && (schedule.deptSelections[refD.id] || []).includes(m.key.slice(3));
         const rawAsg = eff.filter(
-          (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state).key === m.key
+          (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state, schedule).key === m.key
         );
         const asg = compact ? dedupeAssignmentsByTech([{ deptName: bg.building, asgs: rawAsg }]) : rawAsg;
         if (chk || asg.length) {
@@ -691,10 +692,10 @@ export function buildModeShiftStructure(
           const byDeptItems = nonIndepDepts
             .map((d) => ({
               deptName: d.name,
-              asgs: eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state).key === m.key),
+              asgs: eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state, schedule).key === m.key),
             }))
             .filter((x) => x.asgs.length > 0);
-          const rawAny = eff.filter((a) => nonIndepIds.has(a.deptId) && getAssignmentShiftMeta(a, state).key === m.key);
+          const rawAny = eff.filter((a) => nonIndepIds.has(a.deptId) && getAssignmentShiftMeta(a, state, schedule).key === m.key);
           const deduped = dedupeAssignmentsByTech(
             byDeptItems.length ? byDeptItems : [{ deptName: bg.building, asgs: rawAny }]
           );
@@ -713,7 +714,7 @@ export function buildModeShiftStructure(
 
         indepDepts.forEach((d) => {
           const chk = m.key.startsWith('sh:') && (schedule.deptSelections[d.id] || []).includes(m.key.slice(3));
-          const asg = eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state).key === m.key);
+          const asg = eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state, schedule).key === m.key);
           if (!chk && !asg.length) return;
           const deduped = dedupeAssignmentsByTech([{ deptName: d.name, asgs: asg }]);
           compactDeptBlocks.push({
@@ -737,7 +738,7 @@ export function buildModeShiftStructure(
       const deptEntries: { dept: Department; assigned: EffectiveAssignment[]; sig: string }[] = [];
       bg.depts.forEach((d) => {
         const chk = m.key.startsWith('sh:') && (schedule.deptSelections[d.id] || []).includes(m.key.slice(3));
-        const asg = eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state).key === m.key);
+        const asg = eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state, schedule).key === m.key);
         if (!chk && !asg.length) return;
         const sig = !asg.length ? 'EMPTY' : 'TECHS:' + [...new Set(asg.map((a) => a.techUid))].sort().join(',');
         deptEntries.push({ dept: d, assigned: asg, sig });
@@ -818,7 +819,7 @@ export function buildMatrixRowRuns(
           ? refD.compactDeptIds.some((did) => (schedule.deptSelections[did] || []).includes(meta.key.slice(3)))
           : (schedule.deptSelections[refD.id] || []).includes(meta.key.slice(3)));
       const rawAsgs = effective.filter(
-        (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state).key === meta.key
+        (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state, schedule).key === meta.key
       );
       const asgs = refD.isCompactCombined ? mergeRunAssignments([{ deptName: refD.name, asgs: rawAsgs }]) : rawAsgs;
       const sig = !chk && !asgs.length ? 'INACTIVE' : !asgs.length ? 'EMPTY' : 'TECHS:' + [...new Set(asgs.map((a) => a.techUid))].sort().join(',');
@@ -833,7 +834,7 @@ export function buildMatrixRowRuns(
       const chk =
         meta.key.startsWith('sh:') &&
         targetIds.some((did) => (schedule.deptSelections[did] || []).includes(meta.key.slice(3)));
-      const asgs = effective.filter((a) => targetSet.has(a.deptId) && getAssignmentShiftMeta(a, state).key === meta.key);
+      const asgs = effective.filter((a) => targetSet.has(a.deptId) && getAssignmentShiftMeta(a, state, schedule).key === meta.key);
       const sig = !chk && !asgs.length ? 'INACTIVE' : !asgs.length ? 'EMPTY' : 'TECHS:' + [...new Set(asgs.map((a) => a.techUid))].sort().join(',');
       return { dept: d, chk, asgs, sig };
     });
@@ -923,7 +924,7 @@ export function formatAssignmentTags(
     if (asg.isBackup && spanCount === 1) tags.push(asg.backupMode === 'move' ? 'Alih Tugas' : 'Backup');
     if (asg.isCrossBuilding && !isSwapped && !asg.isSpecial) tags.push(`Lintas (${tech?.homeBuilding || '-'})`);
     if (asg.logicalShiftGroup && asg.logicalShiftGroup !== 'nonshift') {
-      const shObj = asg.shiftId ? state.shifts.find((s) => s.id === asg.shiftId) : null;
+      const shObj = asg.shiftId ? findShiftForSchedule(asg.shiftId, schedule, state) : null;
       const actualGrp = (shObj?.shiftGroup || shObj?.name || '').toLowerCase().replace(/\s+/g, '');
       const labelNum = asg.logicalShiftGroup.replace('shift', 'Shift ');
       if (actualGrp !== asg.logicalShiftGroup) {
