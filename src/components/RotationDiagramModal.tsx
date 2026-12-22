@@ -37,6 +37,10 @@ interface DiagramNode {
   actualLabel: string;
   virtualLabel: string;
   logical: 'shift1' | 'shift2' | 'shift3' | 'nonshift' | 'leave' | 'other';
+  actualLogical: 'shift1' | 'shift2' | 'shift3' | 'nonshift' | 'leave' | 'other';
+  virtualLogical: 'shift1' | 'shift2' | 'shift3' | 'nonshift' | 'leave' | 'other';
+  hasOverrideDiff: boolean;
+  diffReason: 'override' | 'swap' | 'fallback' | null;
   deptsSummary: string;
 }
 
@@ -46,6 +50,10 @@ interface BuildingDiagramData {
   nodes: DiagramNode[];
   fixedAndLeaderNotes: string[];
   chainSummary: string;
+  hasOverrideOrSwap: boolean;
+  hasCanonicalOverride: boolean;
+  hasSwap: boolean;
+  hasFallbackDiff: boolean;
 }
 
 function getLogicalAccent(logical: DiagramNode['logical']): {
@@ -81,10 +89,26 @@ function ringOrderScore(logical: string, rank: number): number {
   return base + rank;
 }
 
+function compactSvgShiftTime(label: string): string {
+  return String(label || '').replace(/\s*-\s*/g, '-').trim();
+}
+
+function inferLogicalFromShiftObj(
+  sh: ReturnType<typeof findShiftForSchedule>,
+  fallback: DiagramNode['logical'] = 'other'
+): DiagramNode['logical'] {
+  if (isShift3Obj(sh)) return 'shift3';
+  if (isShift2Obj(sh)) return 'shift2';
+  if (isShift1Obj(sh)) return 'shift1';
+  if (isNonShiftObj(sh)) return 'nonshift';
+  return fallback;
+}
+
 function buildBuildingDiagrams(
   state: AppState,
   week: number,
-  year: number
+  year: number,
+  shiftViewMode: SchemaShiftViewMode
 ): { hasSavedSchedule: boolean; diagrams: BuildingDiagramData[] } {
   const refSch: ScheduleRecord | null =
     state.history.find((h) => h.weekNumber === week && h.year === year) || null;
@@ -146,6 +170,10 @@ function buildBuildingDiagrams(
         nodes: [],
         fixedAndLeaderNotes,
         chainSummary: '-',
+        hasOverrideOrSwap: false,
+        hasCanonicalOverride: false,
+        hasSwap: false,
+        hasFallbackDiff: false,
       };
     }
 
@@ -155,36 +183,57 @@ function buildBuildingDiagrams(
       actualLabel: string;
       virtualLabel: string;
       logical: DiagramNode['logical'];
+      actualLogical: DiagramNode['logical'];
+      virtualLogical: DiagramNode['logical'];
+      hasOverrideDiff: boolean;
+      diffReason: 'override' | 'swap' | 'fallback' | null;
       deptsSummary: string;
     }
 
+    const useActualVisual = shiftViewMode === 'actual';
     const positioned: PositionedTech[] = [];
 
     if (refSch) {
       poolTechs.forEach((t, fallbackIdx) => {
         const sp = (refSch.specialAssignments || []).find((sa) => sa.techUid === t.uid);
+        const canon = refSch.canonicalRotation?.[t.uid];
         if (sp?.kind === 'leave') {
-          const canon = refSch.canonicalRotation?.[t.uid];
-          const lg = canon?.logicalShiftGroup || 'nonshift';
+          const virtLg = canon?.logicalShiftGroup || 'leave';
+          const virtRank = canon?.logicalSlotRank || 1;
+          const virtScore = canon ? ringOrderScore(virtLg, virtRank) : 950 + fallbackIdx;
+          const actScore = 950 + fallbackIdx;
           positioned.push({
             tech: t,
-            score: canon ? ringOrderScore(lg, canon.logicalSlotRank || 1) : 950 + fallbackIdx,
+            score: useActualVisual ? actScore : virtScore,
             actualLabel: `Cuti (${sp.leaveReason || 'Off'})`,
-            virtualLabel: canon ? formatLogicalSlotLabel(lg, canon.logicalSlotRank, canon.logicalSlotTotal) : 'Cuti / Off',
-            logical: 'leave',
+            virtualLabel: canon ? formatLogicalSlotLabel(virtLg, virtRank, canon.logicalSlotTotal) : 'Cuti / Off',
+            logical: useActualVisual ? 'leave' : virtLg,
+            actualLogical: 'leave',
+            virtualLogical: virtLg,
+            hasOverrideDiff: Boolean(canon),
+            diffReason: canon ? 'override' : null,
             deptsSummary: 'Off Kerja',
           });
           return;
         }
 
-        const asgs = refEff.filter((a) => a.techUid === t.uid);
+        const allTechAsgs = refEff.filter((a) => a.techUid === t.uid);
+        const localTechAsgs = allTechAsgs.filter((a) => a.buildingName === bg.building || bDeptIds.has(a.deptId));
+        const asgs = localTechAsgs.length > 0 ? localTechAsgs : allTechAsgs;
         if (!asgs.length) {
+          const virtLg = canon?.logicalShiftGroup || 'other';
+          const virtRank = canon?.logicalSlotRank || 1;
+          const virtScore = canon ? ringOrderScore(virtLg, virtRank) : 960 + fallbackIdx;
           positioned.push({
             tech: t,
-            score: 960 + fallbackIdx,
+            score: useActualVisual ? 960 + fallbackIdx : virtScore,
             actualLabel: 'Stand-by / Kosong',
-            virtualLabel: '-',
-            logical: 'other',
+            virtualLabel: canon ? formatLogicalSlotLabel(virtLg, virtRank, canon.logicalSlotTotal) : '-',
+            logical: useActualVisual ? 'other' : virtLg,
+            actualLogical: 'other',
+            virtualLogical: virtLg,
+            hasOverrideDiff: Boolean(canon),
+            diffReason: canon ? 'override' : null,
             deptsSummary: '-',
           });
           return;
@@ -197,7 +246,7 @@ function buildBuildingDiagrams(
             asgs.map((a) => {
               if (!a.shiftId) return a.manualShiftLabel || 'Khusus';
               const sh = findShiftForSchedule(a.shiftId, refSch, state);
-              return sh ? formatCompactShiftLabel(sh) : '-';
+              return sh ? compactSvgShiftTime(formatCompactShiftLabel(sh)) : '-';
             })
           ),
         ];
@@ -211,29 +260,75 @@ function buildBuildingDiagrams(
           ),
         ];
 
-        const canon = refSch.canonicalRotation?.[t.uid];
-        const logicalGroup =
+        const actualLogical: DiagramNode['logical'] = inferLogicalFromShiftObj(
+          primarySh,
+          primaryAsg.logicalShiftGroup || 'other'
+        );
+        const hasMatchingActualRank =
+          primaryAsg.logicalShiftGroup === actualLogical && primaryAsg.logicalSlotRank != null;
+        const actualRank = hasMatchingActualRank ? primaryAsg.logicalSlotRank! : 1;
+
+        const isSwapped = asgs.some((a) => Boolean(a.swappedTakenFromUid));
+        const basePreSwap =
+          !canon && isSwapped
+            ? refSch.baseAssignments.find(
+                (b) => b.techUid === t.uid && (b.buildingName === bg.building || bDeptIds.has(b.deptId))
+              ) || refSch.baseAssignments.find((b) => b.techUid === t.uid)
+            : undefined;
+        const basePreSwapSh = basePreSwap
+          ? findShiftForSchedule(basePreSwap.shiftId, refSch, state)
+          : undefined;
+
+        const virtualLogical: DiagramNode['logical'] =
           canon?.logicalShiftGroup ||
-          primaryAsg.logicalShiftGroup ||
-          (isShift3Obj(primarySh)
-            ? 'shift3'
-            : isShift2Obj(primarySh)
-              ? 'shift2'
-              : isShift1Obj(primarySh)
-                ? 'shift1'
-                : isNonShiftObj(primarySh)
-                  ? 'nonshift'
-                  : 'other');
-        const rank = canon?.logicalSlotRank ?? primaryAsg.logicalSlotRank ?? 1;
-        const total = canon?.logicalSlotTotal ?? primaryAsg.logicalSlotTotal ?? 1;
+          (basePreSwap
+            ? basePreSwap.logicalShiftGroup || inferLogicalFromShiftObj(basePreSwapSh, actualLogical)
+            : primaryAsg.logicalShiftGroup || actualLogical);
+        const virtualRank =
+          canon?.logicalSlotRank ??
+          (basePreSwap ? basePreSwap.logicalSlotRank ?? 1 : primaryAsg.logicalSlotRank ?? 1);
+        const virtualTotal =
+          canon?.logicalSlotTotal ??
+          (basePreSwap ? basePreSwap.logicalSlotTotal ?? 1 : primaryAsg.logicalSlotTotal ?? 1);
+
+        const isCanonDiff = Boolean(
+          canon &&
+            (canon.logicalShiftGroup !== actualLogical ||
+              (hasMatchingActualRank && (canon.logicalSlotRank || 1) !== actualRank))
+        );
+        const isFallbackDiff =
+          !isSwapped &&
+          !isCanonDiff &&
+          virtualLogical !== actualLogical &&
+          virtualLogical !== 'other' &&
+          actualLogical !== 'other';
+        const diffReason: DiagramNode['diffReason'] = isSwapped
+          ? 'swap'
+          : isCanonDiff
+            ? 'override'
+            : isFallbackDiff
+              ? 'fallback'
+              : null;
+        const hasOverrideDiff = diffReason !== null;
+
+        const actualScore =
+          actualLogical !== 'other' ? ringOrderScore(actualLogical, actualRank) : 900 + fallbackIdx;
+        const virtualScore =
+          virtualLogical !== 'other' ? ringOrderScore(virtualLogical, virtualRank) : 900 + fallbackIdx;
 
         positioned.push({
           tech: t,
-          score: logicalGroup !== 'other' ? ringOrderScore(logicalGroup, rank) : 900 + fallbackIdx,
+          score: useActualVisual ? actualScore : virtualScore,
           actualLabel: shLabels.join(', '),
           virtualLabel:
-            logicalGroup !== 'other' ? formatLogicalSlotLabel(logicalGroup, rank, total) : shLabels[0] || '-',
-          logical: logicalGroup,
+            virtualLogical !== 'other'
+              ? formatLogicalSlotLabel(virtualLogical, virtualRank, virtualTotal)
+              : shLabels[0] || '-',
+          logical: useActualVisual ? actualLogical : virtualLogical,
+          actualLogical,
+          virtualLogical,
+          hasOverrideDiff,
+          diffReason,
           deptsSummary: deptNames.join(', '),
         });
       });
@@ -312,6 +407,10 @@ function buildBuildingDiagrams(
           actualLabel: matchedShift ? `Est. ${matchedShift.shiftGroup || matchedShift.code}` : 'Belum tersimpan',
           virtualLabel: sl.label,
           logical: sl.logical,
+          actualLogical: sl.logical,
+          virtualLogical: sl.logical,
+          hasOverrideDiff: false,
+          diffReason: null,
           deptsSummary: 'Prediksi Minggu Berikutnya',
         });
       });
@@ -333,8 +432,17 @@ function buildBuildingDiagrams(
       actualLabel: x.actualLabel,
       virtualLabel: x.virtualLabel,
       logical: x.logical,
+      actualLogical: x.actualLogical,
+      virtualLogical: x.virtualLogical,
+      hasOverrideDiff: x.hasOverrideDiff,
+      diffReason: x.diffReason,
       deptsSummary: x.deptsSummary,
     }));
+
+    const hasOverrideOrSwap = rotated.some((x) => x.hasOverrideDiff);
+    const hasCanonicalOverride = rotated.some((x) => x.diffReason === 'override');
+    const hasSwap = rotated.some((x) => x.diffReason === 'swap');
+    const hasFallbackDiff = rotated.some((x) => x.diffReason === 'fallback');
 
     const chainSummary =
       nodes.length > 1
@@ -349,6 +457,10 @@ function buildBuildingDiagrams(
       nodes,
       fixedAndLeaderNotes,
       chainSummary,
+      hasOverrideOrSwap,
+      hasCanonicalOverride,
+      hasSwap,
+      hasFallbackDiff,
     };
   });
 
@@ -370,14 +482,14 @@ const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
 }) => {
   const { nodes, building } = diagram;
   const N = nodes.length;
-  const W_BOX = 460;
-  const H_BOX = 420;
+  const W_BOX = 500;
+  const H_BOX = 430;
   const cx = W_BOX / 2;
   const cy = H_BOX / 2;
 
-  const nodeW = N <= 3 ? 148 : N <= 5 ? 136 : 124;
+  const nodeW = N <= 4 ? 156 : N <= 5 ? 140 : 128;
   const nodeH = !showShift ? 40 : shiftViewMode === 'both' ? 68 : 54;
-  const radius = N === 1 ? 0 : N === 2 ? 105 : N <= 4 ? 124 : N <= 6 ? 132 : 140;
+  const radius = N === 1 ? 0 : N === 2 ? 108 : N <= 4 ? 136 : N <= 6 ? 146 : 154;
 
   const coords = nodes.map((_, i) => {
     if (N === 1) return { x: cx, y: cy + 28, theta: -Math.PI / 2 };
@@ -559,6 +671,22 @@ const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
             >
               #{i + 1} · {truncateSvgText(node.tech.empId, 10)}
             </text>
+            {node.diffReason && showShift && (
+              <text
+                x={x0 + nodeW - 8}
+                y={y0 + 13}
+                textAnchor="end"
+                fontSize="8"
+                fontWeight="700"
+                fill="#b45309"
+              >
+                {node.diffReason === 'swap'
+                  ? '⇄ Tukar'
+                  : node.diffReason === 'override'
+                    ? '* Override'
+                    : '* Beda'}
+              </text>
+            )}
             {/* Technician Name */}
             <text
               x={pos.x}
@@ -568,7 +696,7 @@ const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
               fontWeight="700"
               fill="#0f172a"
             >
-              {truncateSvgText(node.tech.name, N <= 3 ? 19 : 16)}
+              {truncateSvgText(node.tech.name, N <= 4 ? 20 : 16)}
             </text>
 
             {/* Optional Shift Display (Aktual / Virtual / Both) */}
@@ -577,11 +705,11 @@ const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
                 x={pos.x}
                 y={y0 + 47}
                 textAnchor="middle"
-                fontSize="9.5"
+                fontSize="9.2"
                 fontWeight="600"
                 fill={accent.badgeText}
               >
-                {truncateSvgText(node.actualLabel, 22)}
+                {truncateSvgText(node.actualLabel, 26)}
               </text>
             )}
             {showShift && shiftViewMode === 'virtual' && (
@@ -589,11 +717,11 @@ const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
                 x={pos.x}
                 y={y0 + 47}
                 textAnchor="middle"
-                fontSize="9.5"
+                fontSize="9.2"
                 fontWeight="700"
                 fill={accent.badgeText}
               >
-                {truncateSvgText(`Virtual: ${node.virtualLabel}`, 22)}
+                {truncateSvgText(`Virtual: ${node.virtualLabel}`, 26)}
               </text>
             )}
             {showShift && shiftViewMode === 'both' && (
@@ -602,21 +730,21 @@ const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
                   x={pos.x}
                   y={y0 + 47}
                   textAnchor="middle"
-                  fontSize="9"
+                  fontSize="8.6"
                   fontWeight="600"
-                  fill="#334155"
+                  fill={node.hasOverrideDiff ? '#b45309' : '#334155'}
                 >
-                  {truncateSvgText(`Aktual: ${node.actualLabel}`, 23)}
+                  {truncateSvgText(`Akt: ${node.actualLabel}`, 28)}
                 </text>
                 <text
                   x={pos.x}
                   y={y0 + 60}
                   textAnchor="middle"
-                  fontSize="9"
+                  fontSize="8.6"
                   fontWeight="700"
                   fill={accent.badgeText}
                 >
-                  {truncateSvgText(`Virtual: ${node.virtualLabel}`, 23)}
+                  {truncateSvgText(`Vir: ${node.virtualLabel}`, 28)}
                 </text>
               </>
             )}
@@ -655,9 +783,11 @@ export const RotationDiagramModal: React.FC<RotationDiagramModalProps> = ({
     [state.history, dashboardYear, initialYear]
   );
 
+  const effectiveViewMode: SchemaShiftViewMode = showShift ? shiftViewMode : 'virtual';
+
   const { hasSavedSchedule, diagrams } = useMemo(
-    () => buildBuildingDiagrams(state, nav.week, nav.year),
-    [state, nav.week, nav.year]
+    () => buildBuildingDiagrams(state, nav.week, nav.year, effectiveViewMode),
+    [state, nav.week, nav.year, effectiveViewMode]
   );
 
   const directionLabel = state.rotationDirection === 'backward' ? 'Mundur' : 'Maju';
@@ -837,6 +967,18 @@ export const RotationDiagramModal: React.FC<RotationDiagramModalProps> = ({
                       <span className="font-bold text-slate-900">Urutan Putaran:</span>{' '}
                       <span className="font-medium">{dg.chainSummary}</span>
                     </div>
+                    {dg.hasOverrideOrSwap && (() => {
+                      const reasons: string[] = [];
+                      if (dg.hasCanonicalOverride) reasons.push('override rotasi manual (Khusus Minggu Ini)');
+                      if (dg.hasSwap) reasons.push('Tukar Shift');
+                      if (dg.hasFallbackDiff) reasons.push('penyesuaian shift otomatis/fallback');
+                      const reasonText = reasons.join(' dan ');
+                      return (
+                        <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10.5px] font-medium text-amber-900">
+                          * Minggu ini memiliki {reasonText} sehingga posisi/shift Aktual berbeda dari basis rotasi Virtual yang dilanjutkan ke minggu berikutnya.
+                        </div>
+                      );
+                    })()}
                     {dg.fixedAndLeaderNotes.length > 0 && (
                       <div className="text-slate-500">
                         <span className="font-semibold text-slate-700">Non-Rotasi / Leader:</span>{' '}
