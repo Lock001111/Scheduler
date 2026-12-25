@@ -46,6 +46,7 @@ import {
 import { Modal } from './Modal';
 import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
+import { RotationChangeConfirmModal, type PendingConfirmedAction } from './RotationChangeConfirmModal';
 import { RotationDiagramModal } from './RotationDiagramModal';
 import {
   ExportPreviewModal,
@@ -156,6 +157,10 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   } | null>(null);
   const [exportPreviewType, setExportPreviewType] = useState<'excel' | 'image' | null>(null);
   const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    modal: PendingConfirmedAction;
+    after?: () => void;
+  } | null>(null);
 
   // Weekly custom shift builder form state
   const [editingCustomShiftId, setEditingCustomShiftId] = useState<string | null>(null);
@@ -540,19 +545,49 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
   const handleDeleteSpecial = (saId: string) => {
     const target = dashboard.specialAssignments.find((x) => x.id === saId);
-    const techNm = target ? state.technicians.find((x) => x.uid === target.techUid)?.name || '-' : '-';
+    if (!target) return;
+    const techNm = state.technicians.find((x) => x.uid === target.techUid)?.name || '-';
+    const kindLabel = target.kind === 'leave' ? 'Cuti/Izin' : 'Penugasan Khusus';
     const nextSpecials = dashboard.specialAssignments.filter((x) => x.id !== saId);
-    onUpdateDashboard({ ...dashboard, specialAssignments: nextSpecials });
     const nextRecurring = state.recurringSpecials.filter((x) => x.id !== saId);
     const nextLogs = state.specialLogs.map((l) => (l.saId === saId ? { ...l, status: 'Dihapus' as const } : l));
-    onSaveState(
-      appendActivityLog(
-        { ...state, recurringSpecials: nextRecurring, specialLogs: nextLogs },
-        'jadwal',
-        'Hapus Penugasan Khusus/Cuti',
-        `${techNm} · W#${dashboard.weekNumber}/${dashboard.year}`
-      )
-    );
+    const proposedState: AppState = {
+      ...state,
+      recurringSpecials: nextRecurring,
+      specialLogs: nextLogs,
+    };
+    const summaryLines: string[] = [
+      `Jenis: ${kindLabel} · Teknisi: ${techNm} · W#${dashboard.weekNumber}/${dashboard.year}`,
+    ];
+    const isRecurringItem = state.recurringSpecials.some((x) => x.id === saId);
+    if (isRecurringItem) {
+      summaryLines.push(`Catatan: Item berulang (${target.durationWeeks} minggu) ini akan dihapus dari daftar berulang.`);
+    }
+    if (target.note?.trim()) {
+      summaryLines.push(`Keterangan: ${target.note.trim()}`);
+    }
+
+    setPendingConfirm({
+      modal: {
+        title: `Hapus ${kindLabel}?`,
+        description: `Data ${kindLabel.toLowerCase()} untuk ${techNm} pada W#${dashboard.weekNumber}/${dashboard.year} akan dihapus dari draft jadwal ini.`,
+        confirmLabel: 'Ya, Hapus',
+        variant: 'danger',
+        currentState: state,
+        proposedState,
+        baseWeek: dashboard.weekNumber,
+        baseYear: dashboard.year,
+        showRotationPreview: false,
+        extraSummaryLines: summaryLines,
+        logCategory: 'jadwal',
+        logAction: 'Hapus Penugasan Khusus/Cuti',
+        logDetail: `${techNm} · W#${dashboard.weekNumber}/${dashboard.year}`,
+        successMessage: `${kindLabel} untuk ${techNm} berhasil dihapus.`,
+      },
+      after: () => {
+        onUpdateDashboard({ ...dashboard, specialAssignments: nextSpecials });
+      },
+    });
   };
 
   const finalizeScheduleSave = (rec: ScheduleRecord) => {
@@ -705,21 +740,58 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
   const handleCancelSwap = (swId: string) => {
     if (!activeSchedule) return;
+    const targetSwap = activeSchedule.swaps.find((s) => s.id === swId);
+    if (!targetSwap) return;
+    const participantNames = targetSwap.participants
+      .map((id) => state.technicians.find((t) => t.uid === id)?.name || '-')
+      .join(' ↔ ');
+    const participantSet = new Set(targetSwap.participants);
+    const focusBuildings = [
+      ...new Set([
+        ...targetSwap.participants
+          .map((id) => state.technicians.find((t) => t.uid === id)?.homeBuilding || '')
+          .filter(Boolean),
+        ...activeSchedule.baseAssignments
+          .filter((a) => participantSet.has(a.techUid))
+          .map((a) => a.buildingName || '')
+          .filter(Boolean),
+      ]),
+    ];
     const updatedSch: ScheduleRecord = {
       ...activeSchedule,
       swaps: activeSchedule.swaps.filter((s) => s.id !== swId),
     };
     const nextHistory = state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h));
     const nextSwapLogs = state.swapLogs.map((l) => (l.id === swId ? { ...l, status: 'Dibatalkan' as const } : l));
-    onSaveState(
-      appendActivityLog(
-        { ...state, history: nextHistory, swapLogs: nextSwapLogs },
-        'tukar_shift',
-        'Batalkan Tukar Shift',
-        `Membatalkan tukar shift pada W#${activeSchedule.weekNumber}/${activeSchedule.year}.`
-      )
-    );
-    onNotify('Tukar shift dibatalkan.', 'info');
+    const proposedState: AppState = {
+      ...state,
+      history: nextHistory,
+      swapLogs: nextSwapLogs,
+    };
+
+    setSwapModalOpen(false);
+    setPendingConfirm({
+      modal: {
+        title: 'Batalkan Tukar Shift?',
+        description: `Tukar shift (${participantNames}) pada W#${activeSchedule.weekNumber}/${activeSchedule.year} akan dibatalkan dan posisi shift dikembalikan seperti semula. Periksa perbandingan visual rotasi sebelum menerapkan.`,
+        confirmLabel: 'Ya, Batalkan Tukar Shift',
+        variant: 'danger',
+        currentState: state,
+        proposedState,
+        baseWeek: activeSchedule.weekNumber,
+        baseYear: activeSchedule.year,
+        focusBuildings: focusBuildings.length > 0 ? focusBuildings : undefined,
+        showRotationPreview: true,
+        extraSummaryLines: [
+          `Peserta tukar shift: ${participantNames}`,
+          ...(targetSwap.note ? [`Alasan sebelumnya: ${targetSwap.note}`] : []),
+        ],
+        logCategory: 'tukar_shift',
+        logAction: 'Batalkan Tukar Shift',
+        logDetail: `Membatalkan tukar shift (${participantNames}) pada W#${activeSchedule.weekNumber}/${activeSchedule.year}.`,
+        successMessage: 'Tukar shift dibatalkan.',
+      },
+    });
   };
 
   const handleSaveManualNotes = (generalNote: string, manualNotes: Record<string, string>) => {
@@ -1845,6 +1917,26 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             `Skema putaran rotasi W#${w}/${y} disimpan sebagai gambar PNG.`
           );
           onNotify(`Skema rotasi W#${w}/${y} disimpan sebagai gambar PNG.`, 'success');
+        }}
+      />
+
+      <RotationChangeConfirmModal
+        open={Boolean(pendingConfirm)}
+        action={pendingConfirm?.modal || null}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={(act) => {
+          const afterFn = pendingConfirm?.after;
+          setPendingConfirm(null);
+          onSaveState(
+            appendActivityLog(
+              act.proposedState,
+              act.logCategory,
+              act.logAction,
+              act.logDetail
+            )
+          );
+          afterFn?.();
+          onNotify(act.successMessage, 'info');
         }}
       />
     </div>

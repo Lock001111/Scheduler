@@ -38,7 +38,18 @@ import {
   priorityTierWeight,
 } from '../utils/scheduler';
 import { Modal } from './Modal';
+import {
+  RotationChangeConfirmModal,
+  type PendingConfirmedAction,
+} from './RotationChangeConfirmModal';
 import { RotationDiagramModal } from './RotationDiagramModal';
+import {
+  getOtherActiveRegularTechsInBuilding,
+  getTargetBuildingForTech,
+  stripTechFromUnsavedOverrides,
+  TechActivationRotationModal,
+  type PendingTechRotationAction,
+} from './TechActivationRotationModal';
 import { WeekNavigator } from './WeekNavigator';
 
 type SortDir = 'asc' | 'desc';
@@ -216,6 +227,8 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
   const [swapTechBUid, setSwapTechBUid] = useState('');
   const [swapIncludeHomeBuilding, setSwapIncludeHomeBuilding] = useState(true);
   const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
+  const [pendingRotAction, setPendingRotAction] = useState<PendingTechRotationAction | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmedAction | null>(null);
 
   const saveWithLog = (
     nextState: AppState,
@@ -424,7 +437,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
 
     const weekKey = `${rotNav.year}-${rotNav.week}`;
     const pendingOv = state.manualRotationOverrides?.[weekKey];
-    let detectedScope: 'this_week' | 'future' = 'this_week';
+    let detectedScope: 'this_week' | 'future' = 'future';
     const slotSelectedUids: string[] = slots.map((_, idx) => autoTechs[idx]?.uid || '');
 
     if (pendingOv) {
@@ -530,19 +543,38 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         if (Object.keys(filtered).length > 0) nextOverrides[weekKey] = filtered;
         else delete nextOverrides[weekKey];
       }
-      saveWithLog(
-        { ...state, history: nextHistory, manualRotationOverrides: nextOverrides },
-        'rotasi',
-        'Edit Urutan Rotasi Manual',
-        `${rotEditBuilding} W#${rotNav.week}/${rotNav.year} (${rotEditScope === 'this_week' ? 'Khusus minggu ini' : 'Dasar minggu berikutnya'})`
-      );
+      const proposedState: AppState = {
+        ...state,
+        history: nextHistory,
+        manualRotationOverrides: nextOverrides,
+      };
       setRotModalOpen(false);
-      onNotify(
-        rotEditScope === 'this_week'
-          ? `Urutan rotasi ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} diperbarui (khusus minggu ini).`
-          : `Urutan rotasi ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} diperbarui dan menjadi dasar minggu berikutnya.`,
-        'success'
-      );
+      setPendingConfirm({
+        title: 'Konfirmasi Perubahan Urutan Rotasi Manual',
+        description: `Terapkan urutan rotasi manual ${rotEditBuilding} untuk W#${rotNav.week}/${rotNav.year} (${
+          rotEditScope === 'this_week' ? 'Khusus Minggu Ini' : 'Terapkan untuk Kedepannya'
+        })?`,
+        confirmLabel: 'Ya, Terapkan Perubahan',
+        variant: 'primary',
+        currentState: state,
+        proposedState,
+        baseWeek: rotNav.week,
+        baseYear: rotNav.year,
+        focusBuildings: [rotEditBuilding],
+        showRotationPreview: true,
+        extraSummaryLines: [
+          rotEditScope === 'this_week'
+            ? 'Hanya mengubah minggu ini — minggu berikutnya otomatis melanjutkan urutan lama sebelum perubahan.'
+            : 'Menjadi acuan resmi sehingga minggu berikutnya berputar langsung dari urutan baru ini.',
+        ],
+        logCategory: 'rotasi',
+        logAction: 'Edit Urutan Rotasi Manual',
+        logDetail: `${rotEditBuilding} W#${rotNav.week}/${rotNav.year} (${rotEditScope === 'this_week' ? 'Khusus minggu ini' : 'Dasar minggu berikutnya'})`,
+        successMessage:
+          rotEditScope === 'this_week'
+            ? `Urutan rotasi ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} diperbarui (khusus minggu ini).`
+            : `Urutan rotasi ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} diperbarui dan menjadi dasar minggu berikutnya.`,
+      });
     } else {
       const nextOverrides = { ...(state.manualRotationOverrides || {}) };
       const existingWeek = { ...(nextOverrides[weekKey] || {}) };
@@ -561,19 +593,37 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         existingWeek[r.selectedTechUid] = entry;
       });
       nextOverrides[weekKey] = existingWeek;
-      saveWithLog(
-        { ...state, manualRotationOverrides: nextOverrides },
-        'rotasi',
-        'Simpan Override Rotasi Manual',
-        `${rotEditBuilding} W#${rotNav.week}/${rotNav.year} (${rotEditScope === 'this_week' ? 'Minggu ini' : 'Berlanjut'})`
-      );
+      const proposedState: AppState = {
+        ...state,
+        manualRotationOverrides: nextOverrides,
+      };
       setRotModalOpen(false);
-      onNotify(
-        rotEditScope === 'this_week'
-          ? `Override rotasi ${rotEditBuilding} untuk W#${rotNav.week}/${rotNav.year} disimpan (khusus minggu ini saat jadwal dibuat).`
-          : `Override rotasi ${rotEditBuilding} untuk W#${rotNav.week}/${rotNav.year} disimpan & diterapkan untuk minggu berikutnya.`,
-        'success'
-      );
+      setPendingConfirm({
+        title: 'Konfirmasi Override Rotasi Manual',
+        description: `Simpan urutan rotasi manual ${rotEditBuilding} untuk W#${rotNav.week}/${rotNav.year} (${
+          rotEditScope === 'this_week' ? 'Khusus Minggu Ini' : 'Terapkan untuk Kedepannya'
+        })?`,
+        confirmLabel: 'Ya, Simpan Override',
+        variant: 'primary',
+        currentState: state,
+        proposedState,
+        baseWeek: rotNav.week,
+        baseYear: rotNav.year,
+        focusBuildings: [rotEditBuilding],
+        showRotationPreview: true,
+        extraSummaryLines: [
+          rotEditScope === 'this_week'
+            ? 'Catatan: Opsi Khusus Minggu Ini hanya berlaku sementara untuk minggu ini dan minggu berikutnya kembali ke urutan lama.'
+            : 'Urutan baru akan dijadikan acuan resmi untuk W#' + rotNav.week + '/' + rotNav.year + ' dan minggu seterusnya.',
+        ],
+        logCategory: 'rotasi',
+        logAction: 'Simpan Override Rotasi Manual',
+        logDetail: `${rotEditBuilding} W#${rotNav.week}/${rotNav.year} (${rotEditScope === 'this_week' ? 'Minggu ini' : 'Berlanjut'})`,
+        successMessage:
+          rotEditScope === 'this_week'
+            ? `Override rotasi ${rotEditBuilding} untuk W#${rotNav.week}/${rotNav.year} disimpan (khusus minggu ini saat jadwal dibuat).`
+            : `Override rotasi ${rotEditBuilding} untuk W#${rotNav.week}/${rotNav.year} disimpan & diterapkan untuk minggu berikutnya.`,
+      });
     }
   };
 
@@ -599,7 +649,6 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
         )
       );
       if (canonEntries.length > 0) {
-        // Restore each canonical tech back onto the row holding that canonical slot
         const restoreMapping = rotEditRows
           .map((r) => {
             const matchCanon = canonEntries.find(
@@ -624,14 +673,28 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       }
     }
 
-    saveWithLog(
-      { ...state, history: nextHistory, manualRotationOverrides: nextOverrides },
-      'rotasi',
-      'Reset Urutan Rotasi Manual',
-      `${rotEditBuilding} W#${rotNav.week}/${rotNav.year}`
-    );
+    const proposedState: AppState = {
+      ...state,
+      history: nextHistory,
+      manualRotationOverrides: nextOverrides,
+    };
     setRotModalOpen(false);
-    onNotify(`Override rotasi manual ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} direset ke otomatis.`, 'info');
+    setPendingConfirm({
+      title: 'Konfirmasi Reset Override Rotasi',
+      description: `Reset override rotasi manual ${rotEditBuilding} pada W#${rotNav.week}/${rotNav.year} kembali ke urutan otomatis?`,
+      confirmLabel: 'Ya, Reset ke Otomatis',
+      variant: 'warning',
+      currentState: state,
+      proposedState,
+      baseWeek: rotNav.week,
+      baseYear: rotNav.year,
+      focusBuildings: [rotEditBuilding],
+      showRotationPreview: true,
+      logCategory: 'rotasi',
+      logAction: 'Reset Urutan Rotasi Manual',
+      logDetail: `${rotEditBuilding} W#${rotNav.week}/${rotNav.year}`,
+      successMessage: `Override rotasi manual ${rotEditBuilding} W#${rotNav.week}/${rotNav.year} direset ke otomatis.`,
+    });
   };
 
   /* --- TECH MODAL HANDLERS --- */
@@ -745,12 +808,99 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
     const nextTechs = editTech
       ? state.technicians.map((t) => (t.uid === editTech.uid ? payload : t))
       : [...state.technicians, payload];
-    saveWithLog(
-      { ...state, technicians: nextTechs, techLevels: nextTechLevels },
-      'master',
-      editTech ? 'Edit Data Teknisi' : 'Tambah Teknisi Baru',
-      `${payload.empId} · ${payload.name} (${payload.level}, mode ${payload.placementMode})`
-    );
+
+    const previewNextState: AppState = {
+      ...state,
+      technicians: nextTechs,
+      techLevels: nextTechLevels,
+    };
+    const logAction = editTech ? 'Edit Data Teknisi' : 'Tambah Teknisi Baru';
+    const logDetail = `${payload.empId} · ${payload.name} (${payload.level}, mode ${payload.placementMode})`;
+
+    const wasActive = editTech ? editTech.isActive !== false : false;
+    const nowActive = payload.isActive !== false;
+    const wasRegular = editTech ? editTech.placementMode === 'regular' : false;
+    const nowRegular = payload.placementMode === 'regular';
+    const changedBuilding = editTech ? editTech.homeBuilding !== payload.homeBuilding : false;
+
+    let triggerReason: PendingTechRotationAction['reason'] | null = null;
+    if (!editTech && nowActive && nowRegular) {
+      triggerReason = 'new_tech';
+    } else if (editTech && !wasActive && nowActive && nowRegular) {
+      triggerReason = 'activate';
+    } else if (editTech && wasActive && nowActive && !wasRegular && nowRegular) {
+      triggerReason = 'mode_to_regular';
+    } else if (editTech && wasActive && nowActive && wasRegular && nowRegular && changedBuilding) {
+      triggerReason = 'move_building';
+    }
+
+    if (triggerReason) {
+      const targetBuilding = getTargetBuildingForTech(previewNextState, payload);
+      const otherRegulars = getOtherActiveRegularTechsInBuilding(
+        previewNextState,
+        targetBuilding,
+        payload.uid
+      );
+      if (targetBuilding && otherRegulars.length > 0) {
+        setTechModalOpen(false);
+        setPendingRotAction({
+          reason: triggerReason,
+          tech: payload,
+          nextTechs,
+          nextTechLevels,
+          targetBuilding,
+          activityAction: logAction,
+          activityDetail: logDetail,
+          successMessage: 'Data teknisi disimpan.',
+        });
+        return;
+      }
+    }
+
+    const leavingRegular =
+      editTech &&
+      ((wasActive && !nowActive && wasRegular) || (wasActive && nowActive && wasRegular && !nowRegular));
+    const nextOverrides = leavingRegular
+      ? stripTechFromUnsavedOverrides(state, payload.uid)
+      : state.manualRotationOverrides;
+
+    const proposedState: AppState = {
+      ...state,
+      technicians: nextTechs,
+      techLevels: nextTechLevels,
+      manualRotationOverrides: nextOverrides,
+    };
+
+    if (leavingRegular && editTech) {
+      const oldBuilding = getTargetBuildingForTech(state, editTech);
+      setTechModalOpen(false);
+      setPendingConfirm({
+        title: !nowActive
+          ? 'Konfirmasi Nonaktifkan Teknisi'
+          : 'Konfirmasi Keluar dari Rotasi Reguler',
+        description: !nowActive
+          ? `Nonaktifkan teknisi ${payload.name} (${payload.empId})? Jumlah teknisi rotasi di ${oldBuilding || 'gedung'} akan berkurang dan susunan shift berikutnya ikut bergeser.`
+          : `Ubah mode ${payload.name} dari Reguler ke ${payload.placementMode}? Teknisi ini akan keluar dari lingkaran rotasi ${oldBuilding || 'gedung'}.`,
+        confirmLabel: !nowActive ? 'Ya, Nonaktifkan' : 'Ya, Simpan Perubahan',
+        variant: 'warning',
+        currentState: state,
+        proposedState,
+        baseWeek: techNav.week,
+        baseYear: techNav.year,
+        focusBuildings: oldBuilding ? [oldBuilding] : undefined,
+        showRotationPreview: true,
+        extraSummaryLines: [
+          'Sisa override rotasi manual untuk teknisi ini pada minggu yang belum tersimpan akan dibersihkan otomatis.',
+        ],
+        logCategory: 'master',
+        logAction,
+        logDetail,
+        successMessage: 'Data teknisi disimpan.',
+      });
+      return;
+    }
+
+    saveWithLog(proposedState, 'master', logAction, logDetail);
     setTechModalOpen(false);
     onNotify('Data teknisi disimpan.', 'success');
   };
@@ -839,14 +989,44 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
       return t;
     });
 
-    saveWithLog(
-      { ...state, technicians: nextTechs },
-      'master',
-      'Tukar Mode & Penempatan Teknisi',
-      `${tA.name} ↔ ${tB.name}${swapIncludeHomeBuilding ? ' (termasuk Gedung Utama)' : ''}`
+    const cleanedA = stripTechFromUnsavedOverrides(state, tA.uid);
+    const cleanedAB = stripTechFromUnsavedOverrides(
+      { ...state, manualRotationOverrides: cleanedA },
+      tB.uid
     );
+    const affectedBuildings = [
+      ...new Set(
+        [tA.homeBuilding, tB.homeBuilding].filter((b) => b && b !== 'ALL')
+      ),
+    ];
+    const proposedState: AppState = {
+      ...state,
+      technicians: nextTechs,
+      manualRotationOverrides: cleanedAB,
+    };
+
     setSwapTechModalOpen(false);
-    onNotify(`Mode & penempatan ${tA.name} ↔ ${tB.name} berhasil ditukar.`, 'success');
+    setPendingConfirm({
+      title: 'Konfirmasi Tukar Mode & Penempatan',
+      description: `Tukar mode & penempatan antara ${tA.name} ↔ ${tB.name}${
+        swapIncludeHomeBuilding ? ' (termasuk Gedung Utama)' : ''
+      }?`,
+      confirmLabel: 'Ya, Tukar Sekarang',
+      variant: 'warning',
+      currentState: state,
+      proposedState,
+      baseWeek: techNav.week,
+      baseYear: techNav.year,
+      focusBuildings: affectedBuildings.length > 0 ? affectedBuildings : undefined,
+      showRotationPreview: true,
+      extraSummaryLines: [
+        'Sisa override rotasi manual kedua teknisi pada minggu yang belum tersimpan akan dibersihkan otomatis agar tidak bentrok dengan penempatan baru.',
+      ],
+      logCategory: 'master',
+      logAction: 'Tukar Mode & Penempatan Teknisi',
+      logDetail: `${tA.name} ↔ ${tB.name}${swapIncludeHomeBuilding ? ' (termasuk Gedung Utama)' : ''}`,
+      successMessage: `Mode & penempatan ${tA.name} ↔ ${tB.name} berhasil ditukar.`,
+    });
   };
 
   /* --- DEPT HANDLERS --- */
@@ -901,12 +1081,39 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             }
           : d
       );
-      saveWithLog(
-        { ...state, departments: nextDepts, buildingSettings: nextBs },
-        'master',
-        'Edit Bagian Produksi',
-        `${bName} · ${dName.trim()}`
-      );
+      const proposedState: AppState = {
+        ...state,
+        departments: nextDepts,
+        buildingSettings: nextBs,
+      };
+      const rotationFieldChanged =
+        editDept.building !== bName ||
+        (editDept.isActive !== false) !== dActive ||
+        Boolean(editDept.isFixedNoRotation) !== dFixed ||
+        editDept.priorityTier !== dTier ||
+        Boolean(editDept.isIndependentTech) !== dIndependent;
+      if (rotationFieldChanged) {
+        const focusBuildings = [...new Set([editDept.building, bName].filter(Boolean))];
+        setDeptModalOpen(false);
+        setPendingConfirm({
+          title: 'Konfirmasi Perubahan Bagian Produksi',
+          description: `Simpan perubahan aturan bagian ${dName.trim()} (${bName})? Perubahan ini dapat memengaruhi pembagian shift dan susunan rotasi.`,
+          confirmLabel: 'Ya, Simpan Perubahan',
+          variant: 'warning',
+          currentState: state,
+          proposedState,
+          baseWeek: deptNav.week,
+          baseYear: deptNav.year,
+          focusBuildings,
+          showRotationPreview: true,
+          logCategory: 'master',
+          logAction: 'Edit Bagian Produksi',
+          logDetail: `${bName} · ${dName.trim()}`,
+          successMessage: 'Data bagian disimpan.',
+        });
+        return;
+      }
+      saveWithLog(proposedState, 'master', 'Edit Bagian Produksi', `${bName} · ${dName.trim()}`);
     } else {
       const nid = uid('dept');
       const nextDepts: Department[] = [
@@ -1285,13 +1492,26 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                   value={state.rotationDirection}
                   onChange={(e) => {
                     const dir = e.target.value as RotationDirection;
-                    saveWithLog(
-                      { ...state, rotationDirection: dir },
-                      'rotasi',
-                      'Ubah Arah Rotasi',
-                      `Arah rotasi diubah ke ${dir === 'forward' ? 'Maju' : 'Mundur'}.`
-                    );
-                    onNotify(`Arah rotasi diubah ke ${dir === 'forward' ? 'Maju' : 'Mundur'}.`, 'success');
+                    if (dir === state.rotationDirection) return;
+                    const label = dir === 'forward' ? 'Maju' : 'Mundur';
+                    setPendingConfirm({
+                      title: 'Konfirmasi Ubah Arah Rotasi',
+                      description: `Ubah arah rotasi seluruh gedung menjadi Mode ${label}? Urutan perputaran shift semua teknisi akan dibalik.`,
+                      confirmLabel: `Ya, Ubah ke Mode ${label}`,
+                      variant: 'warning',
+                      currentState: state,
+                      proposedState: { ...state, rotationDirection: dir },
+                      baseWeek: rotNav.week,
+                      baseYear: rotNav.year,
+                      showRotationPreview: true,
+                      extraSummaryLines: [
+                        'Perubahan arah berlaku untuk seluruh gedung aktif pada jadwal yang belum tersimpan.',
+                      ],
+                      logCategory: 'rotasi',
+                      logAction: 'Ubah Arah Rotasi',
+                      logDetail: `Arah rotasi diubah ke ${label}.`,
+                      successMessage: `Arah rotasi diubah ke ${label}.`,
+                    });
                   }}
                   className="w-full sm:w-auto max-w-full sm:max-w-md rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold"
                 >
@@ -1800,13 +2020,71 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                             type="checkbox"
                             checked={act}
                             onChange={(e) => {
+                              const nextActive = e.target.checked;
+                              const updatedTech = { ...t, isActive: nextActive };
                               const nextTechs = state.technicians.map((x) =>
-                                x.uid === t.uid ? { ...x, isActive: e.target.checked } : x
+                                x.uid === t.uid ? updatedTech : x
                               );
+                              if (!act && nextActive && t.placementMode === 'regular') {
+                                const previewNextState: AppState = { ...state, technicians: nextTechs };
+                                const targetBuilding = getTargetBuildingForTech(previewNextState, updatedTech);
+                                const otherRegulars = getOtherActiveRegularTechsInBuilding(
+                                  previewNextState,
+                                  targetBuilding,
+                                  t.uid
+                                );
+                                if (targetBuilding && otherRegulars.length > 0) {
+                                  setPendingRotAction({
+                                    reason: 'activate',
+                                    tech: updatedTech,
+                                    nextTechs,
+                                    targetBuilding,
+                                    activityAction: 'Aktifkan Teknisi',
+                                    activityDetail: `${t.empId} · ${t.name}`,
+                                    successMessage: `Teknisi ${t.name} diaktifkan.`,
+                                  });
+                                  return;
+                                }
+                              }
+                              const nextOverrides = !nextActive
+                                ? stripTechFromUnsavedOverrides(state, t.uid)
+                                : state.manualRotationOverrides;
+                              const proposedState: AppState = {
+                                ...state,
+                                technicians: nextTechs,
+                                manualRotationOverrides: nextOverrides,
+                              };
+                              if (!nextActive) {
+                                const oldBuilding = getTargetBuildingForTech(state, t);
+                                setPendingConfirm({
+                                  title: 'Konfirmasi Nonaktifkan Teknisi',
+                                  description: `Nonaktifkan teknisi ${t.name} (${t.empId})?${
+                                    t.placementMode === 'regular'
+                                      ? ` Teknisi ini akan keluar dari rotasi ${oldBuilding || 'gedung'} sehingga posisi shift teknisi lain ikut bergeser.`
+                                      : ''
+                                  }`,
+                                  confirmLabel: 'Ya, Nonaktifkan',
+                                  variant: 'warning',
+                                  currentState: state,
+                                  proposedState,
+                                  baseWeek: techNav.week,
+                                  baseYear: techNav.year,
+                                  focusBuildings: oldBuilding ? [oldBuilding] : undefined,
+                                  showRotationPreview: t.placementMode === 'regular',
+                                  extraSummaryLines: [
+                                    'Sisa override rotasi manual teknisi ini pada minggu yang belum tersimpan akan dibersihkan otomatis.',
+                                  ],
+                                  logCategory: 'master',
+                                  logAction: 'Nonaktifkan Teknisi',
+                                  logDetail: `${t.empId} · ${t.name}`,
+                                  successMessage: `Teknisi ${t.name} dinonaktifkan.`,
+                                });
+                                return;
+                              }
                               saveWithLog(
-                                { ...state, technicians: nextTechs },
+                                proposedState,
                                 'master',
-                                e.target.checked ? 'Aktifkan Teknisi' : 'Nonaktifkan Teknisi',
+                                'Aktifkan Teknisi',
                                 `${t.empId} · ${t.name}`
                               );
                             }}
@@ -1880,17 +2158,34 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              saveWithLog(
-                                {
-                                  ...state,
-                                  technicians: state.technicians.filter((x) => x.uid !== t.uid),
-                                },
-                                'master',
-                                'Hapus Teknisi',
-                                `${t.empId} · ${t.name}`
-                              )
-                            }
+                            onClick={() => {
+                              const proposedState: AppState = {
+                                ...state,
+                                technicians: state.technicians.filter((x) => x.uid !== t.uid),
+                                manualRotationOverrides: stripTechFromUnsavedOverrides(state, t.uid),
+                              };
+                              const oldBuilding = getTargetBuildingForTech(state, t);
+                              setPendingConfirm({
+                                title: 'Konfirmasi Hapus Teknisi',
+                                description: `Hapus permanen data teknisi ${t.name} (${t.empId}) dari Master Teknisi?`,
+                                confirmLabel: 'Ya, Hapus Teknisi',
+                                variant: 'danger',
+                                currentState: state,
+                                proposedState,
+                                baseWeek: techNav.week,
+                                baseYear: techNav.year,
+                                focusBuildings: oldBuilding ? [oldBuilding] : undefined,
+                                showRotationPreview: t.isActive !== false && t.placementMode === 'regular',
+                                extraSummaryLines: [
+                                  'Histori jadwal lama tetap tersimpan, namun teknisi tidak akan ikut jadwal berikutnya.',
+                                  'Override rotasi manual teknisi ini pada minggu yang belum tersimpan akan dihapus otomatis.',
+                                ],
+                                logCategory: 'master',
+                                logAction: 'Hapus Teknisi',
+                                logDetail: `${t.empId} · ${t.name}`,
+                                successMessage: `Teknisi ${t.name} dihapus.`,
+                              });
+                            }}
                             className="rounded p-1.5 text-red-600 hover:bg-red-50"
                             title="Hapus"
                             aria-label="Hapus"
@@ -2004,20 +2299,31 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                             <td className="border border-slate-200 px-3 py-2 text-center">
                               <select
                                 value={bPriority}
-                                onChange={(e) =>
-                                  saveWithLog(
-                                    {
+                                onChange={(e) => {
+                                  const nextTier = e.target.value as PriorityTier;
+                                  setPendingConfirm({
+                                    title: 'Konfirmasi Ubah Prioritas Gedung',
+                                    description: `Ubah prioritas gedung ${building} menjadi "${nextTier}"?`,
+                                    confirmLabel: 'Ya, Ubah Prioritas',
+                                    variant: 'warning',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       buildingSettings: {
                                         ...state.buildingSettings,
-                                        [building]: { ...bs, priorityTier: e.target.value as PriorityTier },
+                                        [building]: { ...bs, priorityTier: nextTier },
                                       },
                                     },
-                                    'master',
-                                    'Ubah Prioritas Gedung',
-                                    `${building} → ${e.target.value}`
-                                  )
-                                }
+                                    baseWeek: bldgNav.week,
+                                    baseYear: bldgNav.year,
+                                    focusBuildings: [building],
+                                    showRotationPreview: true,
+                                    logCategory: 'master',
+                                    logAction: 'Ubah Prioritas Gedung',
+                                    logDetail: `${building} → ${nextTier}`,
+                                    successMessage: `Prioritas ${building} diperbarui.`,
+                                  });
+                                }}
                                 className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
                               >
                                 <option value="critical">Kritis</option>
@@ -2029,20 +2335,31 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <input
                                 type="checkbox"
                                 checked={bs.isActive !== false}
-                                onChange={(e) =>
-                                  saveWithLog(
-                                    {
+                                onChange={(e) => {
+                                  const nextAct = e.target.checked;
+                                  setPendingConfirm({
+                                    title: nextAct ? 'Konfirmasi Aktifkan Gedung' : 'Konfirmasi Nonaktifkan Gedung',
+                                    description: `${nextAct ? 'Aktifkan' : 'Nonaktifkan'} gedung ${building}? Status aktif memengaruhi keikutsertaan gedung dalam rotasi dan penyusunan jadwal.`,
+                                    confirmLabel: nextAct ? 'Ya, Aktifkan Gedung' : 'Ya, Nonaktifkan Gedung',
+                                    variant: 'warning',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       buildingSettings: {
                                         ...state.buildingSettings,
-                                        [building]: { ...bs, isActive: e.target.checked },
+                                        [building]: { ...bs, isActive: nextAct },
                                       },
                                     },
-                                    'master',
-                                    e.target.checked ? 'Aktifkan Gedung' : 'Nonaktifkan Gedung',
-                                    building
-                                  )
-                                }
+                                    baseWeek: bldgNav.week,
+                                    baseYear: bldgNav.year,
+                                    focusBuildings: [building],
+                                    showRotationPreview: true,
+                                    logCategory: 'master',
+                                    logAction: nextAct ? 'Aktifkan Gedung' : 'Nonaktifkan Gedung',
+                                    logDetail: building,
+                                    successMessage: `Gedung ${building} ${nextAct ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                                  });
+                                }}
                                 className="h-4 w-4 accent-emerald-600"
                               />
                             </td>
@@ -2050,20 +2367,31 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <input
                                 type="checkbox"
                                 checked={bs.mergeSchedule}
-                                onChange={(e) =>
-                                  saveWithLog(
-                                    {
+                                onChange={(e) => {
+                                  const nextMerge = e.target.checked;
+                                  setPendingConfirm({
+                                    title: 'Konfirmasi Ubah Gabung Jadwal Gedung',
+                                    description: `Ubah mode tampilan gedung ${building} menjadi "${nextMerge ? 'Gabung 1 Kolom' : 'Pisah Per Bagian'}"?`,
+                                    confirmLabel: 'Ya, Terapkan',
+                                    variant: 'warning',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       buildingSettings: {
                                         ...state.buildingSettings,
-                                        [building]: { ...bs, mergeSchedule: e.target.checked },
+                                        [building]: { ...bs, mergeSchedule: nextMerge },
                                       },
                                     },
-                                    'master',
-                                    'Ubah Gabung Jadwal Gedung',
-                                    `${building} (${e.target.checked ? 'Gabung 1 Kolom' : 'Pisah Per Bagian'})`
-                                  )
-                                }
+                                    baseWeek: bldgNav.week,
+                                    baseYear: bldgNav.year,
+                                    focusBuildings: [building],
+                                    showRotationPreview: true,
+                                    logCategory: 'master',
+                                    logAction: 'Ubah Gabung Jadwal Gedung',
+                                    logDetail: `${building} (${nextMerge ? 'Gabung 1 Kolom' : 'Pisah Per Bagian'})`,
+                                    successMessage: `Mode gabung jadwal ${building} diperbarui.`,
+                                  });
+                                }}
                                 className="h-4 w-4 accent-blue-700"
                               />
                             </td>
@@ -2075,18 +2403,28 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 value={bs.minTech === null ? '' : bs.minTech}
                                 onChange={(e) => {
                                   const v = e.target.value === '' ? null : Math.max(1, parseInt(e.target.value, 10) || 1);
-                                  saveWithLog(
-                                    {
+                                  setPendingConfirm({
+                                    title: 'Konfirmasi Ubah Minimal Teknisi/Shift',
+                                    description: `Ubah kuota minimal teknisi per shift di ${building} menjadi ${v ?? 'Default (1)'}? Perubahan ini dapat menambah atau mengurangi slot Shift 1/2/3 dalam lingkaran rotasi.`,
+                                    confirmLabel: 'Ya, Ubah Kuota',
+                                    variant: 'warning',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       buildingSettings: {
                                         ...state.buildingSettings,
                                         [building]: { ...bs, minTech: v, maxTech: null },
                                       },
                                     },
-                                    'master',
-                                    'Ubah Minimal Teknisi Gedung',
-                                    `${building} → ${v ?? 'Default'}`
-                                  );
+                                    baseWeek: bldgNav.week,
+                                    baseYear: bldgNav.year,
+                                    focusBuildings: [building],
+                                    showRotationPreview: true,
+                                    logCategory: 'master',
+                                    logAction: 'Ubah Minimal Teknisi Gedung',
+                                    logDetail: `${building} → ${v ?? 'Default'}`,
+                                    successMessage: `Minimal teknisi/shift ${building} diperbarui.`,
+                                  });
                                 }}
                                 className="w-16 rounded border border-slate-300 px-2 py-1 text-center font-mono-data"
                               />
@@ -2196,19 +2534,30 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <input
                                 type="checkbox"
                                 checked={d.isActive !== false}
-                                onChange={(e) =>
-                                  saveWithLog(
-                                    {
+                                onChange={(e) => {
+                                  const nextAct = e.target.checked;
+                                  setPendingConfirm({
+                                    title: nextAct ? 'Konfirmasi Aktifkan Bagian' : 'Konfirmasi Nonaktifkan Bagian',
+                                    description: `${nextAct ? 'Aktifkan' : 'Nonaktifkan'} bagian produksi ${d.name} (${d.building})?`,
+                                    confirmLabel: nextAct ? 'Ya, Aktifkan' : 'Ya, Nonaktifkan',
+                                    variant: 'warning',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       departments: state.departments.map((x) =>
-                                        x.id === d.id ? { ...x, isActive: e.target.checked } : x
+                                        x.id === d.id ? { ...x, isActive: nextAct } : x
                                       ),
                                     },
-                                    'master',
-                                    e.target.checked ? 'Aktifkan Bagian' : 'Nonaktifkan Bagian',
-                                    `${d.building} · ${d.name}`
-                                  )
-                                }
+                                    baseWeek: deptNav.week,
+                                    baseYear: deptNav.year,
+                                    focusBuildings: [d.building],
+                                    showRotationPreview: true,
+                                    logCategory: 'master',
+                                    logAction: nextAct ? 'Aktifkan Bagian' : 'Nonaktifkan Bagian',
+                                    logDetail: `${d.building} · ${d.name}`,
+                                    successMessage: `Bagian ${d.name} ${nextAct ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                                  });
+                                }}
                                 className="h-4 w-4 accent-emerald-600"
                               />
                             </td>
@@ -2217,19 +2566,30 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                             <td className="border border-slate-200 px-3 py-2">
                               <select
                                 value={d.priorityTier}
-                                onChange={(e) =>
-                                  saveWithLog(
-                                    {
+                                onChange={(e) => {
+                                  const nextTier = e.target.value as PriorityTier;
+                                  setPendingConfirm({
+                                    title: 'Konfirmasi Ubah Prioritas Bagian',
+                                    description: `Ubah prioritas bagian ${d.name} (${d.building}) menjadi "${nextTier}"?`,
+                                    confirmLabel: 'Ya, Ubah Prioritas',
+                                    variant: 'warning',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       departments: state.departments.map((x) =>
-                                        x.id === d.id ? { ...x, priorityTier: e.target.value as PriorityTier } : x
+                                        x.id === d.id ? { ...x, priorityTier: nextTier } : x
                                       ),
                                     },
-                                    'master',
-                                    'Ubah Prioritas Bagian',
-                                    `${d.building} · ${d.name} → ${e.target.value}`
-                                  )
-                                }
+                                    baseWeek: deptNav.week,
+                                    baseYear: deptNav.year,
+                                    focusBuildings: [d.building],
+                                    showRotationPreview: true,
+                                    logCategory: 'master',
+                                    logAction: 'Ubah Prioritas Bagian',
+                                    logDetail: `${d.building} · ${d.name} → ${nextTier}`,
+                                    successMessage: `Prioritas bagian ${d.name} diperbarui.`,
+                                  });
+                                }}
                                 className={`rounded border px-2 py-1 text-xs font-semibold ${
                                   d.priorityTier === 'critical'
                                     ? 'border-amber-400 bg-amber-50 text-amber-900'
@@ -2247,19 +2607,30 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <input
                                 type="checkbox"
                                 checked={d.isFixedNoRotation}
-                                onChange={(e) =>
-                                  saveWithLog(
-                                    {
+                                onChange={(e) => {
+                                  const nextFixed = e.target.checked;
+                                  setPendingConfirm({
+                                    title: 'Konfirmasi Ubah Fix Non-Rotasi',
+                                    description: `Ubah status "Fix Non-Rotasi" pada bagian ${d.name} (${d.building}) menjadi ${nextFixed ? 'Ya' : 'Tidak'}?`,
+                                    confirmLabel: 'Ya, Terapkan',
+                                    variant: 'warning',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       departments: state.departments.map((x) =>
-                                        x.id === d.id ? { ...x, isFixedNoRotation: e.target.checked } : x
+                                        x.id === d.id ? { ...x, isFixedNoRotation: nextFixed } : x
                                       ),
                                     },
-                                    'master',
-                                    'Ubah Fix Non-Rotasi Bagian',
-                                    `${d.building} · ${d.name} (${e.target.checked ? 'Ya' : 'Tidak'})`
-                                  )
-                                }
+                                    baseWeek: deptNav.week,
+                                    baseYear: deptNav.year,
+                                    focusBuildings: [d.building],
+                                    showRotationPreview: true,
+                                    logCategory: 'master',
+                                    logAction: 'Ubah Fix Non-Rotasi Bagian',
+                                    logDetail: `${d.building} · ${d.name} (${nextFixed ? 'Ya' : 'Tidak'})`,
+                                    successMessage: `Status Fix Non-Rotasi ${d.name} diperbarui.`,
+                                  });
+                                }}
                                 className="h-4 w-4 accent-violet-700"
                               />
                             </td>
@@ -2268,19 +2639,30 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 <input
                                   type="checkbox"
                                   checked={Boolean(d.isIndependentTech)}
-                                  onChange={(e) =>
-                                    saveWithLog(
-                                      {
+                                  onChange={(e) => {
+                                    const nextIndep = e.target.checked;
+                                    setPendingConfirm({
+                                      title: 'Konfirmasi Ubah Status Independen',
+                                      description: `Ubah bagian ${d.name} (${d.building}) menjadi "${nextIndep ? 'Khusus (Non-Rangkap)' : 'Bisa Rangkap'}"? Ini memengaruhi jumlah slot Shift 1 di ${d.building}.`,
+                                      confirmLabel: 'Ya, Terapkan',
+                                      variant: 'warning',
+                                      currentState: state,
+                                      proposedState: {
                                         ...state,
                                         departments: state.departments.map((x) =>
-                                          x.id === d.id ? { ...x, isIndependentTech: e.target.checked } : x
+                                          x.id === d.id ? { ...x, isIndependentTech: nextIndep } : x
                                         ),
                                       },
-                                      'master',
-                                      'Ubah Status Independen Bagian',
-                                      `${d.building} · ${d.name} (${e.target.checked ? 'Khusus' : 'Bisa Rangkap'})`
-                                    )
-                                  }
+                                      baseWeek: deptNav.week,
+                                      baseYear: deptNav.year,
+                                      focusBuildings: [d.building],
+                                      showRotationPreview: true,
+                                      logCategory: 'master',
+                                      logAction: 'Ubah Status Independen Bagian',
+                                      logDetail: `${d.building} · ${d.name} (${nextIndep ? 'Khusus' : 'Bisa Rangkap'})`,
+                                      successMessage: `Status independen bagian ${d.name} diperbarui.`,
+                                    });
+                                  }}
                                   className="h-4 w-4 accent-blue-700"
                                 />
                                 <span className="text-[11px] font-semibold text-slate-600">
@@ -2308,15 +2690,25 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                     onNotify('Kosongkan dulu penempatan teknisi di bagian ini.', 'error');
                                     return;
                                   }
-                                  saveWithLog(
-                                    {
+                                  setPendingConfirm({
+                                    title: 'Konfirmasi Hapus Bagian Produksi',
+                                    description: `Hapus permanen bagian produksi ${d.name} (${d.building})?`,
+                                    confirmLabel: 'Ya, Hapus Bagian',
+                                    variant: 'danger',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       departments: state.departments.filter((x) => x.id !== d.id),
                                     },
-                                    'master',
-                                    'Hapus Bagian Produksi',
-                                    `${d.building} · ${d.name}`
-                                  );
+                                    baseWeek: deptNav.week,
+                                    baseYear: deptNav.year,
+                                    focusBuildings: [d.building],
+                                    showRotationPreview: d.isActive !== false,
+                                    logCategory: 'master',
+                                    logAction: 'Hapus Bagian Produksi',
+                                    logDetail: `${d.building} · ${d.name}`,
+                                    successMessage: `Bagian ${d.name} dihapus.`,
+                                  });
                                 }}
                                 className="rounded p-1.5 text-red-600 hover:bg-red-50"
                                 title="Hapus"
@@ -2551,17 +2943,27 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <input
                                 type="checkbox"
                                 checked={s.isActive !== false}
-                                onChange={(e) =>
-                                  saveWithLog(
-                                    {
+                                onChange={(e) => {
+                                  const nextAct = e.target.checked;
+                                  setPendingConfirm({
+                                    title: nextAct ? 'Konfirmasi Aktifkan Jam Kerja' : 'Konfirmasi Nonaktifkan Jam Kerja',
+                                    description: `${nextAct ? 'Aktifkan' : 'Nonaktifkan'} jam kerja ${s.code} · ${s.name} (${s.start}–${s.end})?`,
+                                    confirmLabel: nextAct ? 'Ya, Aktifkan' : 'Ya, Nonaktifkan',
+                                    variant: 'warning',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
-                                      shifts: state.shifts.map((x) => (x.id === s.id ? { ...x, isActive: e.target.checked } : x)),
+                                      shifts: state.shifts.map((x) => (x.id === s.id ? { ...x, isActive: nextAct } : x)),
                                     },
-                                    'master',
-                                    e.target.checked ? 'Aktifkan Jam Kerja' : 'Nonaktifkan Jam Kerja',
-                                    `${s.code} · ${s.name}`
-                                  )
-                                }
+                                    baseWeek: shiftNav.week,
+                                    baseYear: shiftNav.year,
+                                    showRotationPreview: true,
+                                    logCategory: 'master',
+                                    logAction: nextAct ? 'Aktifkan Jam Kerja' : 'Nonaktifkan Jam Kerja',
+                                    logDetail: `${s.code} · ${s.name}`,
+                                    successMessage: `Jam kerja ${s.code} ${nextAct ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                                  });
+                                }}
                                 className="h-4 w-4 accent-emerald-600"
                               />
                             </td>
@@ -2590,15 +2992,27 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  saveWithLog(
-                                    {
+                                  setPendingConfirm({
+                                    title: 'Konfirmasi Hapus Jam Kerja',
+                                    description: `Hapus permanen jam kerja ${s.code} · ${s.name} (${s.start}–${s.end})?`,
+                                    confirmLabel: 'Ya, Hapus Jam Kerja',
+                                    variant: 'danger',
+                                    currentState: state,
+                                    proposedState: {
                                       ...state,
                                       shifts: state.shifts.filter((x) => x.id !== s.id),
                                     },
-                                    'master',
-                                    'Hapus Jam Kerja',
-                                    `${s.code} · ${s.name}`
-                                  )
+                                    baseWeek: shiftNav.week,
+                                    baseYear: shiftNav.year,
+                                    showRotationPreview: deptCount > 0 || techCount > 0,
+                                    extraSummaryLines: [
+                                      'Histori jadwal yang menyimpan salinan jam khusus tetap aman, namun shift ini tidak tersedia lagi untuk jadwal baru.',
+                                    ],
+                                    logCategory: 'master',
+                                    logAction: 'Hapus Jam Kerja',
+                                    logDetail: `${s.code} · ${s.name}`,
+                                    successMessage: `Jam kerja ${s.code} dihapus.`,
+                                  })
                                 }
                                 className="rounded p-1.5 text-red-600 hover:bg-red-50"
                                 title="Hapus"
@@ -2864,8 +3278,28 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  saveReindexedLevels(currentLevels.filter((x) => x.id !== lv.id));
-                                  onNotify(`Level "${lv.name}" dihapus dari daftar Master Level.`, 'info');
+                                  const nextLevels = currentLevels
+                                    .filter((x) => x.id !== lv.id)
+                                    .map((x, idx) => ({ ...x, order: idx + 1 }));
+                                  setPendingConfirm({
+                                    title: 'Konfirmasi Hapus Level Teknisi',
+                                    description: `Hapus level "${lv.name}" dari Master Level?`,
+                                    confirmLabel: 'Ya, Hapus Level',
+                                    variant: 'danger',
+                                    currentState: state,
+                                    proposedState: { ...state, techLevels: nextLevels },
+                                    baseWeek: techNav.week,
+                                    baseYear: techNav.year,
+                                    showRotationPreview: false,
+                                    extraSummaryLines:
+                                      usedCount > 0
+                                        ? [`Saat ini masih dipakai oleh ${usedCount} teknisi (label level pada profil mereka tidak akan terhapus).`]
+                                        : undefined,
+                                    logCategory: 'master',
+                                    logAction: 'Hapus Level Teknisi',
+                                    logDetail: lv.name,
+                                    successMessage: `Level "${lv.name}" dihapus dari daftar Master Level.`,
+                                  });
                                 }}
                                 className="rounded p-1.5 text-red-600 hover:bg-red-50"
                                 title="Hapus"
@@ -2960,12 +3394,21 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                         onClick={() => {
                           const next = { ...state.skillCategories };
                           delete next[cat];
-                          saveWithLog(
-                            { ...state, skillCategories: next },
-                            'master',
-                            'Hapus Kategori Skill',
-                            cat
-                          );
+                          setPendingConfirm({
+                            title: 'Konfirmasi Hapus Kategori Skill',
+                            description: `Hapus kategori skill "${cat}" beserta seluruh item keterampilan di dalamnya?`,
+                            confirmLabel: 'Ya, Hapus Kategori',
+                            variant: 'danger',
+                            currentState: state,
+                            proposedState: { ...state, skillCategories: next },
+                            baseWeek: techNav.week,
+                            baseYear: techNav.year,
+                            showRotationPreview: false,
+                            logCategory: 'master',
+                            logAction: 'Hapus Kategori Skill',
+                            logDetail: cat,
+                            successMessage: `Kategori skill "${cat}" dihapus.`,
+                          });
                         }}
                         className="rounded p-1 text-red-600 hover:bg-red-50"
                         title="Hapus"
@@ -2984,18 +3427,27 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              saveWithLog(
-                                {
+                              setPendingConfirm({
+                                title: 'Konfirmasi Hapus Item Keterampilan',
+                                description: `Hapus item keterampilan "${sk}" dari kategori "${cat}"?`,
+                                confirmLabel: 'Ya, Hapus',
+                                variant: 'danger',
+                                currentState: state,
+                                proposedState: {
                                   ...state,
                                   skillCategories: {
                                     ...state.skillCategories,
                                     [cat]: state.skillCategories[cat].filter((x) => x !== sk),
                                   },
                                 },
-                                'master',
-                                'Hapus Item Keterampilan',
-                                `${cat}: ${sk}`
-                              )
+                                baseWeek: techNav.week,
+                                baseYear: techNav.year,
+                                showRotationPreview: false,
+                                logCategory: 'master',
+                                logAction: 'Hapus Item Keterampilan',
+                                logDetail: `${cat}: ${sk}`,
+                                successMessage: `Item keterampilan "${sk}" dihapus.`,
+                              })
                             }
                             className="text-red-600 font-bold ml-1"
                           >
@@ -3741,6 +4193,31 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
             `Skema putaran rotasi W#${w}/${y} disimpan sebagai gambar PNG.`
           );
           onNotify(`Skema rotasi W#${w}/${y} disimpan sebagai gambar PNG.`, 'success');
+        }}
+      />
+
+      <TechActivationRotationModal
+        open={Boolean(pendingRotAction)}
+        action={pendingRotAction}
+        state={state}
+        dashboardWeek={dashboardWeek}
+        dashboardYear={dashboardYear}
+        onCancel={() => setPendingRotAction(null)}
+        onConfirm={(nextState, logAction, logDetail, notifyMsg) => {
+          saveWithLog(nextState, 'master', logAction, logDetail);
+          setPendingRotAction(null);
+          onNotify(notifyMsg, 'success');
+        }}
+      />
+
+      <RotationChangeConfirmModal
+        open={Boolean(pendingConfirm)}
+        action={pendingConfirm}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={(act) => {
+          saveWithLog(act.proposedState, act.logCategory, act.logAction, act.logDetail);
+          setPendingConfirm(null);
+          onNotify(act.successMessage, 'success');
         }}
       />
     </div>

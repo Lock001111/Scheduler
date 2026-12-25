@@ -32,7 +32,7 @@ interface RotationDiagramModalProps {
   onExportPng?: (week: number, year: number) => void;
 }
 
-interface DiagramNode {
+export interface DiagramNode {
   tech: Technician;
   actualLabel: string;
   virtualLabel: string;
@@ -44,7 +44,7 @@ interface DiagramNode {
   deptsSummary: string;
 }
 
-interface BuildingDiagramData {
+export interface BuildingDiagramData {
   building: string;
   isCritical: boolean;
   nodes: DiagramNode[];
@@ -104,7 +104,7 @@ function inferLogicalFromShiftObj(
   return fallback;
 }
 
-function buildBuildingDiagrams(
+export function buildBuildingDiagrams(
   state: AppState,
   week: number,
   year: number,
@@ -467,18 +467,22 @@ function buildBuildingDiagrams(
   return { hasSavedSchedule: Boolean(refSch), diagrams };
 }
 
-interface CircularBuildingSvgProps {
+export interface CircularBuildingSvgProps {
   diagram: BuildingDiagramData;
   showShift: boolean;
   shiftViewMode: SchemaShiftViewMode;
   directionLabel: string;
+  idPrefix?: string;
+  maxHeightClass?: string;
 }
 
-const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
+export const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
   diagram,
   showShift,
   shiftViewMode,
   directionLabel,
+  idPrefix = '',
+  maxHeightClass = 'max-h-[360px]',
 }) => {
   const { nodes, building } = diagram;
   const N = nodes.length;
@@ -518,12 +522,12 @@ const CircularBuildingSvg: React.FC<CircularBuildingSvgProps> = ({
     return { x: boxCenter.x + dx * t, y: boxCenter.y + dy * t };
   };
 
-  const markerId = `arrow-${building.replace(/[^a-zA-Z0-9]/g, '_')}`;
+  const markerId = `arrow-${idPrefix ? `${idPrefix}-` : ''}${building.replace(/[^a-zA-Z0-9]/g, '_')}`;
 
   return (
     <svg
       viewBox={`0 0 ${W_BOX} ${H_BOX}`}
-      className="w-full h-auto max-h-[360px] select-none"
+      className={`w-full h-auto ${maxHeightClass} select-none`}
       role="img"
       aria-label={`Skema perputaran teknisi ${building}`}
     >
