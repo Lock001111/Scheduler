@@ -2467,6 +2467,11 @@ export function findVacantMinSlots(draft: ScheduleRecord, rawSr: AppState): Vaca
     draft.useCustomShifts && draft.customShifts?.length
       ? { ...rawSr, shifts: getScheduleShiftPool(draft, rawSr) }
       : rawSr;
+  const customShiftIdSet = new Set<string>(
+    draft.useCustomShifts && Array.isArray(draft.customShifts)
+      ? draft.customShifts.map((s) => s.id).filter(Boolean)
+      : []
+  );
   const emptySlots: VacantSlotInfo[] = [];
   getBuildingGroups(sr, true).forEach((bg) => {
     const merged = isBuildingMerged(bg.building, sr);
@@ -2480,7 +2485,8 @@ export function findVacantMinSlots(draft: ScheduleRecord, rawSr: AppState): Vaca
         const diff = parseTimeMins(sb?.start || '00:00') - parseTimeMins(sa?.start || '00:00');
         return diff !== 0 ? diff : (sa?.code || '').localeCompare(sb?.code || '');
       });
-    const latestS1Sid = allBuildingS1[0];
+    const regularBuildingS1 = allBuildingS1.filter((sid) => !customShiftIdSet.has(sid));
+    const latestS1Sid = regularBuildingS1[0] || allBuildingS1[0];
 
     if (merged) {
       const refD = bg.depts[0];
@@ -2488,7 +2494,8 @@ export function findVacantMinSlots(draft: ScheduleRecord, rawSr: AppState): Vaca
       sortShiftIdsByScheduleStart(draft.deptSelections[refD.id] || [], draft.startTime, sr).forEach((rawShId) => {
         const rawSh = sr.shifts.find((s) => s.id === rawShId);
         if (isNonShiftObj(rawSh)) return;
-        const shId = isShift1Obj(rawSh) && latestS1Sid ? latestS1Sid : rawShId;
+        const shId =
+          isShift1Obj(rawSh) && !customShiftIdSet.has(rawShId) && latestS1Sid ? latestS1Sid : rawShId;
         if (seenMergedSids.has(shId)) return;
         seenMergedSids.add(shId);
         const cnt = draft.baseAssignments.filter(
@@ -2517,7 +2524,8 @@ export function findVacantMinSlots(draft: ScheduleRecord, rawSr: AppState): Vaca
         sortShiftIdsByScheduleStart(draft.deptSelections[d.id] || [], draft.startTime, sr).forEach((rawShId) => {
           const rawSh = sr.shifts.find((s) => s.id === rawShId);
           if (isNonShiftObj(rawSh)) return;
-          const shId = isShift1Obj(rawSh) && latestS1Sid ? latestS1Sid : rawShId;
+          const shId =
+            isShift1Obj(rawSh) && !customShiftIdSet.has(rawShId) && latestS1Sid ? latestS1Sid : rawShId;
           if (seenDeptSids.has(shId)) return;
           seenDeptSids.add(shId);
           const cnt = draft.baseAssignments.filter((a) => a.deptId === d.id && a.shiftId === shId).length;
