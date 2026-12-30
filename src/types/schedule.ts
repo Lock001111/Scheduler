@@ -220,6 +220,7 @@ export interface ScheduleRecord {
   baseAssignments: ScheduleAssignment[];
   swaps: SwapRecord[];
   generalNote: string;
+  generalNoteColumns?: string[];
   manualNotes: Record<string, string>; // keyed by stableKey (fallback slotId)
   createdAt: string;
   warnings?: string[];

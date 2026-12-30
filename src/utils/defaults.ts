@@ -705,6 +705,9 @@ export function normalizeStateData(raw: unknown): AppState {
       baseAssignments,
       swaps: Array.isArray(rec.swaps) ? rec.swaps : [],
       generalNote: typeof rec.generalNote === 'string' ? rec.generalNote : '',
+      ...(Array.isArray(rec.generalNoteColumns)
+        ? { generalNoteColumns: rec.generalNoteColumns.map((c) => (typeof c === 'string' ? c : '')) }
+        : {}),
       manualNotes: rec.manualNotes || {},
       createdAt: rec.createdAt || new Date().toISOString(),
       warnings: Array.isArray(rec.warnings) ? rec.warnings : [],

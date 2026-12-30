@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { RefreshCw, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Columns2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
   AppState,
+  EffectiveAssignment,
   OutputMode,
   ScheduleAssignment,
   ScheduleRecord,
@@ -20,6 +21,7 @@ import {
   getSlotNote,
   makeStableKey,
 } from '../utils/scheduler';
+import { GeneralNoteBlock } from './GeneralNoteBlock';
 import { Modal } from './Modal';
 import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
@@ -804,13 +806,89 @@ export const SwapModal: React.FC<SwapModalProps> = ({
   );
 };
 
-/* 4. MANUAL NOTES MODAL (keyed by stableKey so notes never orphan on edit!) */
+/* 4. MANUAL NOTES MODAL (keyed by stableKey, grouped & deduplicated per technician, multi-column Tab-enabled general note) */
 interface ManualNotesModalProps {
   open: boolean;
   onClose: () => void;
   schedule: ScheduleRecord | null;
   state: AppState;
-  onSaveNotes: (generalNote: string, slotNotes: Record<string, string>) => void;
+  onSaveNotes: (generalNote: string, slotNotes: Record<string, string>, generalNoteColumns?: string[]) => void;
+}
+
+interface GroupedTechEntry {
+  techUid: string;
+  techName: string;
+  roleLabel: string;
+  subtitle: string;
+  assignments: EffectiveAssignment[];
+  sortKey: string;
+}
+
+interface TechNoteGroup {
+  groupKey: string;
+  building: string;
+  deptName: string;
+  orderIdx: number;
+  items: GroupedTechEntry[];
+}
+
+function handleEditorTabKey(
+  e: React.KeyboardEvent<HTMLTextAreaElement>,
+  value: string,
+  setValue: (next: string) => void
+) {
+  if (e.key !== 'Tab') return;
+  e.preventDefault();
+  const el = e.currentTarget;
+  const start = el.selectionStart;
+  const end = el.selectionEnd;
+
+  // Single caret Tab without Shift -> insert literal tab
+  if (!e.shiftKey && start === end) {
+    const next = value.slice(0, start) + '\t' + value.slice(end);
+    setValue(next);
+    requestAnimationFrame(() => {
+      el.selectionStart = el.selectionEnd = start + 1;
+    });
+    return;
+  }
+
+  // Multi-line selection or Shift+Tab -> indent / outdent full lines
+  const effectiveEnd = end > start && value[end - 1] === '\n' ? end - 1 : end;
+  const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+  const lineEndRaw = value.indexOf('\n', effectiveEnd);
+  const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
+  const lines = value.slice(lineStart, lineEnd).split('\n');
+
+  let newStart = start;
+  let newEnd = end;
+  const updatedLines = lines.map((line, idx) => {
+    if (e.shiftKey) {
+      if (line.startsWith('\t')) {
+        if (idx === 0) newStart = Math.max(lineStart, newStart - 1);
+        newEnd = Math.max(lineStart, newEnd - 1);
+        return line.slice(1);
+      }
+      const match = line.match(/^ {1,4}/);
+      if (match) {
+        const rem = match[0].length;
+        if (idx === 0) newStart = Math.max(lineStart, newStart - rem);
+        newEnd = Math.max(lineStart, newEnd - rem);
+        return line.slice(rem);
+      }
+      return line;
+    }
+    if (idx === 0) newStart += 1;
+    newEnd += 1;
+    return '\t' + line;
+  });
+
+  const next = value.slice(0, lineStart) + updatedLines.join('\n') + value.slice(lineEnd);
+  setValue(next);
+  requestAnimationFrame(() => {
+    el.selectionStart = Math.max(lineStart, newStart);
+    el.selectionEnd = Math.max(lineStart, newEnd);
+  });
 }
 
 export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
@@ -821,45 +899,205 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
   onSaveNotes,
 }) => {
   const [generalNote, setGeneralNote] = useState('');
-  const [slotNotes, setSlotNotes] = useState<Record<string, string>>({});
+  const [isMultiCol, setIsMultiCol] = useState(false);
+  const [colCount, setColCount] = useState<2 | 3>(2);
+  const [noteCols, setNoteCols] = useState<string[]>(['', '']);
+  const [techNotes, setTechNotes] = useState<Record<string, string>>({});
 
-  const eff = schedule ? getEffectiveAssignments(schedule) : [];
+  const eff = useMemo(() => (schedule ? getEffectiveAssignments(schedule) : []), [schedule]);
+
+  const { groups, techAssignmentsMap, totalUniqueTechs } = useMemo(() => {
+    if (!schedule) {
+      return { groups: [] as TechNoteGroup[], techAssignmentsMap: new Map<string, EffectiveAssignment[]>(), totalUniqueTechs: 0 };
+    }
+    const byTech = new Map<string, EffectiveAssignment[]>();
+    eff.forEach((a) => {
+      const list = byTech.get(a.techUid) || [];
+      list.push(a);
+      byTech.set(a.techUid, list);
+    });
+
+    const deptOrder = getDepartmentsGroupedOrder(state);
+    const deptOrderIdx = new Map(deptOrder.map((d, i) => [d.id, i]));
+    const bldgOrderIdx = new Map<string, number>();
+    deptOrder.forEach((d) => {
+      if (!bldgOrderIdx.has(d.building)) {
+        bldgOrderIdx.set(d.building, bldgOrderIdx.size);
+      }
+    });
+
+    const groupMap = new Map<string, TechNoteGroup>();
+
+    byTech.forEach((asgs, techUid) => {
+      const tech = state.technicians.find((x) => x.uid === techUid);
+      const primary =
+        asgs.find((a) => !a.isBackup && !a.isCrossBuilding) ||
+        asgs.find((a) => !a.isBackup) ||
+        asgs[0];
+      const pDept = state.departments.find((x) => x.id === primary.deptId);
+      const building = primary.isMergedBuildingSlot
+        ? primary.buildingName || pDept?.building || 'Lainnya'
+        : pDept?.building || primary.buildingName || 'Lainnya';
+      const deptName = primary.isMergedBuildingSlot
+        ? 'Semua Bagian (Gabungan)'
+        : pDept?.name || 'Lainnya';
+      const groupKey = `${building}::${primary.isMergedBuildingSlot ? '__MERGED__' : pDept?.id || '__OTHER__'}`;
+      const orderIdx = primary.isMergedBuildingSlot
+        ? (bldgOrderIdx.get(building) ?? 999) * 100
+        : (bldgOrderIdx.get(building) ?? 999) * 100 + (deptOrderIdx.get(pDept?.id || '') ?? 99);
+
+      const uniqueDepts = [
+        ...new Set(
+          asgs.map((a) =>
+            a.isMergedBuildingSlot
+              ? `${a.buildingName || building} (Gabungan)`
+              : state.departments.find((d) => d.id === a.deptId)?.name || '-'
+          )
+        ),
+      ];
+      const uniqueShifts = [
+        ...new Set(asgs.map((a) => getAssignmentShiftMeta(a, state, schedule).label)),
+      ];
+      const deptPart =
+        uniqueDepts.length > 1
+          ? `Rangkap: ${uniqueDepts.join(', ')}`
+          : '';
+      const subtitle = [deptPart, uniqueShifts.join(' / ')].filter(Boolean).join(' · ');
+
+      const entry: GroupedTechEntry = {
+        techUid,
+        techName: tech?.name || '-',
+        roleLabel: tech?.role === 'leader' ? 'Leader' : '',
+        subtitle,
+        assignments: asgs,
+        sortKey: `${uniqueShifts[0] || ''}::${(tech?.name || '').toLowerCase()}`,
+      };
+
+      const existingGroup = groupMap.get(groupKey);
+      if (existingGroup) {
+        existingGroup.items.push(entry);
+      } else {
+        groupMap.set(groupKey, {
+          groupKey,
+          building,
+          deptName,
+          orderIdx,
+          items: [entry],
+        });
+      }
+    });
+
+    const sortedGroups = [...groupMap.values()].sort((a, b) => a.orderIdx - b.orderIdx || a.deptName.localeCompare(b.deptName));
+    sortedGroups.forEach((g) => g.items.sort((a, b) => a.sortKey.localeCompare(b.sortKey)));
+
+    return {
+      groups: sortedGroups,
+      techAssignmentsMap: byTech,
+      totalUniqueTechs: byTech.size,
+    };
+  }, [schedule, eff, state]);
 
   useEffect(() => {
     if (open && schedule) {
-      setGeneralNote(schedule.generalNote || '');
+      const savedCols = Array.isArray(schedule.generalNoteColumns) ? schedule.generalNoteColumns : [];
+      if (savedCols.length > 1) {
+        const clamped: 2 | 3 = savedCols.length >= 3 ? 3 : 2;
+        setIsMultiCol(true);
+        setColCount(clamped);
+        setNoteCols(
+          clamped === 3
+            ? [savedCols[0] || '', savedCols[1] || '', savedCols[2] || '']
+            : [savedCols[0] || '', savedCols[1] || '']
+        );
+        setGeneralNote(schedule.generalNote || '');
+      } else {
+        setIsMultiCol(false);
+        setColCount(2);
+        setNoteCols([schedule.generalNote || '', '']);
+        setGeneralNote(schedule.generalNote || '');
+      }
+
       const initial: Record<string, string> = {};
-      eff.forEach((a) => {
-        const val = getSlotNote(schedule, a);
-        if (val) initial[a.stableKey] = val;
+      techAssignmentsMap.forEach((asgs, techUid) => {
+        const found = asgs.map((a) => getSlotNote(schedule, a)).find((v) => v && v.trim().length > 0);
+        if (found) initial[techUid] = found;
       });
-      setSlotNotes(initial);
+      setTechNotes(initial);
     }
   }, [open, schedule?.id]);
 
   if (!schedule) return null;
+
+  const handleToggleMultiCol = (enable: boolean) => {
+    if (enable === isMultiCol) return;
+    if (enable) {
+      const arr = colCount === 3 ? [generalNote, '', ''] : [generalNote, ''];
+      setNoteCols(arr);
+      setIsMultiCol(true);
+    } else {
+      const merged = noteCols.map((c) => c.replace(/\s+$/, '')).filter((c) => c.trim().length > 0).join('\n\n');
+      setGeneralNote(merged);
+      setIsMultiCol(false);
+    }
+  };
+
+  const handleChangeColCount = (nextCount: 2 | 3) => {
+    if (nextCount === colCount) return;
+    if (nextCount === 3) {
+      setNoteCols([noteCols[0] || '', noteCols[1] || '', '']);
+    } else {
+      const col2 = noteCols[1] || '';
+      const col3 = noteCols[2] || '';
+      const mergedCol2 =
+        col3.trim().length > 0
+          ? col2.trim().length > 0
+            ? `${col2.replace(/\s+$/, '')}\n\n${col3.replace(/\s+$/, '')}`
+            : col3
+          : col2;
+      setNoteCols([noteCols[0] || '', mergedCol2]);
+    }
+    setColCount(nextCount);
+  };
+
+  const handleSave = () => {
+    const cleanedSlots: Record<string, string> = {};
+    techAssignmentsMap.forEach((asgs, techUid) => {
+      const note = (techNotes[techUid] || '').trim();
+      if (!note) return;
+      asgs.forEach((a) => {
+        cleanedSlots[a.stableKey] = note;
+      });
+    });
+
+    if (isMultiCol) {
+      const trimmedCols = noteCols.slice(0, colCount).map((c) => c.replace(/\s+$/, ''));
+      const nonEmpty = trimmedCols.filter((c) => c.trim().length > 0);
+      const joined = nonEmpty.join('\n\n');
+      onSaveNotes(joined, cleanedSlots, nonEmpty.length > 1 ? trimmedCols : undefined);
+    } else {
+      onSaveNotes(generalNote.replace(/\s+$/, ''), cleanedSlots, undefined);
+    }
+    onClose();
+  };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Keterangan Manual Output"
-      size="lg"
+      size="xl"
       footer={
         <>
-          <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+          >
             Batal
           </button>
           <button
             type="button"
-            onClick={() => {
-              const cleaned: Record<string, string> = {};
-              Object.entries(slotNotes).forEach(([k, v]) => {
-                if (v.trim()) cleaned[k] = v.trim();
-              });
-              onSaveNotes(generalNote.trim(), cleaned);
-              onClose();
-            }}
+            onClick={handleSave}
             className="rounded-lg bg-blue-800 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900"
           >
             Simpan Keterangan
@@ -867,47 +1105,146 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
         </>
       }
     >
-      <div className="space-y-4">
-        <div>
-          <label className="block text-xs font-semibold text-slate-600 mb-1">
-            Catatan Tambahan Umum (Muncul di Bawah Tabel, Excel &amp; PNG)
-          </label>
-          <textarea
-            rows={3}
-            value={generalNote}
-            onChange={(e) => setGeneralNote(e.target.value)}
-            placeholder="Catatan umum jadwal minggu ini..."
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-semibold text-slate-600 mb-2">Keterangan per Teknisi</label>
-          <div className="max-h-72 overflow-y-auto space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-            {eff.map((a) => {
-              const t = state.technicians.find((x) => x.uid === a.techUid);
-              const d = state.departments.find((x) => x.id === a.deptId);
-              const m = getAssignmentShiftMeta(a, state, schedule);
-              return (
-                <div
-                  key={a.slotId}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-md border border-slate-200 bg-white px-3 py-2"
-                >
-                  <div className="sm:col-span-5">
-                    <div className="text-xs font-bold text-slate-900">{t?.name || '-'}</div>
-                    <div className="text-[11px] text-slate-500">
-                      {a.isMergedBuildingSlot ? a.buildingName : d?.name || '-'} · {m.label}
-                    </div>
+      <div className="space-y-5">
+        {/* Catatan Tambahan Umum */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <label className="block text-xs font-bold text-slate-800">
+                Catatan Tambahan Umum (Muncul di Bawah Tabel, Excel &amp; PNG)
+              </label>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Tekan <kbd className="rounded border border-slate-300 bg-slate-100 px-1 py-0.5 font-mono text-[10px]">Tab</kbd> untuk indentasi sejajar ·{' '}
+                <kbd className="rounded border border-slate-300 bg-slate-100 px-1 py-0.5 font-mono text-[10px]">Shift+Tab</kbd> untuk mengurangi indentasi.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={isMultiCol}
+                  onChange={(e) => handleToggleMultiCol(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-blue-800"
+                />
+                <Columns2 className="h-3.5 w-3.5 text-blue-800" />
+                <span>Multi-Kolom</span>
+              </label>
+              {isMultiCol && (
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                  {([2, 3] as const).map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => handleChangeColCount(cnt)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        colCount === cnt ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {cnt} Kolom
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {!isMultiCol ? (
+            <textarea
+              rows={9}
+              value={generalNote}
+              onChange={(e) => setGeneralNote(e.target.value)}
+              onKeyDown={(e) => handleEditorTabKey(e, generalNote, setGeneralNote)}
+              placeholder="Contoh:&#10;- Shift 1&#9;: Harap koordinasi sebelum serah terima&#10;- Note&#9;: Jadwal dapat berubah sewaktu-waktu"
+              className="w-full min-h-[210px] resize-y rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-data tab-4 text-[12px] leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+            />
+          ) : (
+            <div className={`grid grid-cols-1 gap-3 ${colCount === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+              {Array.from({ length: colCount }).map((_, idx) => (
+                <div key={idx} className="space-y-1">
+                  <div className="text-[11px] font-bold text-blue-950">
+                    Kolom {idx + 1}
+                    {idx === 0 ? ' (Kiri)' : idx === colCount - 1 ? ' (Kanan)' : ' (Tengah)'}
                   </div>
-                  <input
-                    type="text"
-                    value={slotNotes[a.stableKey] || ''}
-                    onChange={(e) => setSlotNotes({ ...slotNotes, [a.stableKey]: e.target.value })}
-                    placeholder="Keterangan manual..."
-                    className="sm:col-span-7 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                  <textarea
+                    rows={8}
+                    value={noteCols[idx] || ''}
+                    onChange={(e) => {
+                      const next = [...noteCols];
+                      next[idx] = e.target.value;
+                      setNoteCols(next);
+                    }}
+                    onKeyDown={(e) =>
+                      handleEditorTabKey(e, noteCols[idx] || '', (val) => {
+                        const next = [...noteCols];
+                        next[idx] = val;
+                        setNoteCols(next);
+                      })
+                    }
+                    placeholder={`Isi catatan kolom ${idx + 1}...`}
+                    className="w-full min-h-[190px] resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-data tab-4 text-[11.5px] leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
                   />
                 </div>
-              );
-            })}
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Keterangan per Teknisi (1x per teknisi, dikelompokkan per Gedung & Bagian) */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="block text-xs font-bold text-slate-800">
+              Keterangan per Teknisi
+            </label>
+            <span className="text-[11px] text-slate-500">
+              {totalUniqueTechs} teknisi unik · {groups.length} bagian
+            </span>
+          </div>
+          <div className="max-h-80 overflow-y-auto space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            {groups.length === 0 ? (
+              <div className="py-4 text-center text-xs italic text-slate-500">
+                Belum ada teknisi terjadwal pada minggu ini.
+              </div>
+            ) : (
+              groups.map((grp) => (
+                <div key={grp.groupKey} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                  <div className="flex items-center justify-between bg-slate-100 border-b border-slate-200 px-3 py-1.5">
+                    <div className="text-[11.5px] font-bold text-blue-950">
+                      {grp.building} <span className="text-slate-400 font-normal">·</span> {grp.deptName}
+                    </div>
+                    <span className="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap">
+                      {grp.items.length} teknisi
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {grp.items.map((item) => (
+                      <div
+                        key={item.techUid}
+                        className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center px-3 py-2"
+                      >
+                        <div className="sm:col-span-5">
+                          <div className="text-xs font-bold text-slate-900">
+                            {item.techName}
+                            {item.roleLabel && (
+                              <span className="ml-1.5 text-[10px] font-semibold text-amber-800">
+                                ({item.roleLabel})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500">{item.subtitle}</div>
+                        </div>
+                        <input
+                          type="text"
+                          value={techNotes[item.techUid] || ''}
+                          onChange={(e) => setTechNotes({ ...techNotes, [item.techUid]: e.target.value })}
+                          placeholder="Keterangan manual..."
+                          className="sm:col-span-7 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>
@@ -1166,6 +1503,24 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
             displayOptions={displayOptions}
             isCompact={isCompact}
           />
+          {type === 'image' && schedule.swaps.length > 0 && (
+            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+              <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {schedule.swaps.map((sw) => (
+                  <li key={sw.id}>
+                    <strong>
+                      {sw.participants
+                        .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                        .join(' → ')}
+                    </strong>
+                    {sw.note ? ` — ${sw.note}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <GeneralNoteBlock schedule={schedule} />
         </div>
       </div>
     </Modal>

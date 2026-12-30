@@ -43,6 +43,7 @@ import {
   makeStableKey,
   sortShiftIdsByScheduleStart,
 } from '../utils/scheduler';
+import { GeneralNoteBlock } from './GeneralNoteBlock';
 import { Modal } from './Modal';
 import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
@@ -660,6 +661,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       specialAssignments: dashboard.specialAssignments,
       swaps: dashboard.replaceScheduleId && prevRecord ? prevRecord.swaps : [],
       generalNote: dashboard.replaceScheduleId && prevRecord ? prevRecord.generalNote : '',
+      generalNoteColumns:
+        dashboard.replaceScheduleId && prevRecord ? prevRecord.generalNoteColumns : undefined,
       manualNotes: dashboard.replaceScheduleId && prevRecord ? prevRecord.manualNotes : {},
     });
 
@@ -794,9 +797,21 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     });
   };
 
-  const handleSaveManualNotes = (generalNote: string, manualNotes: Record<string, string>) => {
+  const handleSaveManualNotes = (
+    generalNote: string,
+    manualNotes: Record<string, string>,
+    generalNoteColumns?: string[]
+  ) => {
     if (!activeSchedule) return;
-    const updatedSch: ScheduleRecord = { ...activeSchedule, generalNote, manualNotes };
+    const { generalNoteColumns: _oldCols, ...restSch } = activeSchedule;
+    const updatedSch: ScheduleRecord = {
+      ...restSch,
+      generalNote,
+      manualNotes,
+      ...(Array.isArray(generalNoteColumns) && generalNoteColumns.length > 1
+        ? { generalNoteColumns }
+        : {}),
+    };
     onSaveState(
       appendActivityLog(
         {
@@ -1805,12 +1820,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             </div>
           )}
 
-          {activeSchedule?.generalNote && activeSchedule.generalNote.trim() && (
-            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800 whitespace-pre-wrap">
-              <div className="font-bold text-blue-950 mb-1">Catatan Tambahan:</div>
-              {activeSchedule.generalNote}
-            </div>
-          )}
+          <GeneralNoteBlock schedule={activeSchedule} />
         </div>
       </section>
 
@@ -1888,6 +1898,10 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             );
             onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
           } else if (exportAreaRef.current) {
+            // Wait for modal close/scroll-lock release so full schedule + notes are painted cleanly
+            await new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+            );
             await exportElementToPng(
               exportAreaRef.current,
               `Jadwal_Shift_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`

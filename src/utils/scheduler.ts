@@ -407,6 +407,7 @@ interface BuildScheduleParams {
   specialAssignments?: SpecialAssignment[];
   swaps?: ScheduleRecord['swaps'];
   generalNote?: string;
+  generalNoteColumns?: string[];
   manualNotes?: Record<string, string>;
 }
 
@@ -2067,6 +2068,9 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
     baseAssignments,
     swaps: params.swaps ? JSON.parse(JSON.stringify(params.swaps)) : [],
     generalNote: params.generalNote || '',
+    ...(Array.isArray(params.generalNoteColumns) && params.generalNoteColumns.length > 1
+      ? { generalNoteColumns: [...params.generalNoteColumns] }
+      : {}),
     manualNotes: params.manualNotes ? JSON.parse(JSON.stringify(params.manualNotes)) : {},
     createdAt: new Date().toISOString(),
     warnings,

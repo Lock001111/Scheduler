@@ -965,3 +965,44 @@ export function formatAssignmentTags(
         : '';
   return { prefix, techName: tech?.name || '-', tags, isSwapped };
 }
+
+/**
+ * Expands literal tab characters (\t) to aligned space runs per line using fixed tab stops.
+ * Ensures consistent visual tab alignment in HTML displays, html2canvas PNG exports, and ExcelJS cells.
+ */
+export function expandTabs(text: string, tabSize = 4): string {
+  if (!text || !text.includes('\t')) return text || '';
+  return text
+    .split('\n')
+    .map((line) => {
+      let out = '';
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '\t') {
+          const spaces = tabSize - (out.length % tabSize);
+          out += ' '.repeat(spaces);
+        } else {
+          out += ch;
+        }
+      }
+      return out;
+    })
+    .join('\n');
+}
+
+/**
+ * Returns non-empty general note column blocks for display and export.
+ * Supports both multi-column generalNoteColumns and legacy single generalNote.
+ */
+export function getGeneralNoteColumns(schedule: ScheduleRecord | null | undefined): string[] {
+  if (!schedule) return [];
+  if (Array.isArray(schedule.generalNoteColumns) && schedule.generalNoteColumns.length > 1) {
+    const cleaned = schedule.generalNoteColumns.map((c) => (typeof c === 'string' ? c.replace(/\s+$/, '') : ''));
+    const nonEmpty = cleaned.filter((c) => c.trim().length > 0);
+    if (nonEmpty.length > 0) return nonEmpty;
+  }
+  if (schedule.generalNote && schedule.generalNote.trim().length > 0) {
+    return [schedule.generalNote.replace(/\s+$/, '')];
+  }
+  return [];
+}

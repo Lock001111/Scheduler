@@ -3,6 +3,7 @@ import { BarChart3, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { AppState, OvertimeLogEntry, ScheduleRecord, SpecialLogEntry, SwapLogEntry } from '../types/schedule';
 import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair } from '../utils/dates';
+import { expandTabs, getGeneralNoteColumns } from '../utils/outputView';
 import {
   buildScheduleRecord,
   findShiftForSchedule,
@@ -369,6 +370,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       specialAssignments: editingSch.specialAssignments || [],
       swaps: editingSch.swaps || [],
       generalNote: editingSch.generalNote || '',
+      generalNoteColumns: editingSch.generalNoteColumns,
       manualNotes: editingSch.manualNotes || {},
     });
 
@@ -497,7 +499,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                   const uniqueTechCount = new Set(sch.baseAssignments.map((a) => a.techUid)).size;
                   const spCount = sch.specialAssignments.length;
                   const bkCount = sch.baseAssignments.filter((a) => a.isBackup).length;
-                  const hasNote = Boolean(sch.generalNote?.trim() || Object.keys(sch.manualNotes || {}).length);
+                  const hasNote = Boolean(getGeneralNoteColumns(sch).length > 0 || Object.keys(sch.manualNotes || {}).length);
 
                   const rowBg = isCur
                     ? 'bg-emerald-50/75 hover:bg-emerald-100/70'
@@ -1080,8 +1082,12 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
               </div>
               <div>
                 <div className="text-[11px] font-semibold text-slate-500">Catatan Umum</div>
-                <div className="text-slate-700 mt-0.5">
-                  {activeDetailSchedule.generalNote?.trim() || activeDetailSchedule.customPeriodNote?.trim() || '-'}
+                <div className="text-slate-700 mt-0.5 whitespace-pre-wrap break-words font-mono-data text-[11px]">
+                  {(() => {
+                    const cols = getGeneralNoteColumns(activeDetailSchedule);
+                    if (cols.length > 0) return cols.map((c) => expandTabs(c, 4)).join('\n---\n');
+                    return activeDetailSchedule.customPeriodNote?.trim() || '-';
+                  })()}
                 </div>
               </div>
             </div>

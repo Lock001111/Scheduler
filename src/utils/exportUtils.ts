@@ -8,9 +8,11 @@ import {
   buildMatrixRowRuns,
   buildModeDeptStructure,
   buildModeShiftStructure,
+  expandTabs,
   formatAssignmentTags,
   formatSchedulePeriodText,
   getAllSortedShiftMetas,
+  getGeneralNoteColumns,
   splitShiftLabelAndTime,
 } from './outputView';
 import { getEffectiveAssignments } from './scheduler';
@@ -529,16 +531,70 @@ export async function exportScheduleToExcel(
     }
   }
 
-  if (schedule.generalNote && schedule.generalNote.trim()) {
+  const noteColumns = getGeneralNoteColumns(schedule);
+  if (noteColumns.length > 0) {
+    const estimateWrappedLines = (text: string, colWidthChars: number): number => {
+      const effectiveCols = Math.max(16, colWidthChars * 0.92);
+      return text.split('\n').reduce((sum, line) => {
+        const len = Math.max(1, line.length);
+        return sum + Math.max(1, Math.ceil(len / effectiveCols));
+      }, 0);
+    };
+
+    ws.getRow(cRow).height = 8;
     cRow++;
-    ws.mergeCells(cRow, 1, cRow, tCols);
-    const nc = ws.getCell(cRow, 1);
-    nc.value = `Keterangan / Catatan Tambahan: ${schedule.generalNote}`;
-    nc.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1E293B' } };
-    nc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-    nc.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
-    nc.border = bThin;
-    ws.getRow(cRow).height = 28;
+
+    // Header row for Catatan Tambahan
+    if (tCols > 1) ws.mergeCells(cRow, 1, cRow, tCols);
+    for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
+    const nh = ws.getCell(cRow, 1);
+    nh.value = 'Catatan Tambahan:';
+    nh.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1E3A8A' } };
+    nh.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+    nh.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    ws.getRow(cRow).height = 22;
+    cRow++;
+
+    // Body row: single merged block or evenly split side-by-side columns
+    const getColWidth = (colIdx: number) => ws.getColumn(colIdx).width || 22;
+
+    if (noteColumns.length === 1 || tCols < noteColumns.length) {
+      const combined = noteColumns.map((col) => expandTabs(col, 4)).join('\n\n');
+      if (tCols > 1) ws.mergeCells(cRow, 1, cRow, tCols);
+      for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
+      const nc = ws.getCell(cRow, 1);
+      nc.value = combined;
+      nc.font = { name: 'Consolas', size: 10, bold: false, color: { argb: 'FF1E293B' } };
+      nc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      nc.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+      let totalWidth = 0;
+      for (let c = 1; c <= tCols; c++) totalWidth += getColWidth(c);
+      ws.getRow(cRow).height = Math.max(28, estimateWrappedLines(combined, totalWidth) * 15.5 + 12);
+    } else {
+      const n = noteColumns.length;
+      const baseSpan = Math.floor(tCols / n);
+      const remainder = tCols % n;
+      let curCol = 1;
+      let maxLines = 1;
+      noteColumns.forEach((rawCol, i) => {
+        const span = baseSpan + (i < remainder ? 1 : 0);
+        const sc = curCol;
+        const ec = curCol + span - 1;
+        if (ec > sc) ws.mergeCells(cRow, sc, cRow, ec);
+        for (let c = sc; c <= ec; c++) ws.getCell(cRow, c).border = bThin;
+        const expanded = expandTabs(rawCol, 4);
+        const cell = ws.getCell(cRow, sc);
+        cell.value = expanded;
+        cell.font = { name: 'Consolas', size: 10, bold: false, color: { argb: 'FF1E293B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+        cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+        let segWidth = 0;
+        for (let c = sc; c <= ec; c++) segWidth += getColWidth(c);
+        maxLines = Math.max(maxLines, estimateWrappedLines(expanded, segWidth));
+        curCol = ec + 1;
+      });
+      ws.getRow(cRow).height = Math.max(28, maxLines * 15.5 + 12);
+    }
   }
 
   // Sheet 2: Pergeseran Shift Teknisi (minggu aktif)
@@ -622,11 +678,39 @@ export async function exportScheduleToExcel(
 }
 
 export async function exportElementToPng(element: HTMLElement, fileName: string): Promise<void> {
+  const fullWidth = Math.max(element.scrollWidth, element.offsetWidth);
+  const fullHeight = Math.max(element.scrollHeight, element.offsetHeight);
   const canvas = await html2canvas(element, {
     scale: 2,
     backgroundColor: '#ffffff',
     useCORS: true,
+    scrollX: 0,
+    scrollY: 0,
+    windowWidth: Math.max(document.documentElement.scrollWidth, fullWidth + 40),
+    windowHeight: Math.max(document.documentElement.scrollHeight, fullHeight + 120),
     ignoreElements: (el) => Boolean(el.classList && el.classList.contains('no-export')),
+    onclone: (clonedDoc, clonedEl) => {
+      // Clear Modal body scroll-lock styles so bottom sections (e.g. Catatan Tambahan) are never clipped
+      clonedDoc.documentElement.style.overflow = 'visible';
+      clonedDoc.body.style.overflow = 'visible';
+      clonedDoc.body.style.position = 'static';
+      clonedDoc.body.style.top = '0px';
+      clonedDoc.body.style.left = '0px';
+      clonedDoc.body.style.right = 'auto';
+      clonedDoc.body.style.width = 'auto';
+      let cur: HTMLElement | null = clonedEl;
+      while (cur && cur !== clonedDoc.body) {
+        if (cur.style.overflow && cur.style.overflow !== 'visible') {
+          cur.style.overflow = 'visible';
+        }
+        if (cur.style.maxHeight && cur.style.maxHeight !== 'none') {
+          cur.style.maxHeight = 'none';
+        }
+        cur = cur.parentElement;
+      }
+      clonedEl.style.overflow = 'visible';
+      clonedEl.style.maxHeight = 'none';
+    },
   });
   const a = document.createElement('a');
   a.download = fileName;
