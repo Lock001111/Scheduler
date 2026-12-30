@@ -18,6 +18,7 @@ import {
   splitShiftLabelAndTime,
 } from '../utils/outputView';
 import { getEffectiveAssignments } from '../utils/scheduler';
+import { RichText } from './RichText';
 
 interface OutputTableProps {
   schedule: ScheduleRecord | null;
@@ -139,7 +140,30 @@ export const OutputTable: React.FC<OutputTableProps> = ({
   const cellCaseClass = getTextCaseClass(styleCfg.textTransformCells);
   const showDeptPriority = displayOptions?.showDeptPriority !== false;
 
+  const widthPct = styleCfg.tableScaleWidth ?? 100;
+  const heightPct = styleCfg.tableScaleHeight ?? 100;
+  const cellPadY = Math.max(3, Math.round((8 * heightPct) / 100));
+  const cellStyle: React.CSSProperties = {
+    paddingTop: `${cellPadY}px`,
+    paddingBottom: `${cellPadY}px`,
+  };
+  const tableStyle: React.CSSProperties | undefined =
+    widthPct !== 100
+      ? { width: `${widthPct}%`, minWidth: widthPct > 100 ? `${widthPct}%` : undefined }
+      : undefined;
+  const colW = styleCfg.tableColWidths;
+
   const matchesFilter = (uid: string) => !techFilterUid || uid === techFilterUid;
+
+  const renderManualNoteInline = (noteText: string, cls: string) => {
+    if (!noteText) return null;
+    return (
+      <div className={`${cls} mt-0.5 text-slate-700`}>
+        <span className="font-semibold text-slate-500">Catatan: </span>
+        <RichText text={noteText} tabSize={4} />
+      </div>
+    );
+  };
 
   if (outputMode === 'matrix') {
     const eff = getEffectiveAssignments(schedule);
@@ -152,15 +176,31 @@ export const OutputTable: React.FC<OutputTableProps> = ({
     }
 
     const hasSub = nonM.length > 0;
-    const totalDataCols = bData.reduce((sum, b) => sum + (b.isMergedBuilding ? 1 : b.deptBlocks.length), 0);
+    const matrixColsMeta = bData.flatMap((b) =>
+      b.isMergedBuilding
+        ? [{ key: `bldg:${b.building}` }]
+        : b.deptBlocks.map((db) => ({ key: `dept:${db.dept.id}` }))
+    );
+    const mWidths = colW?.matrix || {};
+    const shiftColPx = mWidths.shift;
+    const hasCustomMatrixWidth = Boolean(shiftColPx || matrixColsMeta.some((c) => mWidths[c.key]));
 
     return (
       <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
-        <table className={`w-full border-collapse lg:table-fixed ${fs.table} bg-[#f9fbfd]`}>
+        <table
+          className={`w-full border-collapse ${hasCustomMatrixWidth || widthPct !== 100 ? 'table-fixed' : 'lg:table-fixed'} ${fs.table} bg-[#f9fbfd]`}
+          style={tableStyle}
+        >
           <colgroup>
-            <col className="w-[115px] sm:w-[155px] xl:w-[175px]" />
-            {Array.from({ length: totalDataCols }).map((_, idx) => (
-              <col key={idx} />
+            <col
+              className={shiftColPx ? undefined : 'w-[115px] sm:w-[155px] xl:w-[175px]'}
+              style={shiftColPx ? { width: `${shiftColPx}px` } : undefined}
+            />
+            {matrixColsMeta.map((mc) => (
+              <col
+                key={mc.key}
+                style={mWidths[mc.key] ? { width: `${mWidths[mc.key]}px` } : undefined}
+              />
             ))}
           </colgroup>
           <thead className={colCaseClass}>
@@ -230,7 +270,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
 
               return (
                 <tr key={m.key} className={bandClass}>
-                  <td className="border border-slate-200/90 px-2 py-2 align-middle">
+                  <td className="border border-slate-200/90 px-2 align-middle" style={cellStyle}>
                     <ShiftBadge
                       label={m.label}
                       start={m.start}
@@ -246,7 +286,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         <td
                           key={rIdx}
                           colSpan={run.span}
-                          className="border border-slate-200/90 bg-slate-100/75 px-2 py-2 text-center text-slate-400"
+                          className="border border-slate-200/90 bg-slate-100/75 px-2 text-center text-slate-400"
+                          style={cellStyle}
                         >
                           —
                         </td>
@@ -262,9 +303,10 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         <td
                           key={rIdx}
                           colSpan={run.span}
-                          className={`group relative border border-slate-200/90 px-2 py-2 text-center ${fs.empty} italic ${cellCaseClass} ${
+                          className={`group relative border border-slate-200/90 px-2 text-center ${fs.empty} italic ${cellCaseClass} ${
                             isCritical ? 'bg-rose-50/85 text-rose-700 font-semibold' : 'text-slate-500'
                           }`}
+                          style={cellStyle}
                         >
                           <span>{isCritical && showDeptPriority ? '(Kosong — Prioritas)' : '(Kosong)'}</span>
                           {canQuickEdit && onQuickEditSlot && shiftId && editableDeptId && (
@@ -304,7 +346,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                       <td
                         key={rIdx}
                         colSpan={run.span}
-                        className={`group relative border border-slate-200/90 px-2 py-2 align-middle break-words ${alignClass} ${cellCaseClass} ${cellBg}`}
+                        className={`group relative border border-slate-200/90 px-2 align-middle break-words ${alignClass} ${cellCaseClass} ${cellBg}`}
+                        style={cellStyle}
                       >
                         <div className={`space-y-1 pr-4 sm:pr-0 ${alignClass}`}>
                           {visibleAsgs.map((a) => {
@@ -327,6 +370,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                                     {info.tags.join(' · ')}
                                   </div>
                                 )}
+                                {renderManualNoteInline(info.manualNote, fs.cellTag)}
                               </div>
                             );
                           })}
@@ -355,22 +399,44 @@ export const OutputTable: React.FC<OutputTableProps> = ({
 
   if (outputMode === 'shift') {
     const groups = buildModeShiftStructure(schedule, state, isCompact);
+    const shWidths = isCompact ? colW?.shiftCompact : colW?.shiftStd;
     return (
       <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
-        <table className={`w-full border-collapse lg:table-fixed ${fs.table} bg-[#f9fbfd]`}>
+        <table
+          className={`w-full border-collapse ${shWidths || widthPct !== 100 ? 'table-fixed' : 'lg:table-fixed'} ${fs.table} bg-[#f9fbfd]`}
+          style={tableStyle}
+        >
           {isCompact ? (
             <colgroup>
-              <col className="w-[155px] sm:w-[200px]" />
-              <col className="w-[140px] sm:w-[210px]" />
-              <col />
+              <col
+                className={shWidths?.[0] ? undefined : 'w-[155px] sm:w-[200px]'}
+                style={shWidths?.[0] ? { width: `${shWidths[0]}px` } : undefined}
+              />
+              <col
+                className={shWidths?.[1] ? undefined : 'w-[140px] sm:w-[210px]'}
+                style={shWidths?.[1] ? { width: `${shWidths[1]}px` } : undefined}
+              />
+              <col style={shWidths?.[2] ? { width: `${shWidths[2]}px` } : undefined} />
             </colgroup>
           ) : (
             <colgroup>
-              <col className="w-[180px]" />
-              <col className="w-[130px]" />
-              <col className="w-[210px]" />
-              <col className="w-[200px]" />
-              <col />
+              <col
+                className={shWidths?.[0] ? undefined : 'w-[180px]'}
+                style={shWidths?.[0] ? { width: `${shWidths[0]}px` } : undefined}
+              />
+              <col
+                className={shWidths?.[1] ? undefined : 'w-[130px]'}
+                style={shWidths?.[1] ? { width: `${shWidths[1]}px` } : undefined}
+              />
+              <col
+                className={shWidths?.[2] ? undefined : 'w-[210px]'}
+                style={shWidths?.[2] ? { width: `${shWidths[2]}px` } : undefined}
+              />
+              <col
+                className={shWidths?.[3] ? undefined : 'w-[200px]'}
+                style={shWidths?.[3] ? { width: `${shWidths[3]}px` } : undefined}
+              />
+              <col style={shWidths?.[4] ? { width: `${shWidths[4]}px` } : undefined} />
             </colgroup>
           )}
           <thead className={colCaseClass}>
@@ -508,7 +574,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                     className={`${band} ${info?.isSwapped ? 'bg-amber-50/85' : ''} ${dim ? 'opacity-30' : ''}`}
                   >
                     {fr.firstS && (
-                      <td rowSpan={sg.rowSpan} className="border border-slate-200/90 px-2.5 py-2">
+                      <td rowSpan={sg.rowSpan} className="border border-slate-200/90 px-2.5" style={cellStyle}>
                         <ShiftBadge
                           label={sg.shiftMeta.label}
                           start={sg.shiftMeta.start}
@@ -523,7 +589,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                       fr.firstD && (
                         <td
                           rowSpan={fr.dSpan}
-                          className={`border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800 ${rowCaseClass}`}
+                          className={`border border-slate-200/90 px-2.5 font-bold text-slate-800 ${rowCaseClass}`}
+                          style={cellStyle}
                         >
                           <div>{fr.building}</div>
                           {fr.isIndependentTech && fr.deptName && (
@@ -538,7 +605,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         {fr.firstB && (
                           <td
                             rowSpan={fr.bSpan}
-                            className={`border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800 ${rowCaseClass}`}
+                            className={`border border-slate-200/90 px-2.5 font-bold text-slate-800 ${rowCaseClass}`}
+                            style={cellStyle}
                           >
                             {fr.building}
                           </td>
@@ -546,7 +614,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         {fr.firstD && (
                           <td
                             rowSpan={fr.dSpan}
-                            className={`border border-slate-200/90 px-2.5 py-2 font-semibold text-slate-800 ${rowCaseClass}`}
+                            className={`border border-slate-200/90 px-2.5 font-semibold text-slate-800 ${rowCaseClass}`}
+                            style={cellStyle}
                           >
                             {fr.deptName}
                           </td>
@@ -557,7 +626,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                       (isCompact ? (
                         <td
                           rowSpan={tSpan}
-                          className={`border border-slate-200/90 px-2.5 py-2 align-middle ${alignClass} ${cellCaseClass}`}
+                          className={`border border-slate-200/90 px-2.5 align-middle ${alignClass} ${cellCaseClass}`}
+                          style={cellStyle}
                         >
                           {info ? (
                             <div>
@@ -570,6 +640,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                                   {info.tags.join(' · ')}
                                 </div>
                               )}
+                              {renderManualNoteInline(info.manualNote, fs.listTag)}
                             </div>
                           ) : (
                             <span className="italic text-slate-400">Belum ada teknisi</span>
@@ -579,7 +650,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         <>
                           <td
                             rowSpan={tSpan}
-                            className={`border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800 align-middle ${alignClass} ${cellCaseClass}`}
+                            className={`border border-slate-200/90 px-2.5 font-bold text-slate-800 align-middle ${alignClass} ${cellCaseClass}`}
+                            style={cellStyle}
                           >
                             {info ? (
                               `${info.prefix}${info.techName}`
@@ -589,9 +661,17 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                           </td>
                           <td
                             rowSpan={tSpan}
-                            className={`border border-slate-200/90 px-2.5 py-2 ${fs.listTag} text-slate-600 align-middle ${cellCaseClass}`}
+                            className={`border border-slate-200/90 px-2.5 ${fs.listTag} text-slate-600 align-middle ${cellCaseClass}`}
+                            style={cellStyle}
                           >
-                            {info && info.tags.length ? info.tags.join(' · ') : '-'}
+                            {info && (info.tags.length > 0 || info.manualNote) ? (
+                              <div>
+                                {info.tags.length > 0 && <div>{info.tags.join(' · ')}</div>}
+                                {renderManualNoteInline(info.manualNote, fs.listTag)}
+                              </div>
+                            ) : (
+                              '-'
+                            )}
                           </td>
                         </>
                       ))}
@@ -607,22 +687,44 @@ export const OutputTable: React.FC<OutputTableProps> = ({
 
   // Dept mode (or Compact Gedung x Jam Kerja mode)
   const bGroups = buildModeDeptStructure(schedule, state, isCompact);
+  const dpWidths = isCompact ? colW?.deptCompact : colW?.deptStd;
   return (
     <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-300/80 bg-[#f4f7fb]">
-      <table className={`w-full border-collapse lg:table-fixed ${fs.table} bg-[#f9fbfd]`}>
+      <table
+        className={`w-full border-collapse ${dpWidths || widthPct !== 100 ? 'table-fixed' : 'lg:table-fixed'} ${fs.table} bg-[#f9fbfd]`}
+        style={tableStyle}
+      >
         {isCompact ? (
           <colgroup>
-            <col className="w-[155px] sm:w-[210px]" />
-            <col className="w-[155px] sm:w-[200px]" />
-            <col />
+            <col
+              className={dpWidths?.[0] ? undefined : 'w-[155px] sm:w-[210px]'}
+              style={dpWidths?.[0] ? { width: `${dpWidths[0]}px` } : undefined}
+            />
+            <col
+              className={dpWidths?.[1] ? undefined : 'w-[155px] sm:w-[200px]'}
+              style={dpWidths?.[1] ? { width: `${dpWidths[1]}px` } : undefined}
+            />
+            <col style={dpWidths?.[2] ? { width: `${dpWidths[2]}px` } : undefined} />
           </colgroup>
         ) : (
           <colgroup>
-            <col className="w-[130px]" />
-            <col className="w-[210px]" />
-            <col className="w-[180px]" />
-            <col className="w-[200px]" />
-            <col />
+            <col
+              className={dpWidths?.[0] ? undefined : 'w-[130px]'}
+              style={dpWidths?.[0] ? { width: `${dpWidths[0]}px` } : undefined}
+            />
+            <col
+              className={dpWidths?.[1] ? undefined : 'w-[210px]'}
+              style={dpWidths?.[1] ? { width: `${dpWidths[1]}px` } : undefined}
+            />
+            <col
+              className={dpWidths?.[2] ? undefined : 'w-[180px]'}
+              style={dpWidths?.[2] ? { width: `${dpWidths[2]}px` } : undefined}
+            />
+            <col
+              className={dpWidths?.[3] ? undefined : 'w-[200px]'}
+              style={dpWidths?.[3] ? { width: `${dpWidths[3]}px` } : undefined}
+            />
+            <col style={dpWidths?.[4] ? { width: `${dpWidths[4]}px` } : undefined} />
           </colgroup>
         )}
         <thead className={colCaseClass}>
@@ -672,7 +774,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         firstD && (
                           <td
                             rowSpan={db.totalRowsInDept}
-                            className={`border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800 ${rowCaseClass}`}
+                            className={`border border-slate-200/90 px-2.5 font-bold text-slate-800 ${rowCaseClass}`}
+                            style={cellStyle}
                           >
                             <div>{bg.building}</div>
                             {db.dept.isIndependentTech && (
@@ -692,7 +795,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                           {firstB && (
                             <td
                               rowSpan={bg.totalRowsInBuilding}
-                              className={`border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800 ${rowCaseClass}`}
+                              className={`border border-slate-200/90 px-2.5 font-bold text-slate-800 ${rowCaseClass}`}
+                              style={cellStyle}
                             >
                               {bg.building}
                             </td>
@@ -700,7 +804,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                           {firstD && (
                             <td
                               rowSpan={db.totalRowsInDept}
-                              className={`border border-slate-200/90 px-2.5 py-2 font-semibold text-slate-800 ${rowCaseClass}`}
+                              className={`border border-slate-200/90 px-2.5 font-semibold text-slate-800 ${rowCaseClass}`}
+                              style={cellStyle}
                             >
                               {db.dept.isMergedPlaceholder ? 'Semua Bagian (Gabungan)' : db.dept.name}
                               {showDeptPriority && db.dept.priorityTier === 'critical' && (
@@ -713,7 +818,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         </>
                       )}
                       {aIdx === 0 && (
-                        <td rowSpan={rc} className="border border-slate-200/90 px-2.5 py-2">
+                        <td rowSpan={rc} className="border border-slate-200/90 px-2.5" style={cellStyle}>
                           <ShiftBadge
                             label={sb.label}
                             color={sb.color}
@@ -723,7 +828,10 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         </td>
                       )}
                       {isCompact ? (
-                        <td className={`border border-slate-200/90 px-2.5 py-2 ${alignClass} ${cellCaseClass}`}>
+                        <td
+                          className={`border border-slate-200/90 px-2.5 ${alignClass} ${cellCaseClass}`}
+                          style={cellStyle}
+                        >
                           {info ? (
                             <div>
                               <div className="font-bold text-slate-800">
@@ -735,6 +843,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                                   {info.tags.join(' · ')}
                                 </div>
                               )}
+                              {renderManualNoteInline(info.manualNote, fs.listTag)}
                             </div>
                           ) : (
                             <span className="italic text-slate-400">Belum ada teknisi</span>
@@ -743,7 +852,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                       ) : (
                         <>
                           <td
-                            className={`border border-slate-200/90 px-2.5 py-2 font-bold text-slate-800 ${alignClass} ${cellCaseClass}`}
+                            className={`border border-slate-200/90 px-2.5 font-bold text-slate-800 ${alignClass} ${cellCaseClass}`}
+                            style={cellStyle}
                           >
                             {info ? (
                               `${info.prefix}${info.techName}`
@@ -752,9 +862,17 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                             )}
                           </td>
                           <td
-                            className={`border border-slate-200/90 px-2.5 py-2 ${fs.listTag} text-slate-600 ${cellCaseClass}`}
+                            className={`border border-slate-200/90 px-2.5 ${fs.listTag} text-slate-600 ${cellCaseClass}`}
+                            style={cellStyle}
                           >
-                            {info && info.tags.length ? info.tags.join(' · ') : '-'}
+                            {info && (info.tags.length > 0 || info.manualNote) ? (
+                              <div>
+                                {info.tags.length > 0 && <div>{info.tags.join(' · ')}</div>}
+                                {renderManualNoteInline(info.manualNote, fs.listTag)}
+                              </div>
+                            ) : (
+                              '-'
+                            )}
                           </td>
                         </>
                       )}

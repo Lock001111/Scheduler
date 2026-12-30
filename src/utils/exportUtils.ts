@@ -17,6 +17,7 @@ import {
 } from './outputView';
 import { getEffectiveAssignments } from './scheduler';
 import { buildTechTransitionLogs } from './transitions';
+import { stripRichText, toExcelRichTextOrPlain } from './richText';
 
 export async function exportScheduleToExcel(
   schedule: ScheduleRecord,
@@ -36,6 +37,30 @@ export async function exportScheduleToExcel(
   const cellTxt = (s: string) => applyTextTransform(s, styleCfg.textTransformCells);
   const techAlign = styleCfg.techNameAlign;
   const showDeptPriority = displayOptions?.showDeptPriority !== false;
+  const widthScale = (styleCfg.tableScaleWidth ?? 100) / 100;
+  const heightScale = (styleCfg.tableScaleHeight ?? 100) / 100;
+  const colW = styleCfg.tableColWidths;
+  const pxToExcelW = (px: number) => Math.max(8, Math.round(px / 7));
+  const scaledH = (baseH: number) => Math.max(18, Math.round(baseH * heightScale));
+  const scaledW = (baseW: number) => Math.max(8, Math.round(baseW * widthScale));
+
+  const formatNoteSuffixForExcel = (
+    prefixLines: string[],
+    manualNote: string,
+    baseFont: Partial<ExcelJS.Font>,
+    sep = '\nCatatan: '
+  ): string | ExcelJS.CellRichTextValue => {
+    const joined = prefixLines.join('\n');
+    if (!manualNote) return joined;
+    const rt = toExcelRichTextOrPlain(manualNote, baseFont, 4);
+    if (typeof rt === 'string') {
+      return joined ? `${joined}${sep}${rt}` : `Catatan: ${rt}`;
+    }
+    const prefixText = joined ? `${joined}${sep}` : 'Catatan: ';
+    return {
+      richText: [{ text: prefixText, font: baseFont }, ...rt.richText],
+    };
+  };
 
   const fmtShift = (label: string, start?: string, end?: string) => {
     const p = splitShiftLabelAndTime(label, start, end);
@@ -183,18 +208,42 @@ export async function exportScheduleToExcel(
           const hBk = run.asgs.some((a) => a.isBackup);
           const hFx = run.asgs.some((a) => a.isFixed);
           const refDeptId = run.depts[0]?.compactDeptIds?.[0] || run.depts[0]?.id || '';
-          const lines = run.asgs.map((a) => {
-            const info = formatAssignmentTags(a, refDeptId, schedule, state, run.span, displayOptions);
-            return cellTxt(`${info.prefix}${info.techName}${info.tags.length ? ` (${info.tags.join(' · ')})` : ''}`);
-          });
-          maxL = Math.max(maxL, lines.length);
-          cell.value = lines.join('\n');
-          cell.font = {
+          const cellFontColor = hSw ? 'FF92400E' : hSp ? 'FF0F766E' : hBk ? 'FF0369A1' : hFx ? 'FF5B21B6' : 'FF0F172A';
+          const baseCellFont: Partial<ExcelJS.Font> = {
             name: 'Calibri',
             size: sz(11),
             bold: true,
-            color: { argb: hSw ? 'FF92400E' : hSp ? 'FF0F766E' : hBk ? 'FF0369A1' : hFx ? 'FF5B21B6' : 'FF0F172A' },
+            color: { argb: cellFontColor },
           };
+          const richParts: ExcelJS.RichText[] = [];
+          let hasRich = false;
+          const plainLines: string[] = [];
+          run.asgs.forEach((a, idx) => {
+            const info = formatAssignmentTags(a, refDeptId, schedule, state, run.span, displayOptions);
+            const mainText = cellTxt(`${info.prefix}${info.techName}${info.tags.length ? ` (${info.tags.join(' · ')})` : ''}`);
+            plainLines.push(info.manualNote ? `${mainText} (Catatan: ${stripRichText(info.manualNote)})` : mainText);
+            if (idx > 0) richParts.push({ text: '\n', font: baseCellFont });
+            richParts.push({ text: mainText, font: baseCellFont });
+            if (info.manualNote) {
+              hasRich = true;
+              const noteFont: Partial<ExcelJS.Font> = {
+                name: 'Calibri',
+                size: Math.max(8, sz(9.5)),
+                bold: false,
+                color: { argb: 'FF334155' },
+              };
+              const noteRt = toExcelRichTextOrPlain(info.manualNote, noteFont, 4);
+              richParts.push({ text: '\nCatatan: ', font: { ...noteFont, bold: true } });
+              if (typeof noteRt === 'string') {
+                richParts.push({ text: noteRt, font: noteFont });
+              } else {
+                richParts.push(...noteRt.richText);
+              }
+            }
+          });
+          maxL = Math.max(maxL, plainLines.length + (hasRich ? 1 : 0));
+          cell.value = hasRich ? { richText: richParts } : plainLines.join('\n');
+          cell.font = baseCellFont;
           cell.fill = {
             type: 'pattern',
             pattern: 'solid',
@@ -205,12 +254,26 @@ export async function exportScheduleToExcel(
         ci += run.span;
       });
 
-      r.height = Math.max(32, maxL * 20);
+      r.height = scaledH(Math.max(32, maxL * 20));
       cRow++;
     });
 
-    ws.getColumn(1).width = 24;
-    for (let c = 2; c <= tCols; c++) ws.getColumn(c).width = 26;
+    const mCw = colW?.matrix || {};
+    ws.getColumn(1).width = mCw.shift ? scaledW(pxToExcelW(mCw.shift)) : scaledW(24);
+    let colIdx = 2;
+    bData.forEach((bg) => {
+      if (bg.isMergedBuilding) {
+        const px = mCw[`bldg:${bg.building}`];
+        ws.getColumn(colIdx).width = px ? scaledW(pxToExcelW(px)) : scaledW(26);
+        colIdx++;
+      } else {
+        bg.deptBlocks.forEach((db) => {
+          const px = mCw[`dept:${db.dept.id}`];
+          ws.getColumn(colIdx).width = px ? scaledW(pxToExcelW(px)) : scaledW(26);
+          colIdx++;
+        });
+      }
+    });
   } else if (isCompact) {
     const hr = ws.getRow(4);
     hr.values = (
@@ -285,7 +348,12 @@ export async function exportScheduleToExcel(
                 const techVal = cellTxt(
                   `${inf.prefix}${inf.techName}${inf.tags.length ? `\n(${inf.tags.join(' · ')})` : ''}`
                 );
-                r.values = [jl, bldgLabel, techVal];
+                const techCellFont: Partial<ExcelJS.Font> = { name: 'Calibri', size: sz(11), bold: true };
+                r.values = [
+                  jl,
+                  bldgLabel,
+                  formatNoteSuffixForExcel([techVal], inf.manualNote, techCellFont),
+                ];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
                   c.font = { name: 'Calibri', size: sz(cn === 1 ? 12 : 11), bold: true };
@@ -297,7 +365,7 @@ export async function exportScheduleToExcel(
                   };
                 });
               }
-              r.height = 30;
+              r.height = scaledH(30);
               cRow++;
               vi++;
             });
@@ -309,7 +377,12 @@ export async function exportScheduleToExcel(
         }
         if (cRow - 1 > ss) ws.mergeCells(ss, 1, cRow - 1, 1);
       });
-      ws.columns = [{ width: 24 }, { width: 28 }, { width: 38 }];
+      const scW = colW?.shiftCompact;
+      ws.columns = [
+        { width: scaledW(scW?.[0] ? pxToExcelW(scW[0]) : 24) },
+        { width: scaledW(scW?.[1] ? pxToExcelW(scW[1]) : 28) },
+        { width: scaledW(scW?.[2] ? pxToExcelW(scW[2]) : 38) },
+      ];
     } else {
       let dn = 0;
       bData.forEach((bg) => {
@@ -344,7 +417,12 @@ export async function exportScheduleToExcel(
                 const techVal = cellTxt(
                   `${inf.prefix}${inf.techName}${inf.tags.length ? `\n(${inf.tags.join(' · ')})` : ''}`
                 );
-                r.values = [bldgLabel, jl, techVal];
+                const techCellFont: Partial<ExcelJS.Font> = { name: 'Calibri', size: sz(11), bold: true };
+                r.values = [
+                  bldgLabel,
+                  jl,
+                  formatNoteSuffixForExcel([techVal], inf.manualNote, techCellFont),
+                ];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
                   c.font = { name: 'Calibri', size: sz(cn === 2 ? 12 : 11), bold: true };
@@ -356,7 +434,7 @@ export async function exportScheduleToExcel(
                   };
                 });
               }
-              r.height = 30;
+              r.height = scaledH(30);
               cRow++;
               vi++;
             });
@@ -365,7 +443,12 @@ export async function exportScheduleToExcel(
           if (cRow - 1 > ds) ws.mergeCells(ds, 1, cRow - 1, 1);
         });
       });
-      ws.columns = [{ width: 28 }, { width: 24 }, { width: 38 }];
+      const dcW = colW?.deptCompact;
+      ws.columns = [
+        { width: scaledW(dcW?.[0] ? pxToExcelW(dcW[0]) : 28) },
+        { width: scaledW(dcW?.[1] ? pxToExcelW(dcW[1]) : 24) },
+        { width: scaledW(dcW?.[2] ? pxToExcelW(dcW[2]) : 38) },
+      ];
     }
   } else {
     const hr = ws.getRow(4);
@@ -436,12 +519,22 @@ export async function exportScheduleToExcel(
                   runStartRow = cRow;
                 }
                 const inf = formatAssignmentTags(a, db.dept.id, schedule, state, 1, displayOptions);
+                const noteFont: Partial<ExcelJS.Font> = { name: 'Calibri', size: sz(10.5), bold: false, color: { argb: 'FF334155' } };
+                const ketVal =
+                  inf.tags.length || inf.manualNote
+                    ? formatNoteSuffixForExcel(
+                        inf.tags.length ? [cellTxt(inf.tags.join(' | '))] : [],
+                        inf.manualNote,
+                        noteFont,
+                        ' | Catatan: '
+                      )
+                    : cellTxt('-');
                 r.values = [
                   jl,
                   rowTxt(bb.building),
                   rowTxt(db.dept.name),
                   cellTxt(`${inf.prefix}${inf.techName}`),
-                  cellTxt(inf.tags.join(' | ') || '-'),
+                  ketVal,
                 ];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
@@ -454,7 +547,7 @@ export async function exportScheduleToExcel(
                   };
                 });
               }
-              r.height = 30;
+              r.height = scaledH(30);
               cRow++;
               vi++;
             });
@@ -468,7 +561,14 @@ export async function exportScheduleToExcel(
         }
         if (cRow - 1 > ss) ws.mergeCells(ss, 1, cRow - 1, 1);
       });
-      ws.columns = [{ width: 24 }, { width: 20 }, { width: 28 }, { width: 26 }, { width: 42 }];
+      const ssW = colW?.shiftStd;
+      ws.columns = [
+        { width: scaledW(ssW?.[0] ? pxToExcelW(ssW[0]) : 24) },
+        { width: scaledW(ssW?.[1] ? pxToExcelW(ssW[1]) : 20) },
+        { width: scaledW(ssW?.[2] ? pxToExcelW(ssW[2]) : 28) },
+        { width: scaledW(ssW?.[3] ? pxToExcelW(ssW[3]) : 26) },
+        { width: scaledW(ssW?.[4] ? pxToExcelW(ssW[4]) : 42) },
+      ];
     } else {
       let dn = 0;
       bData.forEach((bg) => {
@@ -499,12 +599,22 @@ export async function exportScheduleToExcel(
                 });
               } else {
                 const inf = formatAssignmentTags(a, db.dept.id, schedule, state, 1, displayOptions);
+                const noteFont: Partial<ExcelJS.Font> = { name: 'Calibri', size: sz(10.5), bold: false, color: { argb: 'FF334155' } };
+                const ketVal =
+                  inf.tags.length || inf.manualNote
+                    ? formatNoteSuffixForExcel(
+                        inf.tags.length ? [cellTxt(inf.tags.join(' | '))] : [],
+                        inf.manualNote,
+                        noteFont,
+                        ' | Catatan: '
+                      )
+                    : cellTxt('-');
                 r.values = [
                   rowTxt(bg.building),
                   dName,
                   jl,
                   cellTxt(`${inf.prefix}${inf.techName}`),
-                  cellTxt(inf.tags.join(' | ') || '-'),
+                  ketVal,
                 ];
                 r.eachCell((c, cn) => {
                   c.border = bThin;
@@ -517,7 +627,7 @@ export async function exportScheduleToExcel(
                   };
                 });
               }
-              r.height = 30;
+              r.height = scaledH(30);
               cRow++;
               vi++;
             });
@@ -527,7 +637,14 @@ export async function exportScheduleToExcel(
         });
         if (cRow - 1 > bs) ws.mergeCells(bs, 1, cRow - 1, 1);
       });
-      ws.columns = [{ width: 20 }, { width: 28 }, { width: 24 }, { width: 26 }, { width: 42 }];
+      const dsW = colW?.deptStd;
+      ws.columns = [
+        { width: scaledW(dsW?.[0] ? pxToExcelW(dsW[0]) : 20) },
+        { width: scaledW(dsW?.[1] ? pxToExcelW(dsW[1]) : 28) },
+        { width: scaledW(dsW?.[2] ? pxToExcelW(dsW[2]) : 24) },
+        { width: scaledW(dsW?.[3] ? pxToExcelW(dsW[3]) : 26) },
+        { width: scaledW(dsW?.[4] ? pxToExcelW(dsW[4]) : 42) },
+      ];
     }
   }
 
@@ -558,18 +675,26 @@ export async function exportScheduleToExcel(
     // Body row: single merged block or evenly split side-by-side columns
     const getColWidth = (colIdx: number) => ws.getColumn(colIdx).width || 22;
 
+    const noteBodyFont: Partial<ExcelJS.Font> = {
+      name: 'Consolas',
+      size: 10,
+      bold: false,
+      color: { argb: 'FF1E293B' },
+    };
+
     if (noteColumns.length === 1 || tCols < noteColumns.length) {
-      const combined = noteColumns.map((col) => expandTabs(col, 4)).join('\n\n');
+      const joinedRaw = noteColumns.join('\n\n');
+      const combinedPlain = expandTabs(stripRichText(joinedRaw), 4);
       if (tCols > 1) ws.mergeCells(cRow, 1, cRow, tCols);
       for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
       const nc = ws.getCell(cRow, 1);
-      nc.value = combined;
-      nc.font = { name: 'Consolas', size: 10, bold: false, color: { argb: 'FF1E293B' } };
+      nc.value = toExcelRichTextOrPlain(joinedRaw, noteBodyFont, 4);
+      nc.font = noteBodyFont;
       nc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
       nc.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
       let totalWidth = 0;
       for (let c = 1; c <= tCols; c++) totalWidth += getColWidth(c);
-      ws.getRow(cRow).height = Math.max(28, estimateWrappedLines(combined, totalWidth) * 15.5 + 12);
+      ws.getRow(cRow).height = Math.max(28, estimateWrappedLines(combinedPlain, totalWidth) * 15.5 + 12);
     } else {
       const n = noteColumns.length;
       const baseSpan = Math.floor(tCols / n);
@@ -582,15 +707,15 @@ export async function exportScheduleToExcel(
         const ec = curCol + span - 1;
         if (ec > sc) ws.mergeCells(cRow, sc, cRow, ec);
         for (let c = sc; c <= ec; c++) ws.getCell(cRow, c).border = bThin;
-        const expanded = expandTabs(rawCol, 4);
+        const expandedPlain = expandTabs(stripRichText(rawCol), 4);
         const cell = ws.getCell(cRow, sc);
-        cell.value = expanded;
-        cell.font = { name: 'Consolas', size: 10, bold: false, color: { argb: 'FF1E293B' } };
+        cell.value = toExcelRichTextOrPlain(rawCol, noteBodyFont, 4);
+        cell.font = noteBodyFont;
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
         cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
         let segWidth = 0;
         for (let c = sc; c <= ec; c++) segWidth += getColWidth(c);
-        maxLines = Math.max(maxLines, estimateWrappedLines(expanded, segWidth));
+        maxLines = Math.max(maxLines, estimateWrappedLines(expandedPlain, segWidth));
         curCol = ec + 1;
       });
       ws.getRow(cRow).height = Math.max(28, maxLines * 15.5 + 12);

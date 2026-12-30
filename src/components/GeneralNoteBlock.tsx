@@ -1,6 +1,7 @@
 import React from 'react';
 import type { ScheduleRecord } from '../types/schedule';
-import { expandTabs, getGeneralNoteColumns } from '../utils/outputView';
+import { getGeneralNoteColumns } from '../utils/outputView';
+import { RichText } from './RichText';
 
 interface GeneralNoteBlockProps {
   schedule: ScheduleRecord | null | undefined;
@@ -34,7 +35,7 @@ export const GeneralNoteBlock: React.FC<GeneralNoteBlockProps> = ({ schedule, cl
               key={idx}
               className={`whitespace-pre-wrap break-words font-mono-data text-[11.5px] leading-relaxed text-slate-800 ${dividerClass}`}
             >
-              {expandTabs(col, 4)}
+              <RichText text={col} tabSize={4} />
             </div>
           );
         })}

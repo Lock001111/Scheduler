@@ -8,11 +8,14 @@ import {
   Copy,
   FileSpreadsheet,
   Image as ImageIcon,
+  Maximize2,
+  Minimize2,
   NotebookPen,
   Pencil,
   Plus,
   RefreshCw,
   RotateCw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -21,6 +24,7 @@ import type {
   AppState,
   OutputDisplayOptions,
   OutputMode,
+  OutputTableStyleConfig,
   ScheduleRecord,
   ShiftDefinition,
   SpecialAssignment,
@@ -30,6 +34,7 @@ import type {
 } from '../types/schedule';
 import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair, uid } from '../utils/dates';
+import { normalizeOutputStyleConfig } from '../utils/defaults';
 import { exportElementToPng, exportScheduleToExcel } from '../utils/exportUtils';
 import { buildModeDeptStructure } from '../utils/outputView';
 import {
@@ -49,6 +54,7 @@ import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
 import { RotationChangeConfirmModal, type PendingConfirmedAction } from './RotationChangeConfirmModal';
 import { RotationDiagramModal } from './RotationDiagramModal';
+import { TableSizePanel } from './TableSizePanel';
 import {
   ExportPreviewModal,
   ManualNotesModal,
@@ -158,10 +164,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   } | null>(null);
   const [exportPreviewType, setExportPreviewType] = useState<'excel' | 'image' | null>(null);
   const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
+  const [showTableSizePanel, setShowTableSizePanel] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<{
     modal: PendingConfirmedAction;
     after?: () => void;
   } | null>(null);
+
+  const handleUpdateOutputStyle = (patch: Partial<OutputTableStyleConfig>) => {
+    const current = normalizeOutputStyleConfig(state.outputStyleConfig);
+    const nextStyle: OutputTableStyleConfig = { ...current, ...patch };
+    onSaveState({
+      ...state,
+      outputStyleConfig: nextStyle,
+    });
+  };
 
   // Weekly custom shift builder form state
   const [editingCustomShiftId, setEditingCustomShiftId] = useState<string | null>(null);
@@ -1597,38 +1613,24 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             <button
               type="button"
               disabled={!activeSchedule}
-              onClick={() => setNotesModalOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
-            >
-              <NotebookPen className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Keterangan Manual</span>
-            </button>
-            <button
-              type="button"
-              disabled={!activeSchedule}
               onClick={() => setSwapModalOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40 whitespace-nowrap"
             >
               <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
               <span>Tukar Shift</span>
             </button>
             <button
               type="button"
-              disabled={!activeSchedule}
-              onClick={() => setExportPreviewType('excel')}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+              onClick={() => setShowTableSizePanel((v) => !v)}
+              className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                showTableSizePanel
+                  ? 'border-blue-700 bg-blue-800 text-white hover:bg-blue-900'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+              title="Atur lebar kolom, skala lebar seluruh tabel, dan tinggi baris"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
-              <span>Excel (.xlsx)</span>
-            </button>
-            <button
-              type="button"
-              disabled={!activeSchedule}
-              onClick={() => setExportPreviewType('image')}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-800 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-40"
-            >
-              <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>Gambar (.png)</span>
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+              <span>Ukuran Tabel</span>
             </button>
           </div>
         </div>
@@ -1717,110 +1719,205 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </div>
         )}
 
-        {/* Exportable Printable Banner + Table */}
-        <div ref={exportAreaRef} className="rounded-lg border border-slate-200 bg-[#f8fafd] p-2.5 sm:p-4">
-          <OutputHeaderBanner
-            schedule={activeSchedule}
-            state={state}
-            fallbackWeek={dashboard.weekNumber}
-            fallbackYear={dashboard.year}
-            showSavedTimestamp
-            rightControls={
-              <div className="inline-flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={activeHistIdx <= 0}
-                  onClick={() => activeHistIdx > 0 && onSelectSchedule(sortedHistoryAsc[activeHistIdx - 1])}
-                  className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
-                  title="Jadwal Tersimpan Sebelumnya"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                {(() => {
-                  const outW = activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber;
-                  const outY = activeSchedule ? activeSchedule.year : dashboard.year;
-                  const isOutCur = outW === actual.week && outY === actual.year;
-                  const isOutNxt = outW === nextActual.week && outY === nextActual.year;
-                  return (
-                    <span
-                      className={`rounded-md border px-2.5 sm:px-3 py-1 text-xs font-bold font-mono-data tabular-nums ${
-                        isOutCur
-                          ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
-                          : isOutNxt
-                            ? 'bg-sky-100 border-sky-300 text-sky-900'
-                            : 'bg-[#eef3fa] border-slate-200 text-slate-800'
-                      }`}
-                    >
-                      Week #{outW} ({outY})
-                    </span>
-                  );
-                })()}
-                <button
-                  type="button"
-                  disabled={activeHistIdx === -1 || activeHistIdx >= sortedHistoryAsc.length - 1}
-                  onClick={() =>
-                    activeHistIdx !== -1 &&
-                    activeHistIdx < sortedHistoryAsc.length - 1 &&
-                    onSelectSchedule(sortedHistoryAsc[activeHistIdx + 1])
-                  }
-                  className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
-                  title="Jadwal Tersimpan Berikutnya"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => updateCompactOutput(!isCompactOutput)}
-                  className={`no-export inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                    isCompactOutput
-                      ? 'border-blue-800 bg-blue-800 text-white hover:bg-blue-900'
-                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                  }`}
-                  title={
-                    isCompactOutput
-                      ? 'Tabel Compact aktif (hanya Gedung, Jam Kerja, Teknisi kecuali Independen) — klik untuk kembali ke Tabel Standar'
-                      : 'Tabel Standar aktif — klik untuk beralih ke Tabel Compact'
-                  }
-                >
-                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-                  <span>{isCompactOutput ? 'Compact' : 'Standar'}</span>
-                </button>
+        {/* Live Table Size & Column Width Controls (no-export) */}
+        <TableSizePanel
+          open={showTableSizePanel}
+          onClose={() => setShowTableSizePanel(false)}
+          schedule={activeSchedule}
+          state={state}
+          outputMode={outputMode}
+          isCompact={isCompactOutput}
+          onUpdateStyle={handleUpdateOutputStyle}
+        />
+
+        {/* Exportable Printable Banner + Table WITH Right-Side Icon Action Rail */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-start gap-2.5 sm:gap-3">
+          <div ref={exportAreaRef} className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-[#f8fafd] p-2.5 sm:p-4">
+            <OutputHeaderBanner
+              schedule={activeSchedule}
+              state={state}
+              fallbackWeek={dashboard.weekNumber}
+              fallbackYear={dashboard.year}
+              showSavedTimestamp
+              rightControls={
+                <div className="inline-flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={activeHistIdx <= 0}
+                    onClick={() => activeHistIdx > 0 && onSelectSchedule(sortedHistoryAsc[activeHistIdx - 1])}
+                    className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                    title="Jadwal Tersimpan Sebelumnya"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  {(() => {
+                    const outW = activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber;
+                    const outY = activeSchedule ? activeSchedule.year : dashboard.year;
+                    const isOutCur = outW === actual.week && outY === actual.year;
+                    const isOutNxt = outW === nextActual.week && outY === nextActual.year;
+                    return (
+                      <span
+                        className={`rounded-md border px-2.5 sm:px-3 py-1 text-xs font-bold font-mono-data tabular-nums ${
+                          isOutCur
+                            ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                            : isOutNxt
+                              ? 'bg-sky-100 border-sky-300 text-sky-900'
+                              : 'bg-[#eef3fa] border-slate-200 text-slate-800'
+                        }`}
+                      >
+                        Week #{outW} ({outY})
+                      </span>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    disabled={activeHistIdx === -1 || activeHistIdx >= sortedHistoryAsc.length - 1}
+                    onClick={() =>
+                      activeHistIdx !== -1 &&
+                      activeHistIdx < sortedHistoryAsc.length - 1 &&
+                      onSelectSchedule(sortedHistoryAsc[activeHistIdx + 1])
+                    }
+                    className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                    title="Jadwal Tersimpan Berikutnya"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              }
+            />
+
+            <OutputTable
+              schedule={activeSchedule}
+              state={state}
+              outputMode={outputMode}
+              isCompact={isCompactOutput}
+              techFilterUid={techFilterUid}
+              displayOptions={displayOptions}
+              canQuickEdit={Boolean(activeSchedule)}
+              onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
+                shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
+              }
+            />
+
+            {activeSchedule && activeSchedule.swaps.length > 0 && (
+              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+                <ul className="list-disc pl-5 space-y-0.5">
+                  {activeSchedule.swaps.map((sw) => (
+                    <li key={sw.id}>
+                      <strong>
+                        {sw.participants
+                          .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                          .join(' → ')}
+                      </strong>
+                      {sw.note ? ` — ${sw.note}` : ''}
+                    </li>
+                  ))}
+                </ul>
               </div>
-            }
-          />
+            )}
 
-          <OutputTable
-            schedule={activeSchedule}
-            state={state}
-            outputMode={outputMode}
-            isCompact={isCompactOutput}
-            techFilterUid={techFilterUid}
-            displayOptions={displayOptions}
-            canQuickEdit={Boolean(activeSchedule)}
-            onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
-              shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
-            }
-          />
+            <GeneralNoteBlock schedule={activeSchedule} />
+          </div>
 
-          {activeSchedule && activeSchedule.swaps.length > 0 && (
-            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-              <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
-              <ul className="list-disc pl-5 space-y-0.5">
-                {activeSchedule.swaps.map((sw) => (
-                  <li key={sw.id}>
-                    <strong>
-                      {sw.participants
-                        .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
-                        .join(' → ')}
-                    </strong>
-                    {sw.note ? ` — ${sw.note}` : ''}
-                  </li>
-                ))}
-              </ul>
+          {/* Right-Side Vertical Icon Action Rail (strictly outside exportAreaRef & marked no-export) */}
+          <aside
+            aria-label="Aksi cepat output jadwal"
+            className="no-export shrink-0 flex flex-row sm:flex-col items-center justify-center sm:justify-start gap-2.5 sm:sticky sm:top-20 rounded-xl border border-slate-200 bg-slate-50/90 p-2 shadow-sm"
+          >
+            {/* 1. Keterangan Manual */}
+            <div className="group relative">
+              <button
+                type="button"
+                disabled={!activeSchedule}
+                onClick={() => setNotesModalOpen(true)}
+                aria-label="Keterangan Manual — Edit catatan umum & per teknisi"
+                title="Keterangan Manual: Edit catatan tambahan umum dan keterangan per teknisi"
+                className="flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 shadow-xs transition-all hover:border-blue-400 hover:bg-blue-50 hover:text-blue-900 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <NotebookPen className="h-5 w-5" />
+              </button>
+              <div className="pointer-events-none hidden sm:block absolute right-full top-1/2 mr-3 -translate-y-1/2 z-30 w-52 rounded-lg bg-slate-900 px-3 py-2 text-left text-white shadow-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                <div className="text-[11.5px] font-bold">Keterangan Manual</div>
+                <div className="text-[10.5px] text-slate-300 leading-snug mt-0.5">
+                  Tambah atau format catatan umum &amp; catatan per teknisi.
+                </div>
+              </div>
             </div>
-          )}
 
-          <GeneralNoteBlock schedule={activeSchedule} />
+            {/* 2. Mode Compact / Standar */}
+            <div className="group relative">
+              <button
+                type="button"
+                onClick={() => updateCompactOutput(!isCompactOutput)}
+                aria-label={isCompactOutput ? 'Mode Compact aktif — klik untuk Standar' : 'Mode Standar aktif — klik untuk Compact'}
+                title={
+                  isCompactOutput
+                    ? 'Mode Compact aktif (ringkas: Gedung, Jam Kerja, Teknisi). Klik untuk beralih ke Standar.'
+                    : 'Mode Standar aktif (lengkap). Klik untuk beralih ke Compact.'
+                }
+                className={`flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-xl border shadow-xs transition-all ${
+                  isCompactOutput
+                    ? 'border-blue-800 bg-blue-800 text-white hover:bg-blue-900'
+                    : 'border-slate-300 bg-white text-slate-700 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-900'
+                }`}
+              >
+                {isCompactOutput ? <Maximize2 className="h-5 w-5" /> : <Minimize2 className="h-5 w-5" />}
+              </button>
+              <div className="pointer-events-none hidden sm:block absolute right-full top-1/2 mr-3 -translate-y-1/2 z-30 w-52 rounded-lg bg-slate-900 px-3 py-2 text-left text-white shadow-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                <div className="text-[11.5px] font-bold">
+                  Mode: {isCompactOutput ? 'Compact' : 'Standar'}
+                </div>
+                <div className="text-[10.5px] text-slate-300 leading-snug mt-0.5">
+                  {isCompactOutput
+                    ? 'Tampilan ringkas aktif. Klik untuk beralih ke tampilan Standar lengkap.'
+                    : 'Tampilan Standar lengkap aktif. Klik untuk meringkas ke mode Compact.'}
+                </div>
+              </div>
+            </div>
+
+            <div className="h-8 w-px sm:h-px sm:w-8 bg-slate-200" />
+
+            {/* 3. Expor Excel (.xlsx) */}
+            <div className="group relative">
+              <button
+                type="button"
+                disabled={!activeSchedule}
+                onClick={() => setExportPreviewType('excel')}
+                aria-label="Expor Excel (.xlsx)"
+                title="Expor Excel (.xlsx): Preview dan unduh jadwal sebagai file spreadsheet"
+                className="flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-xl border border-emerald-700 bg-emerald-700 text-white shadow-xs transition-all hover:bg-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <FileSpreadsheet className="h-5 w-5" />
+              </button>
+              <div className="pointer-events-none hidden sm:block absolute right-full top-1/2 mr-3 -translate-y-1/2 z-30 w-52 rounded-lg bg-slate-900 px-3 py-2 text-left text-white shadow-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                <div className="text-[11.5px] font-bold">Expor Excel (.xlsx)</div>
+                <div className="text-[10.5px] text-slate-300 leading-snug mt-0.5">
+                  Lihat preview lalu unduh jadwal, format catatan, &amp; log ke Excel.
+                </div>
+              </div>
+            </div>
+
+            {/* 4. Expor PNG (.png) */}
+            <div className="group relative">
+              <button
+                type="button"
+                disabled={!activeSchedule}
+                onClick={() => setExportPreviewType('image')}
+                aria-label="Expor PNG (.png)"
+                title="Expor PNG (.png): Preview dan simpan jadwal sebagai gambar resolusi tinggi"
+                className="flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-xl border border-blue-800 bg-blue-800 text-white shadow-xs transition-all hover:bg-blue-900 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <ImageIcon className="h-5 w-5" />
+              </button>
+              <div className="pointer-events-none hidden sm:block absolute right-full top-1/2 mr-3 -translate-y-1/2 z-30 w-52 rounded-lg bg-slate-900 px-3 py-2 text-left text-white shadow-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                <div className="text-[11.5px] font-bold">Expor PNG (.png)</div>
+                <div className="text-[10.5px] text-slate-300 leading-snug mt-0.5">
+                  Lihat preview lalu simpan jadwal beserta catatan sebagai gambar PNG.
+                </div>
+              </div>
+            </div>
+          </aside>
         </div>
       </section>
 

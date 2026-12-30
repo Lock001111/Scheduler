@@ -3,7 +3,7 @@ import { BarChart3, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { AppState, OvertimeLogEntry, ScheduleRecord, SpecialLogEntry, SwapLogEntry } from '../types/schedule';
 import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair } from '../utils/dates';
-import { expandTabs, getGeneralNoteColumns } from '../utils/outputView';
+import { getGeneralNoteColumns } from '../utils/outputView';
 import {
   buildScheduleRecord,
   findShiftForSchedule,
@@ -16,6 +16,7 @@ import {
 import { Modal } from './Modal';
 import { OvertimeFormModal } from './OvertimeModals';
 import { PaginationBar, type PageSizeOption } from './PaginationBar';
+import { RichText } from './RichText';
 import { WeekNavigator } from './WeekNavigator';
 
 interface HistoryTabProps {
@@ -1085,7 +1086,14 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                 <div className="text-slate-700 mt-0.5 whitespace-pre-wrap break-words font-mono-data text-[11px]">
                   {(() => {
                     const cols = getGeneralNoteColumns(activeDetailSchedule);
-                    if (cols.length > 0) return cols.map((c) => expandTabs(c, 4)).join('\n---\n');
+                    if (cols.length > 0) {
+                      return cols.map((c, idx) => (
+                        <React.Fragment key={idx}>
+                          {idx > 0 && <div className="my-1 border-t border-slate-200" />}
+                          <RichText text={c} tabSize={4} />
+                        </React.Fragment>
+                      ));
+                    }
                     return activeDetailSchedule.customPeriodNote?.trim() || '-';
                   })()}
                 </div>

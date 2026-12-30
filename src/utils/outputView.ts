@@ -901,7 +901,7 @@ export function formatAssignmentTags(
   state: AppState,
   spanCount = 1,
   displayOptions?: OutputDisplayOptions
-): { prefix: string; techName: string; tags: string[]; isSwapped: boolean } {
+): { prefix: string; techName: string; tags: string[]; manualNote: string; isSwapped: boolean } {
   const showRangkap = displayOptions?.showRangkap !== false;
   const showMeta = displayOptions?.showRotationAndMeta !== false;
   const showSwap = displayOptions?.showSwapStatus !== false;
@@ -949,8 +949,6 @@ export function formatAssignmentTags(
       }`
     );
   }
-  if (mn) tags.push(`Catatan: ${mn}`);
-
   const prefix =
     isSwapped && showSwap
       ? '⇄ '
@@ -963,7 +961,7 @@ export function formatAssignmentTags(
               ? '🛡 '
               : ''
         : '';
-  return { prefix, techName: tech?.name || '-', tags, isSwapped };
+  return { prefix, techName: tech?.name || '-', tags, manualNote: mn || '', isSwapped };
 }
 
 /**

@@ -114,6 +114,8 @@ export const DEFAULT_OUTPUT_STYLE_CONFIG: OutputTableStyleConfig = {
   periodIncludeDayName: true,
   periodIncludeCustomNote: true,
   periodShowBox: true,
+  tableScaleWidth: 100,
+  tableScaleHeight: 100,
 };
 
 export function normalizeOutputStyleConfig(raw: unknown): OutputTableStyleConfig {
@@ -126,7 +128,36 @@ export function normalizeOutputStyleConfig(raw: unknown): OutputTableStyleConfig
     val === 'center' || val === 'right' ? val : 'left';
   const normalizePeriodWeight = (val: unknown): OutputPeriodWeight =>
     val === 'normal' || val === 'semibold' ? val : 'bold';
+  const clampNum = (val: unknown, min: number, max: number, fallback: number) => {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+  };
   const rawTitle = typeof r.outputTitle === 'string' ? r.outputTitle.trim() : '';
+
+  const sanitizeMatrixMap = (obj: unknown): Record<string, number> | undefined => {
+    if (!obj || typeof obj !== 'object') return undefined;
+    const out: Record<string, number> = {};
+    Object.entries(obj as Record<string, unknown>).forEach(([k, v]) => {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 70 && n <= 520) out[k] = Math.round(n);
+    });
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+  const sanitizeNumArr = (arr: unknown): number[] | undefined => {
+    if (!Array.isArray(arr)) return undefined;
+    const out = arr.map((v) => clampNum(v, 70, 560, 0));
+    return out.some((x) => x > 0) ? out : undefined;
+  };
+  const rawCw = r.tableColWidths && typeof r.tableColWidths === 'object' ? r.tableColWidths : null;
+  const cleanedCw = rawCw
+    ? {
+        ...(sanitizeMatrixMap(rawCw.matrix) ? { matrix: sanitizeMatrixMap(rawCw.matrix) } : {}),
+        ...(sanitizeNumArr(rawCw.shiftStd) ? { shiftStd: sanitizeNumArr(rawCw.shiftStd) } : {}),
+        ...(sanitizeNumArr(rawCw.shiftCompact) ? { shiftCompact: sanitizeNumArr(rawCw.shiftCompact) } : {}),
+        ...(sanitizeNumArr(rawCw.deptStd) ? { deptStd: sanitizeNumArr(rawCw.deptStd) } : {}),
+        ...(sanitizeNumArr(rawCw.deptCompact) ? { deptCompact: sanitizeNumArr(rawCw.deptCompact) } : {}),
+      }
+    : null;
 
   return {
     fontSize: r.fontSize === 'sm' || r.fontSize === 'lg' ? r.fontSize : 'md',
@@ -144,6 +175,9 @@ export function normalizeOutputStyleConfig(raw: unknown): OutputTableStyleConfig
     periodIncludeDayName: typeof r.periodIncludeDayName === 'boolean' ? r.periodIncludeDayName : true,
     periodIncludeCustomNote: typeof r.periodIncludeCustomNote === 'boolean' ? r.periodIncludeCustomNote : true,
     periodShowBox: typeof r.periodShowBox === 'boolean' ? r.periodShowBox : true,
+    tableScaleWidth: clampNum(r.tableScaleWidth, 60, 140, 100),
+    tableScaleHeight: clampNum(r.tableScaleHeight, 60, 160, 100),
+    ...(cleanedCw && Object.keys(cleanedCw).length > 0 ? { tableColWidths: cleanedCw } : {}),
   };
 }
 

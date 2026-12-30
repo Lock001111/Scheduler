@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Columns2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
   AppState,
@@ -13,6 +13,11 @@ import type {
 } from '../types/schedule';
 import { uid } from '../utils/dates';
 import {
+  applyRichFormatToRange,
+  hasRichTextFormatting,
+  type RichFormatAction,
+} from '../utils/richText';
+import {
   formatCompactShiftLabel,
   getAssignmentShiftMeta,
   getDepartmentsGroupedOrder,
@@ -25,6 +30,7 @@ import { GeneralNoteBlock } from './GeneralNoteBlock';
 import { Modal } from './Modal';
 import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
+import { RichFormatToolbar, RichText } from './RichText';
 
 /* 1. SPECIAL ASSIGNMENT / LEAVE MODAL */
 interface SpecialAssignModalProps {
@@ -903,6 +909,13 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
   const [colCount, setColCount] = useState<2 | 3>(2);
   const [noteCols, setNoteCols] = useState<string[]>(['', '']);
   const [techNotes, setTechNotes] = useState<Record<string, string>>({});
+  const [activeColIdx, setActiveColIdx] = useState<number>(0);
+  const [generalTab, setGeneralTab] = useState<'edit' | 'preview'>('edit');
+  const [activeTechUid, setActiveTechUid] = useState<string | null>(null);
+
+  const singleNoteRef = useRef<HTMLTextAreaElement | null>(null);
+  const colNoteRefs = useRef<(HTMLTextAreaElement | null)[]>([]);
+  const techInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const eff = useMemo(() => (schedule ? getEffectiveAssignments(schedule) : []), [schedule]);
 
@@ -1023,6 +1036,9 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
         if (found) initial[techUid] = found;
       });
       setTechNotes(initial);
+      setActiveColIdx(0);
+      setGeneralTab('edit');
+      setActiveTechUid(null);
     }
   }, [open, schedule?.id]);
 
@@ -1079,6 +1095,93 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
     }
     onClose();
   };
+
+  const applyFormatToGeneral = (action: RichFormatAction) => {
+    if (generalTab !== 'edit') setGeneralTab('edit');
+    if (!isMultiCol) {
+      const el = singleNoteRef.current;
+      const start = el ? el.selectionStart : generalNote.length;
+      const end = el ? el.selectionEnd : generalNote.length;
+      const res = applyRichFormatToRange(generalNote, start, end, action);
+      setGeneralNote(res.value);
+      requestAnimationFrame(() => {
+        if (singleNoteRef.current) {
+          singleNoteRef.current.focus();
+          singleNoteRef.current.selectionStart = res.nextStart;
+          singleNoteRef.current.selectionEnd = res.nextEnd;
+        }
+      });
+    } else {
+      const idx = Math.min(activeColIdx, colCount - 1);
+      const el = colNoteRefs.current[idx];
+      const cur = noteCols[idx] || '';
+      const start = el ? el.selectionStart : cur.length;
+      const end = el ? el.selectionEnd : cur.length;
+      const res = applyRichFormatToRange(cur, start, end, action);
+      setNoteCols((prev) => {
+        const next = [...prev];
+        next[idx] = res.value;
+        return next;
+      });
+      requestAnimationFrame(() => {
+        const ref = colNoteRefs.current[idx];
+        if (ref) {
+          ref.focus();
+          ref.selectionStart = res.nextStart;
+          ref.selectionEnd = res.nextEnd;
+        }
+      });
+    }
+  };
+
+  const applyFormatToTech = (action: RichFormatAction) => {
+    if (!activeTechUid) return;
+    const el = techInputRefs.current[activeTechUid];
+    const cur = techNotes[activeTechUid] || '';
+    const start = el ? (el.selectionStart ?? cur.length) : cur.length;
+    const end = el ? (el.selectionEnd ?? cur.length) : cur.length;
+    const res = applyRichFormatToRange(cur, start, end, action);
+    setTechNotes((prev) => ({ ...prev, [activeTechUid]: res.value }));
+    requestAnimationFrame(() => {
+      const ref = techInputRefs.current[activeTechUid];
+      if (ref) {
+        ref.focus();
+        ref.selectionStart = res.nextStart;
+        ref.selectionEnd = res.nextEnd;
+      }
+    });
+  };
+
+  const handleFormatShortcut = (
+    e: React.KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>,
+    applyFn: (action: RichFormatAction) => void
+  ): boolean => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return false;
+    const k = e.key.toLowerCase();
+    if (k === 'b') {
+      e.preventDefault();
+      applyFn({ type: 'bold' });
+      return true;
+    }
+    if (k === 'i') {
+      e.preventDefault();
+      applyFn({ type: 'italic' });
+      return true;
+    }
+    if (k === 'u') {
+      e.preventDefault();
+      applyFn({ type: 'underline' });
+      return true;
+    }
+    return false;
+  };
+
+  const activeTechName = activeTechUid
+    ? state.technicians.find((t) => t.uid === activeTechUid)?.name || ''
+    : '';
+  const hasAnyGeneralPreview = !isMultiCol
+    ? hasRichTextFormatting(generalNote)
+    : noteCols.slice(0, colCount).some((c) => hasRichTextFormatting(c));
 
   return (
     <Modal
@@ -1148,44 +1251,141 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
             </div>
           </div>
 
-          {!isMultiCol ? (
-            <textarea
-              rows={9}
-              value={generalNote}
-              onChange={(e) => setGeneralNote(e.target.value)}
-              onKeyDown={(e) => handleEditorTabKey(e, generalNote, setGeneralNote)}
-              placeholder="Contoh:&#10;- Shift 1&#9;: Harap koordinasi sebelum serah terima&#10;- Note&#9;: Jadwal dapat berubah sewaktu-waktu"
-              className="w-full min-h-[210px] resize-y rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-data tab-4 text-[12px] leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <RichFormatToolbar
+              onApply={applyFormatToGeneral}
+              label={isMultiCol ? `Format Kolom ${activeColIdx + 1}:` : 'Format:'}
             />
-          ) : (
-            <div className={`grid grid-cols-1 gap-3 ${colCount === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
-              {Array.from({ length: colCount }).map((_, idx) => (
-                <div key={idx} className="space-y-1">
-                  <div className="text-[11px] font-bold text-blue-950">
-                    Kolom {idx + 1}
-                    {idx === 0 ? ' (Kiri)' : idx === colCount - 1 ? ' (Kanan)' : ' (Tengah)'}
-                  </div>
-                  <textarea
-                    rows={8}
-                    value={noteCols[idx] || ''}
-                    onChange={(e) => {
-                      const next = [...noteCols];
-                      next[idx] = e.target.value;
-                      setNoteCols(next);
-                    }}
-                    onKeyDown={(e) =>
-                      handleEditorTabKey(e, noteCols[idx] || '', (val) => {
-                        const next = [...noteCols];
-                        next[idx] = val;
-                        setNoteCols(next);
-                      })
-                    }
-                    placeholder={`Isi catatan kolom ${idx + 1}...`}
-                    className="w-full min-h-[190px] resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-data tab-4 text-[11.5px] leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
-                  />
-                </div>
-              ))}
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setGeneralTab('edit')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  generalTab === 'edit' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                onClick={() => setGeneralTab('preview')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  generalTab === 'preview' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Preview
+              </button>
             </div>
+          </div>
+
+          {generalTab === 'preview' ? (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 min-h-[160px]">
+              <div className="font-bold text-blue-950 text-xs mb-1.5">Catatan Tambahan:</div>
+              {!isMultiCol ? (
+                generalNote.trim() ? (
+                  <div className="whitespace-pre-wrap break-words font-mono-data text-[11.5px] leading-relaxed text-slate-800">
+                    <RichText text={generalNote.replace(/\s+$/, '')} tabSize={4} />
+                  </div>
+                ) : (
+                  <div className="text-xs italic text-slate-400">Belum ada catatan umum.</div>
+                )
+              ) : (
+                <div className={`grid grid-cols-1 gap-3 sm:gap-0 ${colCount === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                  {Array.from({ length: colCount }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className={`whitespace-pre-wrap break-words font-mono-data text-[11.5px] leading-relaxed text-slate-800 ${
+                        idx > 0 ? 'sm:border-l sm:border-slate-200 sm:pl-4 pt-2 sm:pt-0 border-t border-slate-200 sm:border-t-0' : ''
+                      } ${idx < colCount - 1 ? 'sm:pr-4' : ''}`}
+                    >
+                      {(noteCols[idx] || '').trim() ? (
+                        <RichText text={(noteCols[idx] || '').replace(/\s+$/, '')} tabSize={4} />
+                      ) : (
+                        <span className="italic text-slate-400">(Kolom {idx + 1} kosong)</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : !isMultiCol ? (
+            <>
+              <textarea
+                ref={singleNoteRef}
+                rows={9}
+                value={generalNote}
+                onChange={(e) => setGeneralNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (handleFormatShortcut(e, applyFormatToGeneral)) return;
+                  handleEditorTabKey(e, generalNote, setGeneralNote);
+                }}
+                placeholder="Contoh:&#10;- Shift 1&#9;: Harap koordinasi sebelum serah terima&#10;- Note&#9;: Jadwal dapat berubah sewaktu-waktu"
+                className="w-full min-h-[210px] resize-y rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-data tab-4 text-[12px] leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+              {hasAnyGeneralPreview && (
+                <div className="rounded-md border border-blue-100 bg-blue-50/40 px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-blue-800 mb-1">Preview Hasil Format</div>
+                  <div className="whitespace-pre-wrap break-words font-mono-data text-[11.5px] leading-relaxed text-slate-800">
+                    <RichText text={generalNote.replace(/\s+$/, '')} tabSize={4} />
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className={`grid grid-cols-1 gap-3 ${colCount === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+                {Array.from({ length: colCount }).map((_, idx) => (
+                  <div key={idx} className="space-y-1">
+                    <div className={`text-[11px] font-bold ${activeColIdx === idx ? 'text-blue-800' : 'text-slate-600'}`}>
+                      Kolom {idx + 1}
+                      {idx === 0 ? ' (Kiri)' : idx === colCount - 1 ? ' (Kanan)' : ' (Tengah)'}
+                    </div>
+                    <textarea
+                      ref={(el) => {
+                        colNoteRefs.current[idx] = el;
+                      }}
+                      rows={8}
+                      value={noteCols[idx] || ''}
+                      onFocus={() => setActiveColIdx(idx)}
+                      onChange={(e) => {
+                        const next = [...noteCols];
+                        next[idx] = e.target.value;
+                        setNoteCols(next);
+                      }}
+                      onKeyDown={(e) => {
+                        if (handleFormatShortcut(e, applyFormatToGeneral)) return;
+                        handleEditorTabKey(e, noteCols[idx] || '', (val) => {
+                          const next = [...noteCols];
+                          next[idx] = val;
+                          setNoteCols(next);
+                        });
+                      }}
+                      placeholder={`Isi catatan kolom ${idx + 1}...`}
+                      className={`w-full min-h-[190px] resize-y rounded-lg border bg-white px-3 py-2 font-mono-data tab-4 text-[11.5px] leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 ${
+                        activeColIdx === idx ? 'border-blue-400' : 'border-slate-300'
+                      }`}
+                    />
+                  </div>
+                ))}
+              </div>
+              {hasAnyGeneralPreview && (
+                <div className="rounded-md border border-blue-100 bg-blue-50/40 px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-blue-800 mb-1">Preview Hasil Format</div>
+                  <div className={`grid grid-cols-1 gap-3 sm:gap-0 ${colCount === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                    {Array.from({ length: colCount }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        className={`whitespace-pre-wrap break-words font-mono-data text-[11.5px] leading-relaxed text-slate-800 ${
+                          idx > 0 ? 'sm:border-l sm:border-blue-100 sm:pl-3' : ''
+                        } ${idx < colCount - 1 ? 'sm:pr-3' : ''}`}
+                      >
+                        <RichText text={(noteCols[idx] || '').replace(/\s+$/, '')} tabSize={4} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -1199,6 +1399,12 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
               {totalUniqueTechs} teknisi unik · {groups.length} bagian
             </span>
           </div>
+          <RichFormatToolbar
+            compact
+            disabled={!activeTechUid}
+            onApply={applyFormatToTech}
+            label={activeTechName ? `Format (${activeTechName}):` : 'Klik kolom teknisi untuk format:'}
+          />
           <div className="max-h-80 overflow-y-auto space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
             {groups.length === 0 ? (
               <div className="py-4 text-center text-xs italic text-slate-500">
@@ -1216,31 +1422,50 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
                     </span>
                   </div>
                   <div className="divide-y divide-slate-100">
-                    {grp.items.map((item) => (
-                      <div
-                        key={item.techUid}
-                        className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center px-3 py-2"
-                      >
-                        <div className="sm:col-span-5">
-                          <div className="text-xs font-bold text-slate-900">
-                            {item.techName}
-                            {item.roleLabel && (
-                              <span className="ml-1.5 text-[10px] font-semibold text-amber-800">
-                                ({item.roleLabel})
-                              </span>
+                    {grp.items.map((item) => {
+                      const val = techNotes[item.techUid] || '';
+                      const isFormatted = hasRichTextFormatting(val);
+                      return (
+                        <div
+                          key={item.techUid}
+                          className={`grid grid-cols-1 sm:grid-cols-12 gap-2 items-start px-3 py-2 ${
+                            activeTechUid === item.techUid ? 'bg-blue-50/40' : ''
+                          }`}
+                        >
+                          <div className="sm:col-span-5 pt-0.5">
+                            <div className="text-xs font-bold text-slate-900">
+                              {item.techName}
+                              {item.roleLabel && (
+                                <span className="ml-1.5 text-[10px] font-semibold text-amber-800">
+                                  ({item.roleLabel})
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500">{item.subtitle}</div>
+                          </div>
+                          <div className="sm:col-span-7 space-y-1">
+                            <input
+                              ref={(el) => {
+                                techInputRefs.current[item.techUid] = el;
+                              }}
+                              type="text"
+                              value={val}
+                              onFocus={() => setActiveTechUid(item.techUid)}
+                              onChange={(e) => setTechNotes({ ...techNotes, [item.techUid]: e.target.value })}
+                              onKeyDown={(e) => handleFormatShortcut(e, applyFormatToTech)}
+                              placeholder="Keterangan manual..."
+                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                            />
+                            {isFormatted && (
+                              <div className="text-[11px] text-slate-700 px-1">
+                                <span className="text-[10px] font-semibold text-slate-400 mr-1">Preview:</span>
+                                <RichText text={val} tabSize={4} />
+                              </div>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500">{item.subtitle}</div>
                         </div>
-                        <input
-                          type="text"
-                          value={techNotes[item.techUid] || ''}
-                          onChange={(e) => setTechNotes({ ...techNotes, [item.techUid]: e.target.value })}
-                          placeholder="Keterangan manual..."
-                          className="sm:col-span-7 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
-                        />
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ))

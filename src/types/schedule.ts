@@ -18,6 +18,14 @@ export interface TechLevelDefinition {
   category: TechLevelCategory;
 }
 
+export interface OutputTableColWidths {
+  matrix?: Record<string, number>; // key: 'shift' | 'bldg:<name>' | 'dept:<id>'
+  shiftStd?: number[];
+  shiftCompact?: number[];
+  deptStd?: number[];
+  deptCompact?: number[];
+}
+
 export interface OutputTableStyleConfig {
   fontSize: OutputTableTextSize;
   techNameAlign: OutputTextAlign;
@@ -33,6 +41,9 @@ export interface OutputTableStyleConfig {
   periodIncludeDayName: boolean;
   periodIncludeCustomNote: boolean;
   periodShowBox: boolean;
+  tableScaleWidth?: number; // 60..140 (percent)
+  tableScaleHeight?: number; // 60..160 (percent)
+  tableColWidths?: OutputTableColWidths;
 }
 
 export interface OutputDisplayOptions {
