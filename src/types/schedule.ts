@@ -233,6 +233,7 @@ export interface ScheduleRecord {
   generalNote: string;
   generalNoteColumns?: string[];
   manualNotes: Record<string, string>; // keyed by stableKey (fallback slotId)
+  autoCustomShiftNoteKeys?: string[];
   createdAt: string;
   warnings?: string[];
   canonicalRotation?: Record<string, {

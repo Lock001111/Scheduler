@@ -27,6 +27,83 @@ export function getSlotNote(schedule: ScheduleRecord, asg: Pick<ScheduleAssignme
   return schedule.manualNotes[asg.stableKey] || schedule.manualNotes[asg.slotId] || '';
 }
 
+export function formatAutoCustomShiftNote(shift: ShiftDefinition): string {
+  return `[b][bg=#fecaca]${shift.start} - ${shift.end}[/bg][/b]`;
+}
+
+/**
+ * Automatically writes a bold #fecaca-highlighted shift time note into manualNotes
+ * strictly once per stableKey for assignments placed on active weekly custom shifts.
+ * Does not affect other technicians/departments (even within the same building).
+ */
+export function applyAutoCustomShiftNotes(
+  rec: ScheduleRecord,
+  previousAutoKeys?: string[]
+): { schedule: ScheduleRecord; addedCount: number } {
+  const prevKeys = Array.isArray(previousAutoKeys)
+    ? previousAutoKeys
+    : Array.isArray(rec.autoCustomShiftNoteKeys)
+      ? rec.autoCustomShiftNoteKeys
+      : [];
+
+  if (!rec.useCustomShifts || !Array.isArray(rec.customShifts) || rec.customShifts.length === 0) {
+    return {
+      schedule: prevKeys.length > 0 ? { ...rec, autoCustomShiftNoteKeys: prevKeys } : rec,
+      addedCount: 0,
+    };
+  }
+
+  const customShiftMap = new Map<string, ShiftDefinition>();
+  rec.customShifts.forEach((sh) => {
+    if (sh && sh.id && sh.isActive !== false && sh.start && sh.end) {
+      customShiftMap.set(sh.id, sh);
+    }
+  });
+  if (customShiftMap.size === 0) {
+    return {
+      schedule: prevKeys.length > 0 ? { ...rec, autoCustomShiftNoteKeys: prevKeys } : rec,
+      addedCount: 0,
+    };
+  }
+
+  const handledKeys = new Set<string>(prevKeys);
+  const nextManualNotes: Record<string, string> = { ...(rec.manualNotes || {}) };
+  let addedCount = 0;
+
+  const eff = getEffectiveAssignments(rec);
+  eff.forEach((a) => {
+    if (!a.shiftId) return;
+    const csh = customShiftMap.get(a.shiftId);
+    if (!csh) return;
+    const deptShifts = rec.deptSelections?.[a.deptId] || [];
+    if (!a.isSpecial && deptShifts.length > 0 && !deptShifts.includes(a.shiftId)) return;
+    if (handledKeys.has(a.stableKey)) return;
+    handledKeys.add(a.stableKey);
+
+    const existing = (nextManualNotes[a.stableKey] || nextManualNotes[a.slotId] || '').trim();
+    if (!existing) {
+      nextManualNotes[a.stableKey] = formatAutoCustomShiftNote(csh);
+      addedCount += 1;
+    }
+  });
+
+  if (addedCount === 0 && handledKeys.size === prevKeys.length) {
+    return {
+      schedule: prevKeys.length > 0 ? { ...rec, autoCustomShiftNoteKeys: prevKeys } : rec,
+      addedCount: 0,
+    };
+  }
+
+  return {
+    schedule: {
+      ...rec,
+      manualNotes: nextManualNotes,
+      autoCustomShiftNoteKeys: [...handledKeys],
+    },
+    addedCount,
+  };
+}
+
 export function isMainShiftGroup(lbl: string): boolean {
   return /^shift\s*\d+/i.test(String(lbl || '').trim());
 }
@@ -409,6 +486,7 @@ interface BuildScheduleParams {
   generalNote?: string;
   generalNoteColumns?: string[];
   manualNotes?: Record<string, string>;
+  autoCustomShiftNoteKeys?: string[];
 }
 
 /**
@@ -2072,6 +2150,9 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
       ? { generalNoteColumns: [...params.generalNoteColumns] }
       : {}),
     manualNotes: params.manualNotes ? JSON.parse(JSON.stringify(params.manualNotes)) : {},
+    ...(Array.isArray(params.autoCustomShiftNoteKeys) && params.autoCustomShiftNoteKeys.length > 0
+      ? { autoCustomShiftNoteKeys: [...params.autoCustomShiftNoteKeys] }
+      : {}),
     createdAt: new Date().toISOString(),
     warnings,
     ...(Object.keys(scheduleCanonicalRotation).length > 0 ? { canonicalRotation: scheduleCanonicalRotation } : {}),

@@ -38,6 +38,7 @@ import { normalizeOutputStyleConfig } from '../utils/defaults';
 import { exportElementToPng, exportScheduleToExcel } from '../utils/exportUtils';
 import { buildModeDeptStructure } from '../utils/outputView';
 import {
+  applyAutoCustomShiftNotes,
   buildScheduleRecord,
   findVacantMinSlots,
   formatCompactShiftLabel,
@@ -607,8 +608,21 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     });
   };
 
-  const finalizeScheduleSave = (rec: ScheduleRecord) => {
-    const existsIdx = state.history.findIndex((h) => h.id === rec.id);
+  const finalizeScheduleSave = (rawRec: ScheduleRecord) => {
+    const existsIdx = state.history.findIndex((h) => h.id === rawRec.id);
+    const existingRecord = existsIdx !== -1 ? state.history[existsIdx] : undefined;
+    const prevAutoKeys = existingRecord?.autoCustomShiftNoteKeys || rawRec.autoCustomShiftNoteKeys;
+
+    let rec = rawRec;
+    let autoNoteAddedCount = 0;
+    if (outputMode === 'matrix') {
+      const autoRes = applyAutoCustomShiftNotes(rawRec, prevAutoKeys);
+      rec = autoRes.schedule;
+      autoNoteAddedCount = autoRes.addedCount;
+    } else if (prevAutoKeys?.length) {
+      rec = { ...rawRec, autoCustomShiftNoteKeys: [...prevAutoKeys] };
+    }
+
     const nextHistory =
       existsIdx !== -1 ? state.history.map((h, i) => (i === existsIdx ? rec : h)) : [...state.history, rec];
     let nextSpecialLogs = [...state.specialLogs];
@@ -632,7 +646,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       isReadOnly: true,
       replaceScheduleId: null,
     });
-    onNotify(`Jadwal W#${rec.weekNumber}/${rec.year} berhasil disimpan!`, 'success');
+    const autoNoteMsg =
+      autoNoteAddedCount > 0 ? ` (+${autoNoteAddedCount} catatan jam shift custom otomatis)` : '';
+    onNotify(`Jadwal W#${rec.weekNumber}/${rec.year} berhasil disimpan!${autoNoteMsg}`, 'success');
   };
 
   const handleGenerateAndSave = () => {
@@ -680,6 +696,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       generalNoteColumns:
         dashboard.replaceScheduleId && prevRecord ? prevRecord.generalNoteColumns : undefined,
       manualNotes: dashboard.replaceScheduleId && prevRecord ? prevRecord.manualNotes : {},
+      autoCustomShiftNoteKeys:
+        dashboard.replaceScheduleId && prevRecord ? prevRecord.autoCustomShiftNoteKeys : undefined,
     });
 
     const emptySlots = findVacantMinSlots(draft, state);
@@ -1158,6 +1176,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   </div>
                   <div className="text-[11px] text-amber-900">
                     Tidak mengubah Master Jam Kerja. Pilih basis grup shift agar aturan rotasi &amp; anti-duplikat shift tetap sinkron.
+                  </div>
+                  <div className="text-[11px] text-amber-900 mt-1">
+                    Pada mode output <strong>Matriks Shift</strong>, teknisi di bagian yang memakai jam custom otomatis diberi catatan jam shift{' '}
+                    <span className="font-bold px-1 rounded bg-[#fecaca]">
+                      HH:mm - HH:mm
+                    </span>{' '}
+                    (1x saat klik Generate, dapat diubah manual di Keterangan per Teknisi).
                   </div>
                 </div>
               </div>

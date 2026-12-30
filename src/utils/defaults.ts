@@ -743,6 +743,9 @@ export function normalizeStateData(raw: unknown): AppState {
         ? { generalNoteColumns: rec.generalNoteColumns.map((c) => (typeof c === 'string' ? c : '')) }
         : {}),
       manualNotes: rec.manualNotes || {},
+      ...(Array.isArray(rec.autoCustomShiftNoteKeys)
+        ? { autoCustomShiftNoteKeys: rec.autoCustomShiftNoteKeys.filter((k): k is string => typeof k === 'string') }
+        : {}),
       createdAt: rec.createdAt || new Date().toISOString(),
       warnings: Array.isArray(rec.warnings) ? rec.warnings : [],
       ...(rec.canonicalRotation && typeof rec.canonicalRotation === 'object'

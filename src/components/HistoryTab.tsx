@@ -373,6 +373,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       generalNote: editingSch.generalNote || '',
       generalNoteColumns: editingSch.generalNoteColumns,
       manualNotes: editingSch.manualNotes || {},
+      autoCustomShiftNoteKeys: editingSch.autoCustomShiftNoteKeys,
     });
 
     const nextHistory = state.history.map((h) => (h.id === editingSch.id ? updated : h));

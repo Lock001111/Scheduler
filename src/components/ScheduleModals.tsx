@@ -909,6 +909,8 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
   const [colCount, setColCount] = useState<2 | 3>(2);
   const [noteCols, setNoteCols] = useState<string[]>(['', '']);
   const [techNotes, setTechNotes] = useState<Record<string, string>>({});
+  const [initialTechNotes, setInitialTechNotes] = useState<Record<string, string>>({});
+  const [initialNoteKeysByTech, setInitialNoteKeysByTech] = useState<Record<string, string[]>>({});
   const [activeColIdx, setActiveColIdx] = useState<number>(0);
   const [generalTab, setGeneralTab] = useState<'edit' | 'preview'>('edit');
   const [activeTechUid, setActiveTechUid] = useState<string | null>(null);
@@ -1031,11 +1033,25 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
       }
 
       const initial: Record<string, string> = {};
+      const initialKeys: Record<string, string[]> = {};
       techAssignmentsMap.forEach((asgs, techUid) => {
-        const found = asgs.map((a) => getSlotNote(schedule, a)).find((v) => v && v.trim().length > 0);
-        if (found) initial[techUid] = found;
+        const matchedKeys: string[] = [];
+        let firstVal = '';
+        asgs.forEach((a) => {
+          const v = getSlotNote(schedule, a);
+          if (v && v.trim().length > 0) {
+            matchedKeys.push(a.stableKey);
+            if (!firstVal) firstVal = v;
+          }
+        });
+        if (firstVal) {
+          initial[techUid] = firstVal;
+          initialKeys[techUid] = matchedKeys;
+        }
       });
       setTechNotes(initial);
+      setInitialTechNotes(initial);
+      setInitialNoteKeysByTech(initialKeys);
       setActiveColIdx(0);
       setGeneralTab('edit');
       setActiveTechUid(null);
@@ -1078,10 +1094,26 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
   const handleSave = () => {
     const cleanedSlots: Record<string, string> = {};
     techAssignmentsMap.forEach((asgs, techUid) => {
-      const note = (techNotes[techUid] || '').trim();
-      if (!note) return;
-      asgs.forEach((a) => {
-        cleanedSlots[a.stableKey] = note;
+      const nextVal = (techNotes[techUid] || '').trim();
+      const origVal = (initialTechNotes[techUid] || '').trim();
+      const origKeys = initialNoteKeysByTech[techUid] || [];
+
+      if (nextVal === origVal) {
+        asgs.forEach((a) => {
+          const cur = getSlotNote(schedule, a);
+          if (cur && cur.trim()) cleanedSlots[a.stableKey] = cur;
+        });
+        return;
+      }
+
+      if (!nextVal) return;
+
+      const targetAsgs =
+        origKeys.length > 0 && origKeys.length < asgs.length
+          ? asgs.filter((a) => origKeys.includes(a.stableKey))
+          : asgs;
+      targetAsgs.forEach((a) => {
+        cleanedSlots[a.stableKey] = nextVal;
       });
     });
 
@@ -1442,6 +1474,24 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
                               )}
                             </div>
                             <div className="text-[11px] text-slate-500">{item.subtitle}</div>
+                            {(() => {
+                              const origKeys = initialNoteKeysByTech[item.techUid] || [];
+                              if (origKeys.length > 0 && origKeys.length < item.assignments.length) {
+                                const scopedLabels = item.assignments
+                                  .filter((a) => origKeys.includes(a.stableKey))
+                                  .map((a) => {
+                                    const dName = state.departments.find((d) => d.id === a.deptId)?.name || '-';
+                                    const sLbl = getAssignmentShiftMeta(a, state, schedule).label;
+                                    return `${dName} (${sLbl})`;
+                                  });
+                                return (
+                                  <div className="mt-0.5 text-[10px] font-semibold text-amber-800">
+                                    Catatan khusus slot: {scopedLabels.join(', ')}
+                                  </div>
+                                );
+                              }
+                              return null;
+                            })()}
                           </div>
                           <div className="sm:col-span-7 space-y-1">
                             <input
