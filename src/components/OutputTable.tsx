@@ -14,7 +14,7 @@ import {
   buildModeDeptStructure,
   buildModeShiftStructure,
   formatAssignmentTags,
-  getAllSortedShiftMetas,
+  getMatrixShiftMetas,
   splitShiftLabelAndTime,
 } from '../utils/outputView';
 import { getEffectiveAssignments } from '../utils/scheduler';
@@ -168,7 +168,7 @@ export const OutputTable: React.FC<OutputTableProps> = ({
   if (outputMode === 'matrix') {
     const eff = getEffectiveAssignments(schedule);
     const bData = buildModeDeptStructure(schedule, state, isCompact);
-    const metas = getAllSortedShiftMetas(schedule, state);
+    const metas = getMatrixShiftMetas(schedule, state);
     const nonM = bData.filter((b) => !b.isMergedBuilding).flatMap((b) => b.deptBlocks.map((d) => d.dept));
 
     if (!bData.length || !metas.length) {
@@ -265,7 +265,10 @@ export const OutputTable: React.FC<OutputTableProps> = ({
           <tbody>
             {metas.map((m, i) => {
               const bandClass = i % 2 === 0 ? 'bg-[#fbfcfe]' : 'bg-[#eff4fa]';
-              const runs = buildMatrixRowRuns(schedule, m, bData, eff, state);
+              const runs = buildMatrixRowRuns(schedule, m, bData, eff, state, {
+                foldCustomShifts: true,
+                rowShiftMetas: metas,
+              });
               const shiftId = m.key.startsWith('sh:') ? m.key.slice(3) : null;
 
               return (
@@ -378,7 +381,10 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                         {canQuickEdit && onQuickEditSlot && shiftId && editableDeptId && (
                           <button
                             type="button"
-                            onClick={() => onQuickEditSlot(editableDeptId, shiftId, deptLabel, m.label)}
+                            onClick={() => {
+                              const cellShiftId = visibleAsgs.find((a) => a.shiftId)?.shiftId || shiftId;
+                              onQuickEditSlot(editableDeptId, cellShiftId, deptLabel, m.label);
+                            }}
                             className="no-export absolute top-1 right-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity rounded p-1 bg-white/90 border border-slate-200 text-slate-600 hover:text-blue-700"
                             title="Edit cepat sel ini"
                           >

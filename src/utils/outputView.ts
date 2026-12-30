@@ -554,11 +554,36 @@ export function buildModeDeptStructure(
   return optimizeBuildingAndDeptAdjacency(res);
 }
 
-export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState): ShiftMeta[] {
+function getCustomShiftIdSet(schedule: ScheduleRecord): Set<string> {
+  if (!schedule.useCustomShifts && !(Array.isArray(schedule.customShifts) && schedule.customShifts.length > 0)) {
+    return new Set();
+  }
+  return new Set((schedule.customShifts || []).map((s) => s.id).filter(Boolean));
+}
+
+function getShiftLogicalCategory(
+  sh?: ShiftDefinition | null
+): 'shift3' | 'shift2' | 'shift1' | 'nonshift' | null {
+  if (!sh) return null;
+  if (isShift3Obj(sh)) return 'shift3';
+  if (isShift2Obj(sh)) return 'shift2';
+  if (isShift1Obj(sh)) return 'shift1';
+  if (isNonShiftObj(sh)) return 'nonshift';
+  return null;
+}
+
+export function getAllSortedShiftMetas(
+  schedule: ScheduleRecord,
+  state: AppState,
+  options?: { hideCustomShifts?: boolean }
+): ShiftMeta[] {
+  const hideCustom = Boolean(options?.hideCustomShifts);
+  const customIds = hideCustom ? getCustomShiftIdSet(schedule) : new Set<string>();
   const eff = getEffectiveAssignments(schedule);
   const map = new Map<string, ShiftMeta>();
   Object.values(schedule.deptSelections || {}).forEach((arr) =>
     (arr || []).forEach((sid) => {
+      if (hideCustom && customIds.has(sid)) return;
       const sh = findShiftForSchedule(sid, schedule, state);
       if (sh && !map.has('sh:' + sid)) {
         map.set('sh:' + sid, {
@@ -573,6 +598,7 @@ export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState
     })
   );
   eff.forEach((a) => {
+    if (hideCustom && a.shiftId && customIds.has(a.shiftId)) return;
     const m = getAssignmentShiftMeta(a, state, schedule);
     if (!map.has(m.key)) map.set(m.key, m);
   });
@@ -592,8 +618,8 @@ export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState
     });
     if (exists) return;
     const defSh =
-      state.shifts.find((s) => s.isActive !== false && shiftMatcher(s)) ||
-      state.shifts.find((s) => shiftMatcher(s));
+      state.shifts.find((s) => s.isActive !== false && !customIds.has(s.id) && shiftMatcher(s)) ||
+      state.shifts.find((s) => !customIds.has(s.id) && shiftMatcher(s));
     if (defSh && !map.has('sh:' + defSh.id)) {
       map.set('sh:' + defSh.id, {
         key: 'sh:' + defSh.id,
@@ -612,6 +638,14 @@ export function getAllSortedShiftMetas(schedule: ScheduleRecord, state: AppState
   ensureDefaultShiftRow(isNonShiftObj, (m) => /^(?:non[-\s]?shift\b|ns\b)/i.test((m.groupName || m.label).trim()));
 
   return sortShiftMetasByScheduleStart([...map.values()], schedule.startTime);
+}
+
+/**
+ * Returns shift rows for Matriks Shift output only, hiding weekly custom shift rows
+ * from the "Jam Kerja Aktif" column (their assignments fold into their base shift group row).
+ */
+export function getMatrixShiftMetas(schedule: ScheduleRecord, state: AppState): ShiftMeta[] {
+  return getAllSortedShiftMetas(schedule, state, { hideCustomShifts: true });
 }
 
 export interface ShiftOutputBuildingBlock {
@@ -802,8 +836,59 @@ export function buildMatrixRowRuns(
   meta: ShiftMeta,
   buildingData: BuildingOutputGroup[],
   effective: EffectiveAssignment[],
-  state: AppState
+  state: AppState,
+  options?: { foldCustomShifts?: boolean; rowShiftMetas?: ShiftMeta[] }
 ): MatrixRun[] {
+  const customIds = getCustomShiftIdSet(schedule);
+  const matchingShiftIds = new Set<string>();
+  if (meta.key.startsWith('sh:')) {
+    matchingShiftIds.add(meta.key.slice(3));
+  }
+  if (options?.foldCustomShifts && customIds.size > 0 && meta.key.startsWith('sh:')) {
+    const allRows = options.rowShiftMetas || getMatrixShiftMetas(schedule, state);
+    const rowSh = findShiftForSchedule(meta.key.slice(3), schedule, state);
+    const rowCat = getShiftLogicalCategory(rowSh);
+    if (rowCat) {
+      const firstRowKeyForCat = allRows.find((rm) => {
+        if (!rm.key.startsWith('sh:')) return false;
+        const sh = findShiftForSchedule(rm.key.slice(3), schedule, state);
+        return getShiftLogicalCategory(sh) === rowCat;
+      })?.key;
+      if (firstRowKeyForCat === meta.key) {
+        (schedule.customShifts || []).forEach((csh) => {
+          if (csh && csh.id && getShiftLogicalCategory(csh) === rowCat) {
+            matchingShiftIds.add(csh.id);
+          }
+        });
+      }
+    }
+  }
+
+  const matchesRow = (a: EffectiveAssignment): boolean => {
+    if (a.shiftId && matchingShiftIds.has(a.shiftId)) return true;
+    return getAssignmentShiftMeta(a, state, schedule).key === meta.key;
+  };
+
+  const deptHasRowShift = (did: string): boolean => {
+    const list = schedule.deptSelections[did] || [];
+    if (matchingShiftIds.size > 0) {
+      return list.some((sid) => matchingShiftIds.has(sid));
+    }
+    return meta.key.startsWith('sh:') && list.includes(meta.key.slice(3));
+  };
+
+  const makeSig = (chk: boolean, asgs: EffectiveAssignment[]): string => {
+    if (!chk && !asgs.length) return 'INACTIVE';
+    if (!asgs.length) return 'EMPTY';
+    const customTag = asgs.some((a) => a.shiftId && customIds.has(a.shiftId))
+      ? '|CS:' +
+        [...new Set(asgs.filter((a) => a.shiftId && customIds.has(a.shiftId)).map((a) => a.shiftId))]
+          .sort()
+          .join(',')
+      : '';
+    return 'TECHS:' + [...new Set(asgs.map((a) => a.techUid))].sort().join(',') + customTag;
+  };
+
   const runs: MatrixRun[] = [];
   buildingData.forEach((bg) => {
     if (bg.isMergedBuilding) {
@@ -814,15 +899,14 @@ export function buildMatrixRowRuns(
           : state.departments.filter((d) => d.building === bg.building).map((d) => d.id)
       );
       const chk =
-        meta.key.startsWith('sh:') &&
-        (refD.compactDeptIds && refD.compactDeptIds.length
-          ? refD.compactDeptIds.some((did) => (schedule.deptSelections[did] || []).includes(meta.key.slice(3)))
-          : (schedule.deptSelections[refD.id] || []).includes(meta.key.slice(3)));
+        refD.compactDeptIds && refD.compactDeptIds.length
+          ? refD.compactDeptIds.some((did) => deptHasRowShift(did))
+          : deptHasRowShift(refD.id);
       const rawAsgs = effective.filter(
-        (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state, schedule).key === meta.key
+        (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && matchesRow(a)
       );
       const asgs = refD.isCompactCombined ? mergeRunAssignments([{ deptName: refD.name, asgs: rawAsgs }]) : rawAsgs;
-      const sig = !chk && !asgs.length ? 'INACTIVE' : !asgs.length ? 'EMPTY' : 'TECHS:' + [...new Set(asgs.map((a) => a.techUid))].sort().join(',');
+      const sig = makeSig(chk, asgs);
       runs.push({ span: 1, sig, depts: [refD], asgs: mergeRunAssignments([{ deptName: refD.name, asgs }]) });
       return;
     }
@@ -831,11 +915,9 @@ export function buildMatrixRowRuns(
       const d = db.dept;
       const targetIds = d.compactDeptIds && d.compactDeptIds.length ? d.compactDeptIds : [d.id];
       const targetSet = new Set(targetIds);
-      const chk =
-        meta.key.startsWith('sh:') &&
-        targetIds.some((did) => (schedule.deptSelections[did] || []).includes(meta.key.slice(3)));
-      const asgs = effective.filter((a) => targetSet.has(a.deptId) && getAssignmentShiftMeta(a, state, schedule).key === meta.key);
-      const sig = !chk && !asgs.length ? 'INACTIVE' : !asgs.length ? 'EMPTY' : 'TECHS:' + [...new Set(asgs.map((a) => a.techUid))].sort().join(',');
+      const chk = targetIds.some((did) => deptHasRowShift(did));
+      const asgs = effective.filter((a) => targetSet.has(a.deptId) && matchesRow(a));
+      const sig = makeSig(chk, asgs);
       return { dept: d, chk, asgs, sig };
     });
 

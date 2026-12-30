@@ -504,6 +504,7 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
     params.useCustomShifts && Array.isArray(params.customShifts)
       ? (JSON.parse(JSON.stringify(params.customShifts)) as ShiftDefinition[])
       : [];
+  const customShiftIdSet = new Set<string>(customShiftsClean.map((s) => s.id));
   const stateRef: AppState = customShiftsClean.length
     ? { ...rawStateRef, shifts: [...rawStateRef.shifts, ...customShiftsClean] }
     : rawStateRef;
@@ -823,14 +824,16 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
 
     const getSh = (id: string) => stateRef.shifts.find((s) => s.id === id);
 
-    // Track latest-starting Shift 1 in this building (e.g. 07:00 over 06:00)
+    // Track latest-starting regular Shift 1 in this building (e.g. 07:00 over 06:00).
+    // Never let a weekly custom Shift 1 hijack regular Shift 1 for other departments in the same building.
     const allS1InBg = allActiveSids
       .filter((id) => isShift1Obj(getSh(id)))
       .sort((a, b) => {
         const diff = parseTimeMins(getSh(b)?.start || '00:00') - parseTimeMins(getSh(a)?.start || '00:00');
         return diff !== 0 ? diff : (getSh(a)?.code || '').localeCompare(getSh(b)?.code || '');
       });
-    const latestS1Sid = allS1InBg[0];
+    const regularS1InBg = allS1InBg.filter((id) => !customShiftIdSet.has(id));
+    const latestS1Sid = regularS1InBg[0] || allS1InBg[0];
     if (latestS1Sid) buildingLatestS1Map.set(bg.building, latestS1Sid);
 
     // Rule 5 Pre-Check for Regular/Non-Critical Shifts on Shift 3 & Shift 2 ONLY:
@@ -982,7 +985,9 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
     const nsList = allActiveSids
       .filter((id) => !isShift1Obj(getSh(id)) && !isShift2Obj(getSh(id)) && !isShift3Obj(getSh(id)))
       .sort((a, b) => (getSh(a)?.start || '').localeCompare(getSh(b)?.start || ''));
-    const defaultActiveNsDef = stateRef.shifts.find((s) => isNonShiftObj(s) && s.isActive !== false);
+    const defaultActiveNsDef =
+      stateRef.shifts.find((s) => isNonShiftObj(s) && s.isActive !== false && !customShiftIdSet.has(s.id)) ||
+      stateRef.shifts.find((s) => isNonShiftObj(s) && s.isActive !== false);
     const effectiveNsSid = nsList[0] || defaultActiveNsDef?.id;
 
     // Check previous logical groups & whether S3/S2 was cross-covered or absent (preserve virtual rotation slot on Non-Shift)
@@ -1226,6 +1231,16 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
 
       const shObj = getSh(sid);
       const isLatestS1Here = Boolean(latestS1Sid && sid === latestS1Sid);
+      const resolveDeptShiftId = (d: Department, fallbackSid: string): string => {
+        if (isLatestS1Here && isShift1Obj(shObj)) {
+          const deptSids = activeShiftsMap[d.id] || [];
+          const deptCustomS1 = deptSids.find((id) => customShiftIdSet.has(id) && isShift1Obj(getSh(id)));
+          if (deptCustomS1) return deptCustomS1;
+          const deptRegularS1 = deptSids.find((id) => !customShiftIdSet.has(id) && isShift1Obj(getSh(id)));
+          if (deptRegularS1) return deptRegularS1;
+        }
+        return fallbackSid;
+      };
       const explicitDeptsOnSid = isLatestS1Here
         ? bg.depts.filter((d) => activeShiftsMap[d.id].some((id) => isShift1Obj(getSh(id))))
         : bg.depts.filter((d) => activeShiftsMap[d.id].includes(sid));
@@ -1257,7 +1272,7 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
       }
 
       const eligDepts = deptsIn
-        .filter((d) => getRemainingMaxForDeptShift(d, sid) > 0)
+        .filter((d) => getRemainingMaxForDeptShift(d, resolveDeptShiftId(d, sid)) > 0)
         .sort((a, b) => {
           const pw = priorityTierWeight(b.priorityTier) - priorityTierWeight(a.priorityTier);
           if (pw !== 0) return pw;
@@ -1365,18 +1380,18 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
         const soleTech = entries[0].tech;
         const soleMeta = logicalMetaByUid.get(soleTech.uid);
         const uncoveredIndepDepts = eligDepts.filter(
-          (d) => Boolean(d.isIndependentTech) && countInDeptShift(d.id, sid) === 0
+          (d) => Boolean(d.isIndependentTech) && countInDeptShift(d.id, resolveDeptShiftId(d, sid)) === 0
         );
         const hasUncoveredIndepHere = isShift1Obj(shObj) && uncoveredIndepDepts.length > 0;
         const targetsForSingle = isShift1Obj(shObj)
-          ? eligDepts.filter((d) => !(Boolean(d.isIndependentTech) && countInDeptShift(d.id, sid) > 0))
+          ? eligDepts.filter((d) => !(Boolean(d.isIndependentTech) && countInDeptShift(d.id, resolveDeptShiftId(d, sid)) > 0))
           : eligDepts;
 
         if (hasUncoveredIndepHere && targetsForSingle.length > 1) {
           const primaryTarget = uncoveredIndepDepts[0] || targetsForSingle[0];
           pushAssignment({
             deptId: primaryTarget.id,
-            shiftId: sid,
+            shiftId: resolveDeptShiftId(primaryTarget, sid),
             techUid: soleTech.uid,
             isRangkap: false,
             logicalShiftGroup: soleMeta?.logical,
@@ -1386,11 +1401,12 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
         } else {
           const assignedHere: Department[] = [];
           targetsForSingle.forEach((d) => {
-            if (getRemainingMaxForDeptShift(d, sid) <= 0) return;
+            const effDeptSid = resolveDeptShiftId(d, sid);
+            if (getRemainingMaxForDeptShift(d, effDeptSid) <= 0) return;
             assignedHere.push(d);
             pushAssignment({
               deptId: d.id,
-              shiftId: sid,
+              shiftId: effDeptSid,
               techUid: soleTech.uid,
               isRangkap: false,
               logicalShiftGroup: soleMeta?.logical,
@@ -1399,8 +1415,11 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
             });
           });
           if (assignedHere.length > 1) {
+            const grpKey = getShiftGroupKey(shObj);
             baseAssignments.forEach((a) => {
-              if (a.techUid === soleTech.uid && a.shiftId === sid) a.isRangkap = true;
+              if (a.techUid === soleTech.uid && a.shiftId && getShiftGroupKey(getSh(a.shiftId)) === grpKey) {
+                a.isRangkap = true;
+              }
             });
           }
         }
@@ -1409,7 +1428,9 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
 
       // Multiple technicians on Shift 1 / Non-Shift:
       // Partition uncovered Independen Teknisi depts vs shared non-independent depts
-      const indepDepts = eligDepts.filter((d) => Boolean(d.isIndependentTech) && countInDeptShift(d.id, sid) === 0);
+      const indepDepts = eligDepts.filter(
+        (d) => Boolean(d.isIndependentTech) && countInDeptShift(d.id, resolveDeptShiftId(d, sid)) === 0
+      );
       const sharedDepts = eligDepts.filter((d) => !d.isIndependentTech);
       const remTechs = entries.map((e) => e.tech);
       const indepTechUids = new Set<string>();
@@ -1447,7 +1468,7 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
         indepTechUids.add(chosen.uid);
         pushAssignment({
           deptId: d.id,
-          shiftId: sid,
+          shiftId: resolveDeptShiftId(d, sid),
           techUid: chosen.uid,
           logicalShiftGroup: meta?.logical,
           logicalSlotRank: meta?.rank,
@@ -1462,10 +1483,11 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
           const meta = logicalMetaByUid.get(chosen.uid);
           const isRangkapGroup = sharedDepts.length > 1;
           sharedDepts.forEach((d) => {
-            if (getRemainingMaxForDeptShift(d, sid) <= 0) return;
+            const effDeptSid = resolveDeptShiftId(d, sid);
+            if (getRemainingMaxForDeptShift(d, effDeptSid) <= 0) return;
             pushAssignment({
               deptId: d.id,
-              shiftId: sid,
+              shiftId: effDeptSid,
               techUid: chosen.uid,
               isRangkap: isRangkapGroup,
               logicalShiftGroup: meta?.logical,
@@ -1485,7 +1507,7 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
             const meta = logicalMetaByUid.get(chosen.uid);
             pushAssignment({
               deptId: d.id,
-              shiftId: sid,
+              shiftId: resolveDeptShiftId(d, sid),
               techUid: chosen.uid,
               logicalShiftGroup: meta?.logical,
               logicalSlotRank: meta?.rank,
@@ -1498,9 +1520,11 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
       // Step 2c: Leftover techs reinforce critical or least-staffed open depts
       while (remTechs.length > 0) {
         const open = eligDepts
-          .filter((d) => getRemainingMaxForDeptShift(d, sid) > 0)
+          .filter((d) => getRemainingMaxForDeptShift(d, resolveDeptShiftId(d, sid)) > 0)
           .sort((a, b) => {
-            const cDiff = countInDeptShift(a.id, sid) - countInDeptShift(b.id, sid);
+            const cDiff =
+              countInDeptShift(a.id, resolveDeptShiftId(a, sid)) -
+              countInDeptShift(b.id, resolveDeptShiftId(b, sid));
             if (cDiff !== 0) return cDiff;
             return priorityTierWeight(b.priorityTier) - priorityTierWeight(a.priorityTier);
           });
@@ -1515,7 +1539,7 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
         const meta = logicalMetaByUid.get(chosen.uid);
         pushAssignment({
           deptId: targetDept.id,
-          shiftId: sid,
+          shiftId: resolveDeptShiftId(targetDept, sid),
           techUid: chosen.uid,
           logicalShiftGroup: meta?.logical,
           logicalSlotRank: meta?.rank,
@@ -1524,7 +1548,7 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
       }
 
       // Step 2d: Uncovered active depts on this shift -> defer regular depts to Section E so Lintas -> Lokal P3 -> P2 -> P1 applies
-      const uncoveredDepts = eligDepts.filter((d) => countInDeptShift(d.id, sid) === 0);
+      const uncoveredDepts = eligDepts.filter((d) => countInDeptShift(d.id, resolveDeptShiftId(d, sid)) === 0);
       const nonIndepEntries = entries.map((e) => e.tech).filter((t) => !indepTechUids.has(t.uid));
       uncoveredDepts.forEach((uDept, idx) => {
         if (uDept.priorityTier !== 'critical') return;
@@ -1540,12 +1564,15 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
         const coverTech = coverCandidates[idx % coverCandidates.length];
         if (coverTech) {
           const meta = logicalMetaByUid.get(coverTech.uid);
+          const grpKey = getShiftGroupKey(shObj);
           baseAssignments.forEach((a) => {
-            if (a.techUid === coverTech.uid && a.shiftId === sid) a.isRangkap = true;
+            if (a.techUid === coverTech.uid && a.shiftId && getShiftGroupKey(getSh(a.shiftId)) === grpKey) {
+              a.isRangkap = true;
+            }
           });
           pushAssignment({
             deptId: uDept.id,
-            shiftId: sid,
+            shiftId: resolveDeptShiftId(uDept, sid),
             techUid: coverTech.uid,
             isRangkap: true,
             logicalShiftGroup: meta?.logical,
@@ -1764,8 +1791,12 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
 
     activeShiftsMap[dept.id].forEach((rawSid) => {
       const rawSh = stateRef.shifts.find((s) => s.id === rawSid);
-      // Route any earlier Shift 1 time exclusively to latest-starting Shift 1 in this building
-      const sid = isShift1Obj(rawSh) && latestS1ForBuilding ? latestS1ForBuilding : rawSid;
+      // Route any earlier regular Shift 1 time to latest-starting regular Shift 1 in this building;
+      // keep weekly custom Shift 1 strictly on its own shiftId.
+      const sid =
+        isShift1Obj(rawSh) && !customShiftIdSet.has(rawSid) && latestS1ForBuilding
+          ? latestS1ForBuilding
+          : rawSid;
       if (handledEffectiveSids.has(sid)) return;
       handledEffectiveSids.add(sid);
 

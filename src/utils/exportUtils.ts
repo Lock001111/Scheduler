@@ -11,8 +11,8 @@ import {
   expandTabs,
   formatAssignmentTags,
   formatSchedulePeriodText,
-  getAllSortedShiftMetas,
   getGeneralNoteColumns,
+  getMatrixShiftMetas,
   splitShiftLabelAndTime,
 } from './outputView';
 import { getEffectiveAssignments } from './scheduler';
@@ -118,7 +118,7 @@ export async function exportScheduleToExcel(
 
   if (outputMode === 'matrix') {
     const eff = getEffectiveAssignments(schedule);
-    const metas = getAllSortedShiftMetas(schedule, state);
+    const metas = getMatrixShiftMetas(schedule, state);
     if (hasSub) ws.mergeCells(4, 1, 5, 1);
     const hs = ws.getCell(4, 1);
     hs.value = colTxt('Jam Kerja Aktif');
@@ -180,7 +180,10 @@ export async function exportScheduleToExcel(
       c1.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
       c1.border = bThin;
 
-      const runs = buildMatrixRowRuns(schedule, m, bData, eff, state);
+      const runs = buildMatrixRowRuns(schedule, m, bData, eff, state, {
+        foldCustomShifts: true,
+        rowShiftMetas: metas,
+      });
       let ci = 2;
       let maxL = 2;
 
