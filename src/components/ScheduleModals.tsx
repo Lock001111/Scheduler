@@ -1087,6 +1087,17 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
     }
   }, [open, schedule?.id]);
 
+  const activeOvertimeTechName = useMemo(() => {
+    if (!activeOtAsgId || !schedule?.overtimes) return '';
+    for (const plan of schedule.overtimes) {
+      const found = plan.assignments.find((a) => a.id === activeOtAsgId);
+      if (found) {
+        return state.technicians.find((t) => t.uid === found.techUid)?.name || '';
+      }
+    }
+    return '';
+  }, [activeOtAsgId, schedule?.overtimes, state.technicians]);
+
   if (!schedule) return null;
 
   const handleToggleMultiCol = (enable: boolean) => {
@@ -1272,17 +1283,6 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
     }
     return false;
   };
-
-  const activeOvertimeTechName = useMemo(() => {
-    if (!activeOtAsgId || !schedule?.overtimes) return '';
-    for (const plan of schedule.overtimes) {
-      const found = plan.assignments.find((a) => a.id === activeOtAsgId);
-      if (found) {
-        return state.technicians.find((t) => t.uid === found.techUid)?.name || '';
-      }
-    }
-    return '';
-  }, [activeOtAsgId, schedule?.overtimes, state.technicians]);
 
   const activeTechName = activeOvertimeTechName
     ? `${activeOvertimeTechName} · Lembur`
