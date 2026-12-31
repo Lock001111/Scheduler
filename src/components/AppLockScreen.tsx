@@ -11,7 +11,7 @@ interface LockThrottleState {
 
 function readLockThrottle(): LockThrottleState {
   try {
-    const raw = sessionStorage.getItem(LOCK_THROTTLE_KEY);
+    const raw = localStorage.getItem(LOCK_THROTTLE_KEY);
     if (!raw) return { fails: 0, until: 0 };
     const parsed = JSON.parse(raw) as Partial<LockThrottleState>;
     return {
@@ -25,15 +25,15 @@ function readLockThrottle(): LockThrottleState {
 
 function writeLockThrottle(next: LockThrottleState): void {
   try {
-    sessionStorage.setItem(LOCK_THROTTLE_KEY, JSON.stringify(next));
+    localStorage.setItem(LOCK_THROTTLE_KEY, JSON.stringify(next));
   } catch {
-    // ignore sessionStorage errors
+    // ignore localStorage errors
   }
 }
 
 function clearLockThrottle(): void {
   try {
-    sessionStorage.removeItem(LOCK_THROTTLE_KEY);
+    localStorage.removeItem(LOCK_THROTTLE_KEY);
   } catch {
     // ignore
   }

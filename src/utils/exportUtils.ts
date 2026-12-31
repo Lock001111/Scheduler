@@ -19,7 +19,7 @@ import {
 import { getEffectiveAssignments } from './scheduler';
 import { formatOvertimePlanPeriod, getDistinctShiftKeysFromPlan } from './overtimeSync';
 import { buildTechTransitionLogs } from './transitions';
-import { stripRichText, toExcelRichTextOrPlain } from './richText';
+import { sanitizeWorksheetStrings, stripRichText, toExcelRichTextOrPlain } from './richText';
 
 export type ExcelExportModel = 'single_week' | 'yearly_new' | 'yearly_update';
 
@@ -1270,6 +1270,7 @@ export function buildScheduleWorksheet(
     },
   };
 
+  sanitizeWorksheetStrings(ws);
   return ws;
 }
 
@@ -1337,6 +1338,7 @@ function appendTransitionAndSwapSheets(
       baseFontPt: 10.5,
     });
     wsTr.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+    sanitizeWorksheetStrings(wsTr);
   }
 
   // Sheet 3: Log Tukar Shift
@@ -1381,6 +1383,7 @@ function appendTransitionAndSwapSheets(
       baseFontPt: 10.5,
     });
     wsSw.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+    sanitizeWorksheetStrings(wsSw);
   }
 }
 
@@ -1414,7 +1417,7 @@ function buildYearlySummaryWorksheet(
   };
 
   const styleCfg = normalizeOutputStyleConfig(state.outputStyleConfig);
-  const tCols = 7;
+  const tCols = 8;
 
   mergeRange(1, 1, 1, tCols);
   const tCell = ws.getCell(1, 1);
@@ -1440,6 +1443,7 @@ function buildYearlySummaryWorksheet(
     'Teknisi Bertugas',
     'Tugas Khusus / Cuti',
     'Tukar Shift',
+    'Lembur',
     'Ringkasan Catatan Umum',
     'Terakhir Disimpan',
   ];
@@ -1454,6 +1458,9 @@ function buildYearlySummaryWorksheet(
   schedulesDesc.forEach((sch, idx) => {
     const eff = getEffectiveAssignments(sch);
     const uniqueTechs = new Set(eff.map((a) => a.techUid)).size;
+    const otPlans = sch.overtimes || [];
+    const otAsgCount = otPlans.reduce((sum, p) => sum + (p.assignments?.length || 0), 0);
+    const otSummary = otPlans.length > 0 ? `${otPlans.length} jadwal (${otAsgCount} org)` : '0';
     const noteCols = getGeneralNoteColumns(sch);
     const plainNote = noteCols.length
       ? noteCols.map((n) => stripRichText(n).trim()).filter(Boolean).join('\n')
@@ -1467,6 +1474,7 @@ function buildYearlySummaryWorksheet(
       uniqueTechs,
       sch.specialAssignments?.length || 0,
       sch.swaps?.length || 0,
+      otSummary,
       plainNote,
       sch.createdAt ? new Date(sch.createdAt).toLocaleString('id-ID') : '-',
     ];
@@ -1475,7 +1483,7 @@ function buildYearlySummaryWorksheet(
       c.font = { name: 'Calibri', size: 10.5, bold: cn === 1 };
       c.alignment = {
         vertical: 'middle',
-        horizontal: cn === 1 || (cn >= 3 && cn <= 5) ? 'center' : 'left',
+        horizontal: cn === 1 || (cn >= 3 && cn <= 6) ? 'center' : 'left',
         wrapText: true,
       };
       c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
@@ -1487,13 +1495,14 @@ function buildYearlySummaryWorksheet(
     headerStartRow: 4,
     tableEndRow: Math.max(4, cRow - 1),
     lastContentRow: Math.max(4, cRow - 1),
-    colMinWidths: [0, 14, 28, 15, 16, 12, 32, 20],
-    colDefaultWidths: [0, 15, 34, 16, 18, 13, 44, 22],
-    colMaxWidths: [0, 18, 46, 18, 20, 15, 62, 26],
+    colMinWidths: [0, 14, 28, 15, 16, 12, 16, 32, 20],
+    colDefaultWidths: [0, 15, 34, 16, 18, 13, 19, 44, 22],
+    colMaxWidths: [0, 18, 46, 18, 20, 15, 24, 62, 26],
     baseFontPt: 10.5,
   });
 
   ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  sanitizeWorksheetStrings(ws);
   return ws;
 }
 
@@ -2227,6 +2236,7 @@ export async function exportActivityLogsToExcel(logs: ActivityLogEntry[]): Promi
     });
   });
   autoFitSimpleTableSheet(ws, 5, { minColWidth: 8, maxColWidth: 64, headerRowCount: 1 });
+  sanitizeWorksheetStrings(ws);
   const buf = await wb.xlsx.writeBuffer();
   triggerExcelDownload(buf as ArrayBuffer, `Log_Aktivitas_ShiftTeknisi_${getLocalDateStr()}.xlsx`);
 }

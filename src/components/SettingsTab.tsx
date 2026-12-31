@@ -238,8 +238,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       onNotify('Sandi/PIN minimal 6 karakter.', 'error');
       return;
     }
-    if (!state.appLock.enabled && !recAnswer.trim()) {
-      onNotify('Isi jawaban pemulihan agar akses dapat dipulihkan jika lupa sandi.', 'error');
+    if (!state.appLock.enabled && recAnswer.trim().length < 4) {
+      onNotify('Jawaban pemulihan minimal 4 karakter agar akses tetap aman.', 'error');
+      return;
+    }
+    if (recAnswer.trim() && recAnswer.trim().length < 4) {
+      onNotify('Jawaban pemulihan baru minimal 4 karakter.', 'error');
       return;
     }
 
@@ -1091,14 +1095,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               />
               <span>Aktifkan Auto-Backup Berkala</span>
             </label>
-            <label className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
+            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
               <input
                 type="checkbox"
                 checked={bkEncrypt}
                 onChange={(e) => setBkEncrypt(e.target.checked)}
-                className="h-4 w-4 rounded accent-blue-700 shrink-0"
+                className="h-4 w-4 mt-0.5 rounded accent-blue-700 shrink-0"
               />
-              <span>Enkripsi file backup ekspor (.enc.json)</span>
+              <span>
+                <span className="block">Enkripsi file backup ekspor (.enc.json)</span>
+                {bkEncrypt && !state.appLock.enabled && (
+                  <span className="block text-[11px] font-normal text-amber-700 mt-0.5">
+                    Auto-backup ke folder membutuhkan Kunci Aplikasi (PIN) aktif agar tidak tersimpan plaintext.
+                  </span>
+                )}
+              </span>
             </label>
             <label className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:border-slate-300">
               <input

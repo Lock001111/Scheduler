@@ -39,7 +39,7 @@ import {
   wrapDekWithSecret,
 } from './utils/crypto';
 import { computeSpanDatesForWeek, getActualWeekInfo, getLocalDateStr, stepWeekPair, uid } from './utils/dates';
-import { createDefaultState } from './utils/defaults';
+import { createDefaultState, normalizeStateData } from './utils/defaults';
 import { triggerBlobDownload } from './utils/exportUtils';
 import {
   decryptStoredState,
@@ -368,8 +368,38 @@ export default function App() {
       } else if (e.key === STORAGE_KEY && e.newValue) {
         try {
           const parsed = JSON.parse(e.newValue);
-          if (isEncryptedEnvelope(parsed) && stateRef.current && !stateRef.current.appLock.enabled) {
-            applyLocalLockState(loadLockMetadata(), 'Brankas dienkripsi dari tab lain.');
+          if (isEncryptedEnvelope(parsed)) {
+            if (!stateRef.current) return;
+            if (!stateRef.current.appLock.enabled || !activeDekRef.current) {
+              applyLocalLockState(loadLockMetadata(), 'Brankas dienkripsi dari tab lain.');
+              return;
+            }
+            void decryptStoredState(activeDekRef.current).then((decrypted) => {
+              if (decrypted) {
+                setState(decrypted);
+                stateRef.current = decrypted;
+              } else {
+                applyLocalLockState(
+                  loadLockMetadata(),
+                  'Kunci keamanan berubah dari tab lain. Silakan buka kembali.'
+                );
+              }
+            });
+          } else if (parsed && typeof parsed === 'object') {
+            const nextState = normalizeStateData(parsed);
+            if (!stateRef.current) {
+              if (loadLockMetadata()?.enabled) return;
+              setState(nextState);
+              stateRef.current = nextState;
+              setOutputMode(nextState.defaultOutputMode || 'matrix');
+              setDashboard(resolveInitialDraft(nextState));
+              setLockMeta(null);
+              setLockReason('');
+              setIsLocked(false);
+            } else {
+              setState(nextState);
+              stateRef.current = nextState;
+            }
           }
         } catch {
           // ignore malformed storage event
@@ -542,6 +572,16 @@ export default function App() {
       const current = stateRef.current;
       if (!current) return;
       const dek = activeDekRef.current;
+      if (current.backupConfig.encryptBackups && !dek) {
+        if (!silent) {
+          notify(
+            'Backup terenkripsi membutuhkan Kunci Aplikasi (PIN) aktif. Aktifkan Kunci Aplikasi di Pengaturan → Keamanan, atau matikan enkripsi auto-backup / gunakan Unduh Backup Terenkripsi.',
+            'error'
+          );
+        }
+        return;
+      }
+
       const now = new Date();
       const nowIso = now.toISOString();
       const prefix = current.backupConfig.filePrefix || 'JadwalTeknisi_Backup';
@@ -904,6 +944,7 @@ export default function App() {
         {activeTab === 'history' && (
           <HistoryTab
             state={state}
+            outputMode={outputMode}
             dashboardWeek={dashboard.weekNumber}
             dashboardYear={dashboard.year}
             onViewSchedule={(sch) => void handleSelectSchedule(sch)}

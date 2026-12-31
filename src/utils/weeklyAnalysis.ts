@@ -10,6 +10,7 @@ import type {
 import { inferTechLevelCategory } from './defaults';
 import { triggerBlobDownload } from './exportUtils';
 import { formatSchedulePeriodText, getMatrixShiftMetas, splitShiftLabelAndTime } from './outputView';
+import { sanitizeWorksheetStrings } from './richText';
 import {
   findPreviousSchedule,
   findShiftForSchedule,
@@ -1092,6 +1093,11 @@ export async function exportWeeklyAnalysisToExcel(analysis: WeeklyScheduleAnalys
     { width: 30 },
     { width: 28 },
   ];
+
+  sanitizeWorksheetStrings(ws1);
+  sanitizeWorksheetStrings(ws2);
+  sanitizeWorksheetStrings(ws3);
+  sanitizeWorksheetStrings(ws4);
 
   const buf = await wb.xlsx.writeBuffer();
   const bl = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });

@@ -1,8 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
-import type { AppState, OvertimeLogEntry, ScheduleRecord, SpecialLogEntry, SwapLogEntry } from '../types/schedule';
+import type { AppState, OutputMode, OvertimeLogEntry, ScheduleRecord, SpecialLogEntry, SwapLogEntry } from '../types/schedule';
 import { appendActivityLog } from '../utils/activityLogger';
-import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair } from '../utils/dates';
+import {
+  addDaysISO,
+  computeSpanDatesForWeek,
+  diffCalendarDays,
+  formatDateID,
+  getActualWeekInfo,
+  getDateForWeekDay,
+  getDayName,
+  getWeekDiff,
+  stepWeekPair,
+} from '../utils/dates';
 import { getGeneralNoteColumns } from '../utils/outputView';
 import {
   removeLinkedOvertimeLogsForSchedule,
@@ -11,6 +21,7 @@ import {
   syncScheduleOvertimesToLogs,
 } from '../utils/overtimeSync';
 import {
+  applyAutoCustomShiftNotes,
   buildScheduleRecord,
   findShiftForSchedule,
   getBuildingGroups,
@@ -21,12 +32,14 @@ import {
 } from '../utils/scheduler';
 import { Modal } from './Modal';
 import { OvertimeFormModal } from './OvertimeModals';
+import { OvertimeOutputBlock } from './OvertimeOutputBlock';
 import { PaginationBar, type PageSizeOption } from './PaginationBar';
 import { RichText } from './RichText';
 import { WeekNavigator } from './WeekNavigator';
 
 interface HistoryTabProps {
   state: AppState;
+  outputMode?: OutputMode;
   dashboardWeek: number;
   dashboardYear: number;
   onViewSchedule: (sch: ScheduleRecord) => void;
@@ -60,6 +73,7 @@ interface WeeklySwapGroup {
 
 export const HistoryTab: React.FC<HistoryTabProps> = ({
   state,
+  outputMode,
   dashboardWeek,
   dashboardYear,
   onViewSchedule,
@@ -389,7 +403,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       return;
     }
     const sp = computeSpanDatesForWeek(editWeek, editYear, state.scheduleSpanConfig, state.shifts);
-    const updated = buildScheduleRecord(state, {
+    let updated = buildScheduleRecord(state, {
       id: editingSch.id,
       weekNumber: editWeek,
       year: editYear,
@@ -410,8 +424,27 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       manualNotes: editingSch.manualNotes || {},
       autoCustomShiftNoteKeys: editingSch.autoCustomShiftNoteKeys,
     });
+
+    const activeOutputMode = outputMode || state.defaultOutputMode;
+    if (activeOutputMode === 'matrix') {
+      updated = applyAutoCustomShiftNotes(updated, editingSch.autoCustomShiftNoteKeys).schedule;
+    }
+
     if (editingSch.overtimes?.length) {
-      updated.overtimes = editingSch.overtimes;
+      const movedWeek = editWeek !== editingSch.weekNumber || editYear !== editingSch.year;
+      updated.overtimes = movedWeek
+        ? editingSch.overtimes.map((plan) => {
+            const spanDays = Math.max(0, Math.min(1, diffCalendarDays(plan.startDate, plan.endDate)));
+            const nextStart = getDateForWeekDay(editWeek, editYear, plan.dayType);
+            const nextEnd = spanDays > 0 ? addDaysISO(nextStart, spanDays) : nextStart;
+            return {
+              ...plan,
+              startDate: nextStart,
+              endDate: nextEnd,
+              updatedAt: new Date().toISOString(),
+            };
+          })
+        : editingSch.overtimes;
     }
 
     const nextHistory = state.history.map((h) => (h.id === editingSch.id ? updated : h));
@@ -895,11 +928,11 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
           <div>
             <h2 className="text-sm sm:text-base font-bold text-slate-900">
-              Log Lembur Akhir Pekan Teknisi (Sabtu / Minggu)
+              Log Lembur Teknisi
               {otShowAll ? ` (Semua Minggu ${otNav.year})` : ` (W#${otNav.week}/${otNav.year})`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Input manual kebutuhan lembur Sabtu/Minggu sebagai arsip dan bahan evaluasi tahunan beban lembur teknisi.
+              Catatan lembur dari jadwal lembur maupun input manual sebagai arsip dan bahan evaluasi tahunan beban lembur teknisi.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
@@ -964,8 +997,8 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                     {otShowAll
-                      ? `Belum ada catatan lembur akhir pekan pada tahun ${otNav.year}.`
-                      : `Belum ada catatan lembur akhir pekan pada W#${otNav.week}/${otNav.year}.`}
+                      ? `Belum ada catatan lembur teknisi pada tahun ${otNav.year}.`
+                      : `Belum ada catatan lembur teknisi pada W#${otNav.week}/${otNav.year}.`}
                   </td>
                 </tr>
               ) : (
@@ -1169,13 +1202,43 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                         state,
                         activeDetailSchedule
                       );
-                      const asgs = activeDetailSchedule.baseAssignments.filter((a) => a.deptId === deptId);
+                      const bGroupDepts = dept
+                        ? state.departments.filter((d) => d.building === dept.building)
+                        : [];
+                      const shiftGroupSet = new Set(
+                        shiftIds.map((id) =>
+                          getShiftGroupKey(findShiftForSchedule(id, activeDetailSchedule, state))
+                        )
+                      );
+                      const asgs = activeDetailSchedule.baseAssignments.filter((a) => {
+                        if (a.deptId === deptId) return true;
+                        if (!a.isMergedBuildingSlot || !dept?.building) return false;
+                        const matchesBuilding =
+                          a.buildingName === dept.building ||
+                          (!a.buildingName && bGroupDepts.some((bd) => bd.id === a.deptId));
+                        if (!matchesBuilding) return false;
+                        if (!a.shiftId) return true;
+                        return (
+                          shiftIds.includes(a.shiftId) ||
+                          shiftGroupSet.has(
+                            getShiftGroupKey(findShiftForSchedule(a.shiftId, activeDetailSchedule, state))
+                          )
+                        );
+                      });
+                      const hasMergedAsg = asgs.some((a) => a.isMergedBuildingSlot);
                       return (
                         <tr key={deptId} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'}>
                           <td className="border border-slate-200 px-3 py-2 font-bold text-slate-900">
                             {dept?.name || deptId}
                           </td>
-                          <td className="border border-slate-200 px-3 py-2 text-slate-600">{dept?.building || '-'}</td>
+                          <td className="border border-slate-200 px-3 py-2 text-slate-600">
+                            {dept?.building || '-'}
+                            {hasMergedAsg && (
+                              <span className="ml-1 text-[10px] font-semibold text-indigo-700">
+                                (Gabungan)
+                              </span>
+                            )}
+                          </td>
                           <td className="border border-slate-200 px-3 py-2 font-mono-data text-slate-700">
                             {sortedShifts
                               .map((id) => findShiftForSchedule(id, activeDetailSchedule, state)?.code || '?')
@@ -1207,6 +1270,10 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                 </tbody>
               </table>
             </div>
+
+            {activeDetailSchedule.overtimes && activeDetailSchedule.overtimes.length > 0 && (
+              <OvertimeOutputBlock schedule={activeDetailSchedule} state={state} canEdit={false} />
+            )}
           </div>
         )}
       </Modal>
@@ -1510,7 +1577,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       <Modal
         open={Boolean(otConfirmDelete)}
         onClose={() => setOtConfirmDelete(null)}
-        title="Hapus Log Lembur Akhir Pekan"
+        title="Hapus Log Lembur Teknisi"
         size="sm"
         footer={
           <>

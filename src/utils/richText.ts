@@ -156,6 +156,48 @@ export function parseRichText(text: string | null | undefined, tabSize = 4): Ric
   return runs;
 }
 
+const FORMULA_PREFIX_RE = /^[\t\r\n ]*[=+@-]/;
+
+/**
+ * Neutralizes spreadsheet formula injection on plain text cells (leading =, +, -, @)
+ * while leaving harmless dash placeholders ('-', '--', '—') unchanged.
+ */
+export function sanitizeSpreadsheetText(value: string | null | undefined): string {
+  if (!value) return '';
+  const str = String(value);
+  const trimmed = str.trim();
+  if (trimmed === '-' || trimmed === '--' || trimmed === '—') return str;
+  if (FORMULA_PREFIX_RE.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+/**
+ * Sanitizes all plain-text and rich-text string cells in a generated ExcelJS worksheet
+ * against formula injection before writing out to .xlsx.
+ */
+export function sanitizeWorksheetStrings(ws: ExcelJS.Worksheet): void {
+  ws.eachRow((row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      const val = cell.value;
+      if (typeof val === 'string') {
+        const safe = sanitizeSpreadsheetText(val);
+        if (safe !== val) cell.value = safe;
+      } else if (val && typeof val === 'object' && 'richText' in val && Array.isArray(val.richText)) {
+        const runs = val.richText;
+        const firstNonEmpty = runs.findIndex((r) => Boolean(r.text));
+        if (firstNonEmpty >= 0) {
+          const safe = sanitizeSpreadsheetText(runs[firstNonEmpty].text);
+          if (safe !== runs[firstNonEmpty].text) {
+            runs[firstNonEmpty] = { ...runs[firstNonEmpty], text: safe };
+          }
+        }
+      }
+    });
+  });
+}
+
 /**
  * Converts a formatted string to an ExcelJS richText value ({ richText: [...] }).
  * If the text has no inline formatting tags, returns plain expanded text string.
@@ -167,9 +209,16 @@ export function toExcelRichTextOrPlain(
 ): string | ExcelJS.CellRichTextValue {
   if (!text) return '';
   if (!hasRichTextFormatting(text)) {
-    return tabSize > 0 ? expandTabs(text, tabSize) : text;
+    return sanitizeSpreadsheetText(tabSize > 0 ? expandTabs(text, tabSize) : text);
   }
   const runs = parseRichText(text, tabSize);
+  const firstNonEmpty = runs.findIndex((r) => Boolean(r.text));
+  if (firstNonEmpty >= 0) {
+    runs[firstNonEmpty] = {
+      ...runs[firstNonEmpty],
+      text: sanitizeSpreadsheetText(runs[firstNonEmpty].text),
+    };
+  }
   const toArgb = (hex: string) => `FF${hex.replace('#', '').toUpperCase()}`;
   return {
     richText: runs.map((r) => ({

@@ -18,6 +18,7 @@ interface OutputHeaderBannerProps {
   showSavedTimestamp?: boolean;
   borderClassName?: string;
   titleClassName?: string;
+  scopeBadge?: string;
 }
 
 const PERIOD_FONT_CLASSES: Record<OutputPeriodFontSize, string> = {
@@ -43,6 +44,7 @@ export const OutputHeaderBanner: React.FC<OutputHeaderBannerProps> = ({
   showSavedTimestamp = false,
   borderClassName = 'border-b-2 border-slate-800 pb-3 mb-3',
   titleClassName = 'text-base sm:text-lg font-extrabold text-slate-900',
+  scopeBadge,
 }) => {
   const styleCfg = normalizeOutputStyleConfig(state.outputStyleConfig);
   const outW = schedule ? schedule.weekNumber : fallbackWeek;
@@ -61,7 +63,14 @@ export const OutputHeaderBanner: React.FC<OutputHeaderBannerProps> = ({
     <div className={borderClassName}>
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
         <div className="min-w-0">
-          <h3 className={titleClassName}>{styleCfg.outputTitle}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className={titleClassName}>{styleCfg.outputTitle}</h3>
+            {scopeBadge && (
+              <span className="inline-block rounded border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wide text-amber-900">
+                {scopeBadge}
+              </span>
+            )}
+          </div>
           {styleCfg.periodPosition === 'left' && (
             <div className="mt-1">
               <div className={periodClass}>{periodText}</div>

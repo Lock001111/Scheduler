@@ -143,16 +143,16 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
       setErr('Pilih teknisi yang lembur.');
       return;
     }
-    if (!date) {
-      setErr('Pilih tanggal lembur.');
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setErr('Pilih tanggal lembur yang valid.');
       return;
     }
     if (!startTime || !endTime) {
       setErr('Isi jam mulai dan jam selesai lembur.');
       return;
     }
-    if (durationHours <= 0) {
-      setErr('Durasi lembur harus lebih besar dari 0 jam.');
+    if (!Number.isFinite(durationHours) || durationHours <= 0 || durationHours > 24) {
+      setErr('Durasi lembur harus antara 0.5 hingga 24 jam per entri.');
       return;
     }
     if (!reason.trim()) {
@@ -234,6 +234,16 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
               onChange={(e) => handleTechChange(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
             >
+              {techUid && !activeTechs.some((t) => t.uid === techUid) && (() => {
+                const inactiveTech = state.technicians.find((t) => t.uid === techUid);
+                return (
+                  <option value={techUid}>
+                    {inactiveTech
+                      ? `${inactiveTech.empId} — ${inactiveTech.name} (Nonaktif)`
+                      : `${techUid} (Tidak ditemukan)`}
+                  </option>
+                );
+              })()}
               {activeTechs.map((t) => (
                 <option key={t.uid} value={t.uid}>
                   {t.empId} — {t.name} ({t.role === 'leader' ? 'Leader' : t.homeBuilding})
@@ -331,6 +341,16 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
             >
               <option value="">Umum / Lintas Bagian</option>
+              {deptId && !activeDepts.some((d) => d.id === deptId) && (() => {
+                const inactiveDept = state.departments.find((d) => d.id === deptId);
+                return (
+                  <option value={deptId}>
+                    {inactiveDept
+                      ? `${inactiveDept.building} — ${inactiveDept.name} (Nonaktif)`
+                      : `${deptId} (Nonaktif)`}
+                  </option>
+                );
+              })()}
               {activeDepts.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.building} — {d.name}
@@ -382,7 +402,10 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
               max={24}
               step={0.5}
               value={durationHours}
-              onChange={(e) => setDurationHours(parseFloat(e.target.value) || 0)}
+              onChange={(e) => {
+                const parsed = parseFloat(e.target.value);
+                setDurationHours(Number.isFinite(parsed) ? parsed : 0);
+              }}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono-data tabular-nums"
             />
           </div>
@@ -436,7 +459,7 @@ export const TechOvertimeDetailModal: React.FC<TechOvertimeDetailModalProps> = (
     <Modal
       open={open}
       onClose={onClose}
-      title={`Rincian Lembur Akhir Pekan ${year} — ${row.techName}`}
+      title={`Rincian Lembur Teknisi ${year} — ${row.techName}`}
       size="xl"
       footer={
         <button
@@ -531,7 +554,7 @@ export const TechOvertimeDetailModal: React.FC<TechOvertimeDetailModalProps> = (
               {row.entries.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
-                    Belum ada catatan lembur akhir pekan pada tahun {year}.
+                    Belum ada catatan lembur pada tahun {year}.
                   </td>
                 </tr>
               ) : (
@@ -621,7 +644,7 @@ export const OvertimeExportPreviewModal: React.FC<OvertimeExportPreviewModalProp
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
           <div>
             <div className="font-mono-data font-semibold text-slate-700">
-              File: Log_Analisa_Lembur_Akhir_Pekan_{analysis.year}.xlsx
+              File: Log_Analisa_Lembur_Teknisi_{analysis.year}.xlsx
             </div>
             <div className="text-[11px] text-slate-500">
               2 Sheet · {analysis.techRows.length} teknisi dianalisa · {entries.length} entri log lembur

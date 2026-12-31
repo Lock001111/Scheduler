@@ -8,7 +8,7 @@ export const ACTIVITY_CATEGORY_LABELS: Record<ActivityLogCategory, string> = {
   master: 'Data Master',
   rotasi: 'Urutan Rotasi',
   tukar_shift: 'Tukar Shift',
-  lembur: 'Lembur Akhir Pekan',
+  lembur: 'Lembur Teknisi',
   keamanan: 'Keamanan & Akses',
   pengaturan: 'Pengaturan',
   backup: 'Backup & Restore',

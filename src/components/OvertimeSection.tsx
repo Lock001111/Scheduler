@@ -212,10 +212,10 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
         <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3">
           <div>
             <h2 className="text-sm sm:text-base font-bold text-slate-900">
-              Log &amp; Analisa Lembur Akhir Pekan (Sabtu / Minggu) — Tahun {selectedYear}
+              Log &amp; Analisa Lembur Teknisi — Tahun {selectedYear}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Catat lembur Sabtu/Minggu secara manual dan pantau teknisi yang paling sering lembur sepanjang tahun untuk bahan kajian beban kerja.
+              Catat lembur teknisi (Senin–Minggu) dari jadwal maupun input manual dan pantau frekuensi lembur sepanjang tahun untuk bahan kajian beban kerja.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
@@ -391,7 +391,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
           <div className="flex items-center gap-2 text-xs font-bold text-rose-900">
             <AlertTriangle className="h-4 w-4 shrink-0 text-rose-700" />
             <span>
-              Rekomendasi Kajian Beban Lembur Akhir Pekan Tahun {selectedYear} ({analysis.reviewTargets.length} Teknisi):
+              Rekomendasi Kajian Beban Lembur Tahun {selectedYear} ({analysis.reviewTargets.length} Teknisi):
             </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -422,7 +422,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
           <section className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
             <span>
-              Pada tahun {selectedYear}, belum ada teknisi yang melewati ambang kajian lembur akhir pekan ({analysis.thresholdCount}× atau {analysis.thresholdHours} jam).
+              Pada tahun {selectedYear}, belum ada teknisi yang melewati ambang kajian lembur ({analysis.thresholdCount}× atau {analysis.thresholdHours} jam).
             </span>
           </section>
         )
@@ -435,7 +435,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
             Analisa Peringkat &amp; Sebaran Lembur Teknisi Tahun {selectedYear}
           </h3>
           <p className="text-xs text-slate-500">
-            Diurutkan berdasarkan status kajian, frekuensi lembur Sabtu/Minggu, dan total jam kerja lembur. Klik <strong>Rincian</strong> untuk melihat histori tiap teknisi.
+            Diurutkan berdasarkan status kajian, total frekuensi lembur, dan total jam kerja lembur. Klik <strong>Rincian</strong> untuk melihat histori tiap teknisi.
           </p>
         </div>
 
@@ -563,10 +563,10 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
             <CalendarClock className="h-4 w-4 text-blue-800 shrink-0" />
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Daftar Log Lembur Akhir Pekan Tahun {selectedYear}
+                Daftar Log Lembur Teknisi Tahun {selectedYear}
               </h3>
               <p className="text-xs text-slate-500">
-                Menampilkan {filteredLogs.length} dari {analysis.yearEntries.length} catatan lembur Sabtu/Minggu.
+                Menampilkan {filteredLogs.length} dari {analysis.yearEntries.length} catatan lembur teknisi.
               </p>
             </div>
           </div>
@@ -664,7 +664,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
               {paginatedLogs.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
-                    Belum ada log lembur akhir pekan pada tahun {selectedYear}. Klik <strong>Input Lembur Manual</strong> untuk menambahkan data.
+                    Belum ada log lembur teknisi pada tahun {selectedYear}. Klik <strong>Input Lembur Manual</strong> untuk menambahkan data.
                   </td>
                 </tr>
               ) : (
@@ -795,7 +795,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
               'Export Log & Analisa Lembur (Excel)',
               `Mengunduh ${fn} (${filteredLogs.length} entri lembur tahun ${selectedYear}).`
             );
-            onNotify(`Laporan lembur akhir pekan ${selectedYear} berhasil diexport ke Excel.`, 'success');
+            onNotify(`Laporan lembur teknisi ${selectedYear} berhasil diexport ke Excel.`, 'success');
           } catch (err) {
             onNotify(
               `Gagal mengexport laporan lembur: ${err instanceof Error ? err.message : 'Terjadi kesalahan.'}`,
@@ -808,7 +808,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
       <Modal
         open={Boolean(confirmDelete)}
         onClose={() => setConfirmDelete(null)}
-        title="Hapus Log Lembur Akhir Pekan"
+        title="Hapus Log Lembur Teknisi"
         size="sm"
         footer={
           <>

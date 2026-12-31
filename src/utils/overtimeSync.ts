@@ -8,12 +8,14 @@ import type {
   ShiftDefinition,
 } from '../types/schedule';
 import {
+  addDaysISO,
   computeDurationHours,
   computeSpanDurationHours,
   diffCalendarDays,
   formatDateID,
   getDateForWeekDay,
   getDayName,
+  getISOWeekInfoFromDate,
   uid,
 } from './dates';
 import { stripRichText } from './richText';
@@ -254,7 +256,8 @@ export function syncScheduleOvertimesToLogs(
   const nowIso = new Date().toISOString();
 
   (schedule.overtimes || []).forEach((plan) => {
-    const targetDate = plan.endDate || plan.startDate;
+    // Anchor log date to plan.startDate so date matches plan.dayType (even for cross-midnight spans)
+    const targetDate = plan.startDate || plan.endDate;
     plan.assignments.forEach((asg) => {
       if (!asg.techUid) return;
       const logId = asg.logId || uid('ot');
@@ -298,51 +301,197 @@ export function removeLinkedOvertimeLogsForSchedule(
   return currentLogs.filter((l) => l.sourceScheduleId !== scheduleId);
 }
 
+function resolveUpdatedShiftInfo(
+  origShiftId: string,
+  origShiftLabel: string,
+  origStart: string,
+  origEnd: string,
+  nextStart: string,
+  nextEnd: string,
+  shiftPool: ShiftDefinition[]
+): { shiftId: string; shiftLabel: string } {
+  if (origStart === nextStart && origEnd === nextEnd) {
+    return { shiftId: origShiftId, shiftLabel: origShiftLabel };
+  }
+  const exactOrig = origShiftId ? shiftPool.find((s) => s.id === origShiftId) : undefined;
+  if (exactOrig && exactOrig.start === nextStart && exactOrig.end === nextEnd) {
+    return { shiftId: exactOrig.id, shiftLabel: formatCompactShiftLabel(exactOrig) };
+  }
+  const matchingShift = shiftPool.find(
+    (s) => s.isActive !== false && s.start === nextStart && s.end === nextEnd
+  );
+  if (matchingShift) {
+    return { shiftId: matchingShift.id, shiftLabel: formatCompactShiftLabel(matchingShift) };
+  }
+  const basePrefix =
+    (origShiftLabel || '')
+      .replace(/\(\s*\d{1,2}[:.]\d{2}\s*[-–]\s*\d{1,2}[:.]\d{2}\s*\)/g, '')
+      .trim() || 'Lembur';
+  return {
+    shiftId: `ot-custom-${nextStart.replace(':', '')}-${nextEnd.replace(':', '')}`,
+    shiftLabel: `${basePrefix} (${nextStart} - ${nextEnd})`,
+  };
+}
+
 export function syncLogEntryUpdateToSchedule(
   entry: OvertimeLogEntry,
   state: AppState
 ): { nextHistory: ScheduleRecord[]; nextOvertimeLogs: OvertimeLogEntry[] } {
   const currentLogs = state.overtimeLogs || [];
-  const nextLogs = currentLogs.map((l) => (l.id === entry.id ? entry : l));
+  const deptObj = entry.deptId ? state.departments.find((d) => d.id === entry.deptId) : undefined;
+  const normalizedEntry: OvertimeLogEntry = {
+    ...entry,
+    building:
+      entry.building && entry.building !== '-'
+        ? entry.building
+        : deptObj?.building || entry.building || '-',
+  };
 
-  if (!entry.sourceScheduleId) {
-    return { nextHistory: state.history, nextOvertimeLogs: nextLogs };
+  if (!normalizedEntry.sourceScheduleId) {
+    return {
+      nextHistory: state.history,
+      nextOvertimeLogs: currentLogs.map((l) => (l.id === normalizedEntry.id ? normalizedEntry : l)),
+    };
   }
 
+  let updatedPlanMeta: {
+    scheduleId: string;
+    planId: string;
+    dayType: OvertimeDayType;
+    reason: string;
+    startDate: string;
+    weekNumber: number;
+    year: number;
+  } | null = null;
+  const nowIso = new Date().toISOString();
+
   const nextHistory = state.history.map((sch) => {
-    if (sch.id !== entry.sourceScheduleId || !Array.isArray(sch.overtimes)) return sch;
+    if (sch.id !== normalizedEntry.sourceScheduleId || !Array.isArray(sch.overtimes)) return sch;
     let changed = false;
     const nextPlans = sch.overtimes.map((plan) => {
-      if (entry.sourceOvertimePlanId && plan.id !== entry.sourceOvertimePlanId) return plan;
+      if (normalizedEntry.sourceOvertimePlanId && plan.id !== normalizedEntry.sourceOvertimePlanId) {
+        return plan;
+      }
+      const shiftPool: ShiftDefinition[] = [
+        ...state.shifts,
+        ...(sch.customShifts || []),
+        ...(plan.customShifts || []),
+      ];
       let planChanged = false;
       const nextAsgs = plan.assignments.map((asg) => {
-        if (asg.id === entry.sourceOvertimeAssignmentId || asg.logId === entry.id) {
+        if (
+          asg.id === normalizedEntry.sourceOvertimeAssignmentId ||
+          asg.logId === normalizedEntry.id
+        ) {
           planChanged = true;
           changed = true;
-          const deptObj = entry.deptId ? state.departments.find((d) => d.id === entry.deptId) : undefined;
+
+          const shiftInfo = resolveUpdatedShiftInfo(
+            asg.shiftId,
+            asg.shiftLabel,
+            asg.startTime,
+            asg.endTime,
+            normalizedEntry.startTime,
+            normalizedEntry.endTime,
+            shiftPool
+          );
+
+          const keepMergedSlot =
+            Boolean(asg.isMergedBuildingSlot) &&
+            !normalizedEntry.deptId &&
+            (normalizedEntry.building === '-' || normalizedEntry.building === asg.buildingName);
+
+          const nextDeptId = deptObj
+            ? deptObj.id
+            : keepMergedSlot
+              ? asg.deptId
+              : '';
+          const nextDeptLabel = deptObj
+            ? deptObj.name
+            : keepMergedSlot
+              ? asg.deptLabel
+              : 'Umum / Lintas Bagian';
+          const nextBuildingName = deptObj
+            ? normalizedEntry.building && normalizedEntry.building !== '-'
+              ? normalizedEntry.building
+              : deptObj.building
+            : keepMergedSlot
+              ? asg.buildingName
+              : normalizedEntry.building || '-';
+
+          const existingPlainNote = stripRichText(asg.note || '').trim();
+          const nextRichOrPlainNote =
+            existingPlainNote === (normalizedEntry.note || '').trim() && asg.note
+              ? asg.note
+              : normalizedEntry.note;
+
           return {
             ...asg,
-            techUid: entry.techUid,
-            deptId: entry.deptId || asg.deptId,
-            deptLabel: deptObj ? deptObj.name : asg.deptLabel,
-            buildingName: entry.building || deptObj?.building || asg.buildingName,
-            startTime: entry.startTime,
-            endTime: entry.endTime,
-            note: entry.note,
+            techUid: normalizedEntry.techUid,
+            deptId: nextDeptId,
+            deptIds: deptObj ? [deptObj.id] : keepMergedSlot ? asg.deptIds : undefined,
+            deptLabel: nextDeptLabel,
+            buildingName: nextBuildingName,
+            isMergedBuildingSlot: keepMergedSlot,
+            shiftId: shiftInfo.shiftId,
+            shiftLabel: shiftInfo.shiftLabel,
+            startTime: normalizedEntry.startTime,
+            endTime: normalizedEntry.endTime,
+            note: nextRichOrPlainNote,
           };
         }
         return asg;
       });
       if (!planChanged) return plan;
+
+      const origSpanDays = Math.max(0, Math.min(1, diffCalendarDays(plan.startDate, plan.endDate)));
+      const nextStartDate = normalizedEntry.date || plan.startDate;
+      const nextEndDate = origSpanDays > 0 ? addDaysISO(nextStartDate, origSpanDays) : nextStartDate;
+      const nextReason = normalizedEntry.reason?.trim() || plan.reason;
+
+      const weekInfo = getISOWeekInfoFromDate(nextStartDate);
+      updatedPlanMeta = {
+        scheduleId: sch.id,
+        planId: plan.id,
+        dayType: normalizedEntry.dayType,
+        reason: nextReason,
+        startDate: nextStartDate,
+        weekNumber: weekInfo.week,
+        year: weekInfo.year,
+      };
+
       return {
         ...plan,
-        dayType: entry.dayType,
-        reason: entry.reason || plan.reason,
+        dayType: normalizedEntry.dayType,
+        startDate: nextStartDate,
+        endDate: nextEndDate,
+        reason: nextReason,
         assignments: nextAsgs,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
     });
     return changed ? { ...sch, overtimes: nextPlans } : sch;
+  });
+
+  const nextLogs = currentLogs.map((l) => {
+    if (l.id === normalizedEntry.id) return normalizedEntry;
+    if (
+      updatedPlanMeta &&
+      l.sourceScheduleId === updatedPlanMeta.scheduleId &&
+      l.sourceOvertimePlanId === updatedPlanMeta.planId
+    ) {
+      return {
+        ...l,
+        dayType: updatedPlanMeta.dayType,
+        reason: updatedPlanMeta.reason,
+        date: updatedPlanMeta.startDate,
+        weekNumber:
+          l.date !== updatedPlanMeta.startDate ? updatedPlanMeta.weekNumber : l.weekNumber,
+        year: l.date !== updatedPlanMeta.startDate ? updatedPlanMeta.year : l.year,
+        updatedAt: nowIso,
+      };
+    }
+    return l;
   });
 
   return { nextHistory, nextOvertimeLogs: nextLogs };

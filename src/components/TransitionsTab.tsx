@@ -18,6 +18,7 @@ import { autoFitSimpleTableSheet, triggerBlobDownload } from '../utils/exportUti
 import { buildYearlyOvertimeAnalysis } from '../utils/overtimeAnalysis';
 import { buildTechFairnessStats, buildTechTransitionLogs } from '../utils/transitions';
 import { buildWeeklyScheduleAnalysis, exportWeeklyAnalysisToExcel } from '../utils/weeklyAnalysis';
+import { sanitizeWorksheetStrings } from '../utils/richText';
 import { Modal } from './Modal';
 import { OvertimeSection } from './OvertimeSection';
 import { PaginationBar, type PageSizeOption } from './PaginationBar';
@@ -317,6 +318,9 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
     autoFitSimpleTableSheet(ws, 11, { minColWidth: 10, maxColWidth: 42, headerRowCount: 1 });
     autoFitSimpleTableSheet(wsF, 14, { minColWidth: 10, maxColWidth: 32, headerRowCount: 1 });
 
+    sanitizeWorksheetStrings(ws);
+    sanitizeWorksheetStrings(wsF);
+
     const buf = await wb.xlsx.writeBuffer();
     const bl = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     triggerBlobDownload(bl, filename);
@@ -399,7 +403,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
         )}
         {subTab === 'overtime' && (
           <div className="text-[11px] font-medium text-slate-500 hidden md:block">
-            Monitoring lembur Sabtu/Minggu &amp; evaluasi teknisi yang paling sering lembur sepanjang tahun.
+            Monitoring log lembur teknisi (Senin–Minggu) &amp; evaluasi teknisi yang paling sering lembur sepanjang tahun.
           </div>
         )}
       </div>

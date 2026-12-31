@@ -1,6 +1,13 @@
 import React from 'react';
 import { CalendarClock, Pencil, Trash2 } from 'lucide-react';
-import type { AppState, ScheduleOvertimePlan, ScheduleRecord } from '../types/schedule';
+import type {
+  AppState,
+  OutputTableStyleConfig,
+  OutputTableTextSize,
+  ScheduleOvertimePlan,
+  ScheduleRecord,
+} from '../types/schedule';
+import { normalizeOutputStyleConfig } from '../utils/defaults';
 import { formatOvertimePlanPeriod, getDistinctShiftKeysFromPlan } from '../utils/overtimeSync';
 import { RichText } from './RichText';
 
@@ -9,15 +16,41 @@ interface OvertimeOutputBlockProps {
   state: AppState;
   canEdit?: boolean;
   techFilterUid?: string;
+  styleConfigOverride?: OutputTableStyleConfig;
   onEditPlan?: (plan: ScheduleOvertimePlan) => void;
   onDeletePlan?: (plan: ScheduleOvertimePlan) => void;
 }
+
+const OT_FONT_CLASSES: Record<
+  OutputTableTextSize,
+  { header: string; row: string; th: string; td: string }
+> = {
+  sm: {
+    header: 'text-[11px]',
+    row: 'text-[10.5px]',
+    th: 'text-[10.5px]',
+    td: 'text-[10.5px]',
+  },
+  md: {
+    header: 'text-xs',
+    row: 'text-[11.5px]',
+    th: 'text-[11.5px]',
+    td: 'text-[11.5px]',
+  },
+  lg: {
+    header: 'text-[13px]',
+    row: 'text-[12.5px]',
+    th: 'text-[12.5px]',
+    td: 'text-[12.5px]',
+  },
+};
 
 export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
   schedule,
   state,
   canEdit = false,
   techFilterUid = '',
+  styleConfigOverride,
   onEditPlan,
   onDeletePlan,
 }) => {
@@ -25,6 +58,9 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
   if (!schedule || !Array.isArray(overtimes) || overtimes.length === 0) {
     return null;
   }
+
+  const styleCfg = normalizeOutputStyleConfig(styleConfigOverride || state.outputStyleConfig);
+  const fCls = OT_FONT_CLASSES[styleCfg.fontSize];
 
   const sortedPlans = [...overtimes].sort(
     (a, b) =>
@@ -43,7 +79,7 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
         return (
           <div
             key={plan.id}
-            className="rounded-lg border border-amber-300/90 bg-amber-50/45 overflow-hidden text-xs"
+            className={`rounded-lg border border-amber-300/90 bg-amber-50/45 overflow-hidden ${fCls.header}`}
           >
             {/* Header Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/90 bg-amber-100/80 px-3 py-2">
@@ -100,7 +136,7 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
             ) : isSingleShift ? (
               <div className="px-3 py-2 bg-white/90 space-y-1.5">
                 {firstAsg && (
-                  <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] text-slate-700">
+                  <div className={`flex flex-wrap items-center gap-x-2 text-slate-700 ${fCls.row}`}>
                     <span className="font-bold text-blue-950">Jam Kerja:</span>
                     <span className="font-mono-data font-bold text-blue-900">
                       {firstAsg.shiftLabel}
@@ -120,7 +156,7 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
                     return (
                       <div
                         key={asg.id}
-                        className={`flex flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded px-2 py-1 text-[11.5px] leading-snug ${
+                        className={`flex flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded px-2 py-1 leading-snug ${fCls.row} ${
                           isHighlighted
                             ? 'bg-blue-50 ring-1 ring-blue-300'
                             : isDimmed
@@ -153,9 +189,9 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
               </div>
             ) : (
               <div className="overflow-x-auto bg-white">
-                <table className="w-full border-collapse text-[11.5px]">
+                <table className={`w-full border-collapse ${fCls.td}`}>
                   <thead>
-                    <tr className="bg-slate-800 text-slate-50">
+                    <tr className={`bg-slate-800 text-slate-50 ${fCls.th}`}>
                       <th className="border border-slate-300/60 px-2.5 py-1.5 text-left font-bold whitespace-nowrap">
                         Jam Kerja
                       </th>

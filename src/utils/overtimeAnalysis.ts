@@ -6,6 +6,7 @@ import type {
 } from '../types/schedule';
 import { formatDateID } from './dates';
 import { triggerBlobDownload } from './exportUtils';
+import { sanitizeWorksheetStrings } from './richText';
 
 export type OvertimeReviewStatus = 'perlu_dikaji' | 'pantau' | 'normal';
 
@@ -353,7 +354,10 @@ export async function exportOvertimeToExcel(
     { width: 28 },
   ];
 
-  const filename = `Log_Analisa_Lembur_Akhir_Pekan_${analysis.year}.xlsx`;
+  sanitizeWorksheetStrings(wsSummary);
+  sanitizeWorksheetStrings(wsLog);
+
+  const filename = `Log_Analisa_Lembur_Teknisi_${analysis.year}.xlsx`;
   const buf = await wb.xlsx.writeBuffer();
   const blob = new Blob([buf], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

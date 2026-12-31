@@ -2357,6 +2357,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 fallbackWeek={dashboard.weekNumber}
                 fallbackYear={dashboard.year}
                 showSavedTimestamp
+                scopeBadge={pngCaptureScope === 'overtime' ? 'KHUSUS JADWAL LEMBUR' : undefined}
                 rightControls={
                   <div className="inline-flex flex-wrap items-center gap-1.5">
                     <button
@@ -2404,7 +2405,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 }
               />
 
-              <div className={isFitContainer ? 'w-fit max-w-full mx-auto' : 'w-full'}>
+              <div className={isFitContainer && pngCaptureScope !== 'overtime' ? 'w-fit max-w-full mx-auto' : 'w-full'}>
                 {pngCaptureScope !== 'overtime' && (
                   <>
                     {isNoteRight ? (
@@ -2466,6 +2467,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     state={state}
                     canEdit={Boolean(activeSchedule && !isOvertimeMode)}
                     techFilterUid={techFilterUid}
+                    styleConfigOverride={effectiveTableStyle}
                     onEditPlan={(plan) => setEditingOvertimePlan(plan)}
                     onDeletePlan={(plan) => setConfirmDeleteOvertimePlan(plan)}
                   />

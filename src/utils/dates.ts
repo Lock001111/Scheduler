@@ -180,6 +180,14 @@ export function diffCalendarDays(startDate: string, endDate: string): number {
   return Math.round((e.getTime() - s.getTime()) / 86400000);
 }
 
+export function addDaysISO(dateStr: string, days: number): string {
+  if (!dateStr || !days) return dateStr;
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 export function computeSpanDurationHours(
   startDate: string,
   startTime: string,

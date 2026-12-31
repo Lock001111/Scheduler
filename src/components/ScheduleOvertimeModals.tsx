@@ -489,11 +489,21 @@ export const OvertimeEditModal: React.FC<OvertimeEditModalProps> = ({
       setErr('Minimal harus ada 1 penugasan teknisi lembur (atau gunakan ikon Hapus untuk menghapus jadwal lembur ini).');
       return;
     }
+    const seenSlotTech = new Set<string>();
     for (const a of assignments) {
       if (!a.techUid) {
         setErr('Semua baris harus memiliki teknisi yang dipilih.');
         return;
       }
+      const areaKey = a.isMergedBuildingSlot ? `M:${a.buildingName}` : a.deptId || a.buildingName;
+      const shiftKey = a.shiftId || `${a.startTime}-${a.endTime}`;
+      const dupKey = `${areaKey}::${shiftKey}::${a.techUid}`;
+      if (seenSlotTech.has(dupKey)) {
+        const tName = state.technicians.find((t) => t.uid === a.techUid)?.name || a.techUid;
+        setErr(`Teknisi "${tName}" tercantum ganda pada bagian dan jam kerja yang sama (${a.shiftLabel}).`);
+        return;
+      }
+      seenSlotTech.add(dupKey);
     }
 
     // Rebuild deptSelections from edited assignments so matrix metadata stays accurate
@@ -715,6 +725,18 @@ export const OvertimeEditModal: React.FC<OvertimeEditModalProps> = ({
                       {asg.buildingName} — Semua Bagian (Gabungan)
                     </option>
                   )}
+                  {!asg.isMergedBuildingSlot &&
+                    asg.deptId &&
+                    !activeDepts.some((d) => d.id === asg.deptId) && (() => {
+                      const inactiveDept = state.departments.find((d) => d.id === asg.deptId);
+                      return (
+                        <option value={asg.deptId}>
+                          {inactiveDept
+                            ? `${inactiveDept.building} — ${inactiveDept.name} (Nonaktif)`
+                            : `${asg.deptLabel || asg.deptId} (Nonaktif)`}
+                        </option>
+                      );
+                    })()}
                   {activeDepts.map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.building} — {d.name}
@@ -735,6 +757,15 @@ export const OvertimeEditModal: React.FC<OvertimeEditModalProps> = ({
                   className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
                 >
                   <option value="">-- Pilih Teknisi --</option>
+                  {asg.techUid &&
+                    !sortedTechs.some((t) => t.uid === asg.techUid) && (() => {
+                      const inactiveTech = state.technicians.find((t) => t.uid === asg.techUid);
+                      return (
+                        <option value={asg.techUid}>
+                          {inactiveTech ? `${inactiveTech.name} (Nonaktif)` : `${asg.techUid} (Nonaktif)`}
+                        </option>
+                      );
+                    })()}
                   {sortedTechs.map((t) => {
                     const st = yearlyStats[t.uid];
                     return (

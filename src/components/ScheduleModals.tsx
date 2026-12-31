@@ -2334,6 +2334,11 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
                 fallbackYear={schedule.year}
                 titleClassName="text-sm sm:text-base font-extrabold text-blue-950"
                 borderClassName="border-b-2 border-blue-950 pb-3 mb-3"
+                scopeBadge={
+                  type === 'image' && effectivePngScope === 'overtime'
+                    ? 'KHUSUS JADWAL LEMBUR'
+                    : undefined
+                }
               />
               <div className={isFitContainer && showMainBlock ? 'w-fit max-w-full mx-auto' : 'w-full'}>
                 {showMainBlock && (
