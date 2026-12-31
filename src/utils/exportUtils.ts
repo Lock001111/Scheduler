@@ -1066,9 +1066,25 @@ export async function exportElementToPng(element: HTMLElement, fileName: string)
   const scale = Math.min(2, maxDim / Math.max(1, fullWidth), maxDim / Math.max(1, fullHeight));
   const safeScale = Math.max(1, scale);
 
-  // Temporarily guard original document/body backgroundColor because html2canvas may read them directly
+  // Ensure webfonts are loaded so html2canvas FontMetrics measures exact baselines
+  if (document.fonts && typeof document.fonts.ready?.then === 'function') {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // ignore font loading errors
+    }
+  }
+
+  // Temporarily guard original document/body backgroundColor and fix Tailwind v4 img { display: block }
+  // which breaks html2canvas FontMetrics.parseMetrics() and shifts all rendered text downward.
   const origHtmlBg = document.documentElement.style.backgroundColor;
   const origBodyBg = document.body.style.backgroundColor;
+  const metricFixStyle = document.createElement('style');
+  metricFixStyle.setAttribute('data-html2canvas-metrics-fix', 'true');
+  metricFixStyle.textContent =
+    'body > div[style*="visibility: hidden"] > img[width="1"][height="1"] { display: inline !important; }';
+  document.head.appendChild(metricFixStyle);
+
   const rootConv = createColorToRgbaConverter(document);
   try {
     const htmlCsBg = window.getComputedStyle(document.documentElement).backgroundColor;
@@ -1098,6 +1114,10 @@ export async function exportElementToPng(element: HTMLElement, fileName: string)
       windowHeight: captureWinH,
       ignoreElements: (el) => Boolean(el.classList && el.classList.contains('no-export')),
       onclone: (clonedDoc, clonedEl) => {
+        const clonedFixStyle = clonedDoc.createElement('style');
+        clonedFixStyle.textContent = 'img { display: inline !important; }';
+        clonedDoc.head.appendChild(clonedFixStyle);
+
         // Clear Modal body scroll-lock styles so bottom sections (e.g. Catatan Tambahan) are never clipped
         clonedDoc.documentElement.style.overflow = 'visible';
         clonedDoc.body.style.overflow = 'visible';
@@ -1128,6 +1148,7 @@ export async function exportElementToPng(element: HTMLElement, fileName: string)
       },
     });
   } finally {
+    metricFixStyle.remove();
     document.documentElement.style.backgroundColor = origHtmlBg;
     document.body.style.backgroundColor = origBodyBg;
   }
