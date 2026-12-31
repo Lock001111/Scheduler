@@ -1819,12 +1819,10 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           );
           return (
         <div className="flex flex-col sm:flex-row items-stretch sm:items-start justify-between gap-2.5 sm:gap-3">
-          <div className={isFitContainer ? 'flex-1 min-w-0 overflow-x-auto' : 'flex-1 min-w-0'}>
+          <div className="flex-1 min-w-0">
             <div
               ref={exportAreaRef}
-              className={`${
-                isFitContainer ? 'w-fit max-w-full' : 'w-full'
-              } rounded-lg border border-slate-200 bg-[#f8fafd] p-2.5 sm:p-4`}
+              className="w-full rounded-lg border border-slate-200 bg-[#f8fafd] p-2.5 sm:p-4"
             >
               <OutputHeaderBanner
                 schedule={activeSchedule}
@@ -1879,60 +1877,62 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 }
               />
 
-              {isNoteRight ? (
-                <div className="flex flex-col md:flex-row items-stretch gap-3">
-                  <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
-                    <OutputTable
-                      schedule={activeSchedule}
-                      state={state}
-                      outputMode={outputMode}
-                      isCompact={isCompactOutput}
-                      techFilterUid={techFilterUid}
-                      displayOptions={displayOptions}
-                      styleConfigOverride={effectiveTableStyle}
-                      canQuickEdit={Boolean(activeSchedule)}
-                      onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
-                        shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
-                      }
-                    />
+              <div className={isFitContainer ? 'w-fit max-w-full mx-auto' : 'w-full'}>
+                {isNoteRight ? (
+                  <div className="flex flex-col md:flex-row items-stretch justify-center gap-3">
+                    <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+                      <OutputTable
+                        schedule={activeSchedule}
+                        state={state}
+                        outputMode={outputMode}
+                        isCompact={isCompactOutput}
+                        techFilterUid={techFilterUid}
+                        displayOptions={displayOptions}
+                        styleConfigOverride={effectiveTableStyle}
+                        canQuickEdit={Boolean(activeSchedule)}
+                        onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
+                          shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
+                        }
+                      />
+                    </div>
+                    <GeneralNoteBlock schedule={activeSchedule} position="right" />
                   </div>
-                  <GeneralNoteBlock schedule={activeSchedule} position="right" />
-                </div>
-              ) : (
-                <OutputTable
-                  schedule={activeSchedule}
-                  state={state}
-                  outputMode={outputMode}
-                  isCompact={isCompactOutput}
-                  techFilterUid={techFilterUid}
-                  displayOptions={displayOptions}
-                  styleConfigOverride={effectiveTableStyle}
-                  canQuickEdit={Boolean(activeSchedule)}
-                  onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
-                    shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
-                  }
-                />
-              )}
+                ) : (
+                  <OutputTable
+                    schedule={activeSchedule}
+                    state={state}
+                    outputMode={outputMode}
+                    isCompact={isCompactOutput}
+                    techFilterUid={techFilterUid}
+                    displayOptions={displayOptions}
+                    styleConfigOverride={effectiveTableStyle}
+                    canQuickEdit={Boolean(activeSchedule)}
+                    onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
+                      shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
+                    }
+                  />
+                )}
 
-              {activeSchedule && activeSchedule.swaps.length > 0 && (
-                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-                  <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
-                  <ul className="list-disc pl-5 space-y-0.5">
-                    {activeSchedule.swaps.map((sw) => (
-                      <li key={sw.id}>
-                        <strong>
-                          {sw.participants
-                            .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
-                            .join(' → ')}
-                        </strong>
-                        {sw.note ? ` — ${sw.note}` : ''}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+                {activeSchedule && activeSchedule.swaps.length > 0 && (
+                  <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                    <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+                    <ul className="list-disc pl-5 space-y-0.5">
+                      {activeSchedule.swaps.map((sw) => (
+                        <li key={sw.id}>
+                          <strong>
+                            {sw.participants
+                              .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                              .join(' → ')}
+                          </strong>
+                          {sw.note ? ` — ${sw.note}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
-              {!isNoteRight && <GeneralNoteBlock schedule={activeSchedule} position="bottom" />}
+                {!isNoteRight && <GeneralNoteBlock schedule={activeSchedule} position="bottom" />}
+              </div>
             </div>
           </div>
 

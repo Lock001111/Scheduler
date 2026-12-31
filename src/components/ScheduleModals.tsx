@@ -1490,7 +1490,7 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
             onApply={applyFormatToTech}
             label={activeTechName ? `Format (${activeTechName}):` : 'Klik kolom teknisi untuk format:'}
           />
-          <div className="max-h-80 overflow-y-auto space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
             {groups.length === 0 ? (
               <div className="py-4 text-center text-xs italic text-slate-500">
                 Belum ada teknisi terjadwal pada minggu ini.
@@ -1821,7 +1821,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
           const hasNotes = getGeneralNoteColumns(schedule).length > 0;
           const isNoteRight = hasNotes && schedule.generalNotePosition === 'right';
           return (
-            <div className={`rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4 ${isFitContainer ? 'w-fit max-w-full mx-auto' : 'w-full'}`}>
+            <div className="w-full rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4">
               <OutputHeaderBanner
                 schedule={schedule}
                 state={state}
@@ -1830,46 +1830,48 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
                 titleClassName="text-sm sm:text-base font-extrabold text-blue-950"
                 borderClassName="border-b-2 border-blue-950 pb-3 mb-3"
               />
-              {isNoteRight ? (
-                <div className="flex flex-col md:flex-row items-stretch gap-3">
-                  <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
-                    <OutputTable
-                      schedule={schedule}
-                      state={state}
-                      outputMode={outputMode}
-                      displayOptions={displayOptions}
-                      isCompact={isCompact}
-                    />
+              <div className={isFitContainer ? 'w-fit max-w-full mx-auto' : 'w-full'}>
+                {isNoteRight ? (
+                  <div className="flex flex-col md:flex-row items-stretch justify-center gap-3">
+                    <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+                      <OutputTable
+                        schedule={schedule}
+                        state={state}
+                        outputMode={outputMode}
+                        displayOptions={displayOptions}
+                        isCompact={isCompact}
+                      />
+                    </div>
+                    <GeneralNoteBlock schedule={schedule} position="right" />
                   </div>
-                  <GeneralNoteBlock schedule={schedule} position="right" />
-                </div>
-              ) : (
-                <OutputTable
-                  schedule={schedule}
-                  state={state}
-                  outputMode={outputMode}
-                  displayOptions={displayOptions}
-                  isCompact={isCompact}
-                />
-              )}
-              {type === 'image' && schedule.swaps.length > 0 && (
-                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-                  <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
-                  <ul className="list-disc pl-5 space-y-0.5">
-                    {schedule.swaps.map((sw) => (
-                      <li key={sw.id}>
-                        <strong>
-                          {sw.participants
-                            .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
-                            .join(' → ')}
-                        </strong>
-                        {sw.note ? ` — ${sw.note}` : ''}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {!isNoteRight && <GeneralNoteBlock schedule={schedule} position="bottom" />}
+                ) : (
+                  <OutputTable
+                    schedule={schedule}
+                    state={state}
+                    outputMode={outputMode}
+                    displayOptions={displayOptions}
+                    isCompact={isCompact}
+                  />
+                )}
+                {type === 'image' && schedule.swaps.length > 0 && (
+                  <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                    <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+                    <ul className="list-disc pl-5 space-y-0.5">
+                      {schedule.swaps.map((sw) => (
+                        <li key={sw.id}>
+                          <strong>
+                            {sw.participants
+                              .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                              .join(' → ')}
+                          </strong>
+                          {sw.note ? ` — ${sw.note}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {!isNoteRight && <GeneralNoteBlock schedule={schedule} position="bottom" />}
+              </div>
             </div>
           );
         })()}
