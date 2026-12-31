@@ -805,6 +805,254 @@ export async function exportScheduleToExcel(
   URL.revokeObjectURL(url);
 }
 
+const MODERN_COLOR_RE = /\b(?:oklch|oklab|lch|lab|color-mix|color)\(/i;
+
+const COLOR_PROPS_TO_RESOLVE = [
+  'color',
+  'background-color',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'outline-color',
+  'text-decoration-color',
+  'fill',
+  'stroke',
+  'caret-color',
+  'column-rule-color',
+  'accent-color',
+  'stop-color',
+  'flood-color',
+  'lighting-color',
+];
+
+const COMPOSITE_COLOR_PROPS = [
+  'box-shadow',
+  'text-shadow',
+  'background-image',
+];
+
+function replaceModernColorFunctions(
+  input: string,
+  resolve: (expr: string) => string
+): string {
+  if (!MODERN_COLOR_RE.test(input)) return input;
+  const re = /\b(?:oklch|oklab|lch|lab|color-mix|color)\(/gi;
+  let result = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(input)) !== null) {
+    const start = match.index;
+    if (start < lastIdx) continue;
+    let depth = 1;
+    let i = start + match[0].length;
+    while (i < input.length && depth > 0) {
+      const ch = input[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      i++;
+    }
+    if (depth === 0) {
+      const expr = input.slice(start, i);
+      result += input.slice(lastIdx, start) + resolve(expr);
+      lastIdx = i;
+      re.lastIndex = i;
+    }
+  }
+  result += input.slice(lastIdx);
+  return result;
+}
+
+function createColorToRgbaConverter(doc: Document): {
+  toRgba: (raw: string) => string;
+  cleanup: () => void;
+} {
+  const cache = new Map<string, string>();
+  const canvas = doc.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  const probe = doc.createElement('span');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText =
+    'position:fixed;left:-9999px;top:-9999px;width:0;height:0;pointer-events:none;visibility:hidden;';
+  doc.body.appendChild(probe);
+
+  const win = doc.defaultView;
+
+  const toRgba = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return trimmed;
+    if (/^(?:rgb|rgba)\(/i.test(trimmed) || /^#[0-9a-f]{3,8}$/i.test(trimmed)) {
+      return trimmed;
+    }
+    const cached = cache.get(trimmed);
+    if (cached !== undefined) return cached;
+
+    let candidate = trimmed;
+    if (win && /color-mix\(|var\(/i.test(candidate)) {
+      try {
+        probe.style.color = '';
+        probe.style.color = candidate;
+        const computed = win.getComputedStyle(probe).color;
+        if (computed) candidate = computed;
+      } catch {
+        // ignore probe error
+      }
+    }
+
+    if (/^(?:rgb|rgba)\(/i.test(candidate)) {
+      cache.set(trimmed, candidate);
+      return candidate;
+    }
+
+    if (!ctx) {
+      return trimmed;
+    }
+
+    try {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = '#123456';
+      ctx.fillStyle = candidate;
+      const accepted = ctx.fillStyle !== '#123456';
+      if (!accepted) {
+        // Try probing through computed style once more
+        if (win) {
+          probe.style.color = '';
+          probe.style.color = candidate;
+          const computed2 = win.getComputedStyle(probe).color;
+          if (computed2 && /^(?:rgb|rgba)\(/i.test(computed2)) {
+            cache.set(trimmed, computed2);
+            return computed2;
+          }
+          ctx.fillStyle = '#123456';
+          ctx.fillStyle = computed2;
+        }
+      }
+      ctx.fillRect(0, 0, 1, 1);
+      const data = ctx.getImageData(0, 0, 1, 1).data;
+      const r = data[0];
+      const g = data[1];
+      const b = data[2];
+      const a = data[3];
+      const out =
+        a === 0
+          ? 'rgba(0, 0, 0, 0)'
+          : a === 255
+            ? `rgb(${r}, ${g}, ${b})`
+            : `rgba(${r}, ${g}, ${b}, ${Number((a / 255).toFixed(3))})`;
+      cache.set(trimmed, out);
+      return out;
+    } catch {
+      return 'rgba(0, 0, 0, 0)';
+    }
+  };
+
+  return {
+    toRgba,
+    cleanup: () => {
+      probe.remove();
+    },
+  };
+}
+
+function sanitizeModernColorsInClone(clonedDoc: Document, clonedEl: HTMLElement): void {
+  const win = clonedDoc.defaultView;
+  if (!win) return;
+
+  const { toRgba, cleanup } = createColorToRgbaConverter(clonedDoc);
+  try {
+    const targets = new Set<Element>();
+    targets.add(clonedDoc.documentElement);
+    targets.add(clonedDoc.body);
+
+    let anc: HTMLElement | null = clonedEl;
+    while (anc) {
+      targets.add(anc);
+      anc = anc.parentElement;
+    }
+    clonedEl.querySelectorAll('*').forEach((child) => targets.add(child));
+
+    targets.forEach((node) => {
+      const el = node as HTMLElement | SVGElement;
+      if (!el.style) return;
+      const cs = win.getComputedStyle(el);
+
+      for (const prop of COLOR_PROPS_TO_RESOLVE) {
+        const val = cs.getPropertyValue(prop);
+        if (val && MODERN_COLOR_RE.test(val)) {
+          el.style.setProperty(prop, toRgba(val), 'important');
+        }
+      }
+
+      for (const prop of COMPOSITE_COLOR_PROPS) {
+        const val = cs.getPropertyValue(prop);
+        if (val && MODERN_COLOR_RE.test(val)) {
+          const next = replaceModernColorFunctions(val, toRgba);
+          if (next !== val) {
+            el.style.setProperty(prop, next, 'important');
+          }
+        }
+      }
+    });
+
+    // Also neutralize any raw modern color declarations left on root/body backgrounds
+    const htmlBg = win.getComputedStyle(clonedDoc.documentElement).backgroundColor;
+    if (!htmlBg || MODERN_COLOR_RE.test(htmlBg)) {
+      clonedDoc.documentElement.style.setProperty('background-color', '#ffffff', 'important');
+    }
+    const bodyBg = win.getComputedStyle(clonedDoc.body).backgroundColor;
+    if (!bodyBg || MODERN_COLOR_RE.test(bodyBg)) {
+      clonedDoc.body.style.setProperty('background-color', '#ffffff', 'important');
+    }
+  } finally {
+    cleanup();
+  }
+}
+
+function triggerCanvasDownload(canvas: HTMLCanvasElement, fileName: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const clickAnchor = (href: string, revoke?: () => void) => {
+      const a = document.createElement('a');
+      a.download = fileName;
+      a.href = href;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      if (revoke) {
+        window.setTimeout(revoke, 2500);
+      }
+      resolve();
+    };
+
+    try {
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              const url = URL.createObjectURL(blob);
+              clickAnchor(url, () => URL.revokeObjectURL(url));
+            } else {
+              try {
+                clickAnchor(canvas.toDataURL('image/png'));
+              } catch (err) {
+                reject(err);
+              }
+            }
+          },
+          'image/png'
+        );
+      } else {
+        clickAnchor(canvas.toDataURL('image/png'));
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 export async function exportElementToPng(element: HTMLElement, fileName: string): Promise<void> {
   const rect = element.getBoundingClientRect();
   const isFitContent = element.classList.contains('w-fit');
@@ -814,49 +1062,77 @@ export async function exportElementToPng(element: HTMLElement, fileName: string)
   const fullHeight = Math.ceil(Math.max(element.scrollHeight, rect.height));
   const captureWinW = Math.max(document.documentElement.scrollWidth, fullWidth + 48);
   const captureWinH = Math.max(document.documentElement.scrollHeight, fullHeight + 120);
+  const maxDim = 12000;
+  const scale = Math.min(2, maxDim / Math.max(1, fullWidth), maxDim / Math.max(1, fullHeight));
+  const safeScale = Math.max(1, scale);
 
-  const canvas = await html2canvas(element, {
-    scale: 2,
-    backgroundColor: '#ffffff',
-    useCORS: true,
-    scrollX: 0,
-    scrollY: 0,
-    width: fullWidth,
-    height: fullHeight,
-    windowWidth: captureWinW,
-    windowHeight: captureWinH,
-    ignoreElements: (el) => Boolean(el.classList && el.classList.contains('no-export')),
-    onclone: (clonedDoc, clonedEl) => {
-      // Clear Modal body scroll-lock styles so bottom sections (e.g. Catatan Tambahan) are never clipped
-      clonedDoc.documentElement.style.overflow = 'visible';
-      clonedDoc.body.style.overflow = 'visible';
-      clonedDoc.body.style.position = 'static';
-      clonedDoc.body.style.top = '0px';
-      clonedDoc.body.style.left = '0px';
-      clonedDoc.body.style.right = 'auto';
-      clonedDoc.body.style.width = `${captureWinW}px`;
-      let cur: HTMLElement | null = clonedEl;
-      while (cur && cur !== clonedDoc.body) {
-        if (cur.style.overflow && cur.style.overflow !== 'visible') {
-          cur.style.overflow = 'visible';
+  // Temporarily guard original document/body backgroundColor because html2canvas may read them directly
+  const origHtmlBg = document.documentElement.style.backgroundColor;
+  const origBodyBg = document.body.style.backgroundColor;
+  const rootConv = createColorToRgbaConverter(document);
+  try {
+    const htmlCsBg = window.getComputedStyle(document.documentElement).backgroundColor;
+    if (htmlCsBg && MODERN_COLOR_RE.test(htmlCsBg)) {
+      document.documentElement.style.backgroundColor = rootConv.toRgba(htmlCsBg);
+    }
+    const bodyCsBg = window.getComputedStyle(document.body).backgroundColor;
+    if (bodyCsBg && MODERN_COLOR_RE.test(bodyCsBg)) {
+      document.body.style.backgroundColor = rootConv.toRgba(bodyCsBg);
+    }
+  } finally {
+    rootConv.cleanup();
+  }
+
+  let canvas: HTMLCanvasElement;
+  try {
+    canvas = await html2canvas(element, {
+      scale: safeScale,
+      backgroundColor: '#ffffff',
+      useCORS: true,
+      logging: false,
+      scrollX: 0,
+      scrollY: 0,
+      width: fullWidth,
+      height: fullHeight,
+      windowWidth: captureWinW,
+      windowHeight: captureWinH,
+      ignoreElements: (el) => Boolean(el.classList && el.classList.contains('no-export')),
+      onclone: (clonedDoc, clonedEl) => {
+        // Clear Modal body scroll-lock styles so bottom sections (e.g. Catatan Tambahan) are never clipped
+        clonedDoc.documentElement.style.overflow = 'visible';
+        clonedDoc.body.style.overflow = 'visible';
+        clonedDoc.body.style.position = 'static';
+        clonedDoc.body.style.top = '0px';
+        clonedDoc.body.style.left = '0px';
+        clonedDoc.body.style.right = 'auto';
+        clonedDoc.body.style.width = `${captureWinW}px`;
+        let cur: HTMLElement | null = clonedEl;
+        while (cur && cur !== clonedDoc.body) {
+          if (cur.style.overflow && cur.style.overflow !== 'visible') {
+            cur.style.overflow = 'visible';
+          }
+          if (cur.style.maxHeight && cur.style.maxHeight !== 'none') {
+            cur.style.maxHeight = 'none';
+          }
+          cur = cur.parentElement;
         }
-        if (cur.style.maxHeight && cur.style.maxHeight !== 'none') {
-          cur.style.maxHeight = 'none';
-        }
-        cur = cur.parentElement;
-      }
-      clonedEl.style.overflow = 'visible';
-      clonedEl.style.maxHeight = 'none';
-      clonedEl.style.width = `${fullWidth}px`;
-      clonedEl.style.maxWidth = 'none';
-      clonedEl.style.boxSizing = 'border-box';
-      clonedEl.style.flex = 'none';
-    },
-  });
-  const a = document.createElement('a');
-  a.download = fileName;
-  a.href = canvas.toDataURL('image/png');
-  a.click();
+        clonedEl.style.overflow = 'visible';
+        clonedEl.style.maxHeight = 'none';
+        clonedEl.style.width = `${fullWidth}px`;
+        clonedEl.style.maxWidth = 'none';
+        clonedEl.style.boxSizing = 'border-box';
+        clonedEl.style.flex = 'none';
+
+        // Convert Tailwind v4 modern CSS colors (oklch, oklab, color-mix, etc.) to rgb/rgba for html2canvas
+        sanitizeModernColorsInClone(clonedDoc, clonedEl);
+      },
+    });
+  } finally {
+    document.documentElement.style.backgroundColor = origHtmlBg;
+    document.body.style.backgroundColor = origBodyBg;
+  }
+
+  await triggerCanvasDownload(canvas, fileName);
 }
 
 export async function exportActivityLogsToExcel(logs: ActivityLogEntry[]): Promise<void> {

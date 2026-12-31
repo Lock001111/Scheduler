@@ -2104,29 +2104,43 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         onToggleCompact={() => updateCompactOutput(!isCompactOutput)}
         onDownload={async () => {
           if (!activeSchedule) return;
-          if (exportPreviewType === 'excel') {
-            await exportScheduleToExcel(activeSchedule, state, outputMode, displayOptions, isCompactOutput);
-            onLogActivity?.(
-              'ekspor',
-              'Export Jadwal (Excel)',
-              `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) diunduh sebagai .xlsx.`
+          const currentType = exportPreviewType;
+          try {
+            if (currentType === 'excel') {
+              await exportScheduleToExcel(activeSchedule, state, outputMode, displayOptions, isCompactOutput);
+              onLogActivity?.(
+                'ekspor',
+                'Export Jadwal (Excel)',
+                `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) diunduh sebagai .xlsx.`
+              );
+              onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
+            } else if (exportAreaRef.current) {
+              // Wait for modal close/scroll-lock release so full schedule + notes are painted cleanly
+              await new Promise<void>((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+              );
+              await exportElementToPng(
+                exportAreaRef.current,
+                `Jadwal_Shift_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`
+              );
+              onLogActivity?.(
+                'ekspor',
+                'Export Jadwal (PNG)',
+                `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) disimpan sebagai .png.`
+              );
+              onNotify('Gambar (.png) berhasil disimpan.', 'success');
+            } else {
+              onNotify('Area jadwal tidak ditemukan untuk diekspor.', 'error');
+            }
+          } catch (err) {
+            console.error('Export gagal:', err);
+            const msg = err instanceof Error ? err.message : 'Terjadi kesalahan saat membuat file.';
+            onNotify(
+              currentType === 'excel'
+                ? `Gagal mengunduh Excel: ${msg}`
+                : `Gagal menyimpan gambar PNG: ${msg}`,
+              'error'
             );
-            onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
-          } else if (exportAreaRef.current) {
-            // Wait for modal close/scroll-lock release so full schedule + notes are painted cleanly
-            await new Promise<void>((resolve) =>
-              requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-            );
-            await exportElementToPng(
-              exportAreaRef.current,
-              `Jadwal_Shift_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`
-            );
-            onLogActivity?.(
-              'ekspor',
-              'Export Jadwal (PNG)',
-              `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) disimpan sebagai .png.`
-            );
-            onNotify('Gambar (.png) berhasil disimpan.', 'success');
           }
         }}
       />
