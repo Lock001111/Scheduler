@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Columns2, RefreshCw, Trash2 } from 'lucide-react';
+import { Columns2, FileSpreadsheet, FolderSync, Layers, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type {
   AppState,
   EffectiveAssignment,
@@ -13,6 +13,11 @@ import type {
   VacantSlotInfo,
 } from '../types/schedule';
 import { uid } from '../utils/dates';
+import {
+  getWeekSheetName,
+  supportsDirectFileSavePicker,
+  type ExcelExportModel,
+} from '../utils/exportUtils';
 import {
   applyRichFormatToRange,
   hasRichTextFormatting,
@@ -1721,6 +1726,14 @@ export const QuickSlotEditModal: React.FC<QuickSlotEditModalProps> = ({
 };
 
 /* 6. EXPORT PREVIEW MODAL */
+export interface ExcelExportActionConfig {
+  model: ExcelExportModel;
+  targetYear: number;
+  includeSummarySheet: boolean;
+  syncMissingWeeksOfYear: boolean;
+  existingFile?: File;
+}
+
 interface ExportPreviewModalProps {
   open: boolean;
   onClose: () => void;
@@ -1732,7 +1745,7 @@ interface ExportPreviewModalProps {
   isCompact?: boolean;
   onToggleCompact?: () => void;
   onChangeMode: (m: OutputMode) => void;
-  onDownload: () => void;
+  onDownload: (excelConfig?: ExcelExportActionConfig) => Promise<boolean | void> | void;
 }
 
 export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
@@ -1748,8 +1761,78 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   onChangeMode,
   onDownload,
 }) => {
+  const [excelModel, setExcelModel] = useState<ExcelExportModel>('single_week');
+  const [includeSummarySheet, setIncludeSummarySheet] = useState(true);
+  const [syncMissingWeeksOfYear, setSyncMissingWeeksOfYear] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const existingFileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setIsExporting(false);
+    }
+  }, [open, type]);
+
   if (!schedule) return null;
-  const fileName = `Jadwal_Shift_W${schedule.weekNumber}_${schedule.year}.${type === 'excel' ? 'xlsx' : 'png'}`;
+
+  const targetYear = schedule.year;
+  const yearWeekSet = new Set<number>([schedule.weekNumber]);
+  state.history.forEach((h) => {
+    if (h.year === targetYear) yearWeekSet.add(h.weekNumber);
+  });
+  const yearWeeksCount = yearWeekSet.size;
+  const activeSheetName = getWeekSheetName(schedule.weekNumber, targetYear);
+  const directSaveSupported = supportsDirectFileSavePicker();
+
+  const fileName =
+    type === 'image'
+      ? `Jadwal_Shift_W${schedule.weekNumber}_${targetYear}.png`
+      : excelModel === 'single_week'
+        ? `Jadwal_Shift_W${schedule.weekNumber}_${targetYear}.xlsx`
+        : excelModel === 'yearly_new'
+          ? `Arsip_Jadwal_Shift_${targetYear}.xlsx`
+          : `Update file .xlsx tahun ${targetYear} (tambah/perbarui sheet ${activeSheetName})`;
+
+  const executeExcelAction = async (cfg: ExcelExportActionConfig) => {
+    setIsExporting(true);
+    try {
+      const result = await onDownload(cfg);
+      if (result !== false) {
+        onClose();
+      }
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handlePrimaryDownload = () => {
+    if (type === 'image') {
+      onClose();
+      void onDownload();
+      return;
+    }
+
+    if (excelModel === 'yearly_update') {
+      if (directSaveSupported) {
+        void executeExcelAction({
+          model: 'yearly_update',
+          targetYear,
+          includeSummarySheet,
+          syncMissingWeeksOfYear,
+        });
+      } else {
+        existingFileInputRef.current?.click();
+      }
+      return;
+    }
+
+    void executeExcelAction({
+      model: excelModel,
+      targetYear,
+      includeSummarySheet,
+      syncMissingWeeksOfYear,
+    });
+  };
 
   return (
     <Modal
@@ -1759,23 +1842,170 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
       size="xl"
       footer={
         <>
-          <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-            Tutup
-          </button>
           <button
             type="button"
-            onClick={() => {
-              onClose();
-              onDownload();
-            }}
-            className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+            disabled={isExporting}
+            onClick={onClose}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
           >
-            Download {type === 'excel' ? '.xlsx' : '.png'}
+            Tutup
+          </button>
+          {type === 'excel' && excelModel === 'yearly_update' && directSaveSupported && (
+            <button
+              type="button"
+              disabled={isExporting}
+              onClick={() => existingFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              title="Pilih file .xlsx via upload standar dan unduh file hasil penggabungan"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Upload &amp; Unduh Salinan</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={handlePrimaryDownload}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+          >
+            {type === 'excel' && excelModel === 'yearly_update' ? (
+              <>
+                <FolderSync className="h-3.5 w-3.5" />
+                <span>
+                  {isExporting
+                    ? 'Memproses...'
+                    : directSaveSupported
+                      ? 'Pilih & Update File .xlsx...'
+                      : 'Pilih File .xlsx untuk Diupdate...'}
+                </span>
+              </>
+            ) : type === 'excel' && excelModel === 'yearly_new' ? (
+              <>
+                <Layers className="h-3.5 w-3.5" />
+                <span>{isExporting ? 'Menyusun...' : `Download Arsip ${targetYear} (.xlsx)`}</span>
+              </>
+            ) : (
+              <span>{isExporting ? 'Memproses...' : `Download ${type === 'excel' ? '.xlsx' : '.png'}`}</span>
+            )}
           </button>
         </>
       }
     >
       <div className="space-y-3">
+        <input
+          ref={existingFileInputRef}
+          type="file"
+          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (!file) return;
+            void executeExcelAction({
+              model: 'yearly_update',
+              targetYear,
+              includeSummarySheet,
+              syncMissingWeeksOfYear,
+              existingFile: file,
+            });
+          }}
+        />
+
+        {type === 'excel' && (
+          <div className="rounded-lg border border-blue-200/80 bg-blue-50/50 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-blue-950 flex items-center gap-1.5">
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                Pilih Model Ekspor Excel
+              </span>
+              <span className="text-[11px] text-slate-600">
+                Lebar kolom &amp; tinggi baris Excel disesuaikan otomatis agar rapi.
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setExcelModel('single_week')}
+                className={`text-left rounded-lg border p-2.5 transition-all ${
+                  excelModel === 'single_week'
+                    ? 'border-blue-700 bg-white ring-2 ring-blue-100 shadow-xs'
+                    : 'border-slate-200 bg-white/75 hover:bg-white'
+                }`}
+              >
+                <div className="text-xs font-bold text-slate-900">Model 1 · Minggu Ini Saja</div>
+                <div className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                  1 file khusus W#{schedule.weekNumber}/{targetYear} (+ log pergeseran &amp; tukar shift).
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setExcelModel('yearly_new')}
+                className={`text-left rounded-lg border p-2.5 transition-all ${
+                  excelModel === 'yearly_new'
+                    ? 'border-blue-700 bg-white ring-2 ring-blue-100 shadow-xs'
+                    : 'border-slate-200 bg-white/75 hover:bg-white'
+                }`}
+              >
+                <div className="text-xs font-bold text-slate-900">Model 2A · Arsip Baru {targetYear}</div>
+                <div className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                  Buat 1 file berisi {yearWeeksCount} sheet minggu tahun {targetYear} (terbaru di paling depan).
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setExcelModel('yearly_update')}
+                className={`text-left rounded-lg border p-2.5 transition-all ${
+                  excelModel === 'yearly_update'
+                    ? 'border-blue-700 bg-white ring-2 ring-blue-100 shadow-xs'
+                    : 'border-slate-200 bg-white/75 hover:bg-white'
+                }`}
+              >
+                <div className="text-xs font-bold text-slate-900">Model 2B · Update File Ada</div>
+                <div className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                  Sisipkan/update sheet {activeSheetName} di depan file .xlsx tahunan yang sudah ada.
+                </div>
+              </button>
+            </div>
+
+            {excelModel !== 'single_week' && (
+              <div className="rounded-md border border-slate-200 bg-white px-3 py-2 space-y-1.5 text-[11.5px] text-slate-700">
+                <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={includeSummarySheet}
+                    onChange={(e) => setIncludeSummarySheet(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-blue-700 shrink-0"
+                  />
+                  <span>Sertakan / perbarui sheet &ldquo;Ringkasan {targetYear}&rdquo;</span>
+                </label>
+
+                {excelModel === 'yearly_update' && (
+                  <>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={syncMissingWeeksOfYear}
+                        onChange={(e) => setSyncMissingWeeksOfYear(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-blue-700 shrink-0"
+                      />
+                      <span>
+                        Sekaligus tambahkan minggu lain di tahun {targetYear} dari riwayat yang belum ada di file
+                      </span>
+                    </label>
+                    <p className="text-[11px] text-slate-500 leading-snug pt-0.5">
+                      Sheet lama dan sheet tambahan manual di file Anda tetap dijaga utuh; sheet minggu terbaru
+                      selalu ditempatkan pada tab paling depan.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
           <span className="text-xs font-mono-data text-slate-500 break-all">File: {fileName}</span>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">

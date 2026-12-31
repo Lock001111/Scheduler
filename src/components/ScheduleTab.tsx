@@ -36,7 +36,13 @@ import type {
 import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair, uid } from '../utils/dates';
 import { normalizeOutputStyleConfig } from '../utils/defaults';
-import { exportElementToPng, exportScheduleToExcel } from '../utils/exportUtils';
+import {
+  exportElementToPng,
+  exportScheduleToExcel,
+  exportYearlyArchiveToExcel,
+  updateExistingYearlyExcelFromFile,
+  updateExistingYearlyExcelViaPicker,
+} from '../utils/exportUtils';
 import { buildModeDeptStructure, getGeneralNoteColumns } from '../utils/outputView';
 import {
   applyAutoCustomShiftNotes,
@@ -64,6 +70,7 @@ import {
   SpecialAssignModal,
   SwapModal,
   VacantBackupModal,
+  type ExcelExportActionConfig,
 } from './ScheduleModals';
 
 export interface DashboardDraft {
@@ -2102,11 +2109,76 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         displayOptions={displayOptions}
         onChangeMode={onChangeOutputMode}
         onToggleCompact={() => updateCompactOutput(!isCompactOutput)}
-        onDownload={async () => {
+        onDownload={async (excelConfig?: ExcelExportActionConfig) => {
           if (!activeSchedule) return;
           const currentType = exportPreviewType;
           try {
             if (currentType === 'excel') {
+              const model = excelConfig?.model || 'single_week';
+              if (model === 'yearly_new') {
+                const yr = excelConfig?.targetYear ?? activeSchedule.year;
+                const res = await exportYearlyArchiveToExcel(
+                  yr,
+                  state,
+                  outputMode,
+                  displayOptions,
+                  isCompactOutput,
+                  excelConfig?.includeSummarySheet !== false
+                );
+                onLogActivity?.(
+                  'ekspor',
+                  'Export Arsip Tahunan (Excel)',
+                  `Arsip ${res.fileName} (${res.weekCount} minggu tahun ${yr}, ${outputMode}) berhasil diunduh.`
+                );
+                onNotify(
+                  `Arsip ${res.fileName} (${res.weekCount} sheet minggu, terbaru di depan) berhasil diunduh.`,
+                  'success'
+                );
+                return true;
+              }
+              if (model === 'yearly_update') {
+                const opts = {
+                  syncMissingWeeksOfYear: Boolean(excelConfig?.syncMissingWeeksOfYear),
+                  includeSummarySheet: excelConfig?.includeSummarySheet !== false,
+                };
+                const res = excelConfig?.existingFile
+                  ? await updateExistingYearlyExcelFromFile(
+                      excelConfig.existingFile,
+                      activeSchedule,
+                      state,
+                      outputMode,
+                      displayOptions,
+                      isCompactOutput,
+                      opts
+                    )
+                  : await updateExistingYearlyExcelViaPicker(
+                      activeSchedule,
+                      state,
+                      outputMode,
+                      displayOptions,
+                      isCompactOutput,
+                      opts
+                    );
+                if (!res) {
+                  return false;
+                }
+                const weekTags = res.updatedWeeks.map((w) => `W${String(w).padStart(2, '0')}`).join(', ');
+                onLogActivity?.(
+                  'ekspor',
+                  'Update File Arsip Excel',
+                  `Memperbarui ${res.fileName} (${weekTags}; total ${res.totalWeekSheets} sheet minggu${
+                    res.savedInPlace ? ' — simpan langsung' : ' — unduh salinan'
+                  }).`
+                );
+                onNotify(
+                  res.savedInPlace
+                    ? `File "${res.fileName}" berhasil diperbarui langsung (${weekTags} di tab terdepan).`
+                    : `File "${res.fileName}" diperbarui (${weekTags} di tab terdepan) dan diunduh.`,
+                  'success'
+                );
+                return true;
+              }
+
               await exportScheduleToExcel(activeSchedule, state, outputMode, displayOptions, isCompactOutput);
               onLogActivity?.(
                 'ekspor',
@@ -2114,6 +2186,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) diunduh sebagai .xlsx.`
               );
               onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
+              return true;
             } else if (exportAreaRef.current) {
               // Wait for modal close/scroll-lock release so full schedule + notes are painted cleanly
               await new Promise<void>((resolve) =>
@@ -2129,18 +2202,21 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) disimpan sebagai .png.`
               );
               onNotify('Gambar (.png) berhasil disimpan.', 'success');
+              return true;
             } else {
               onNotify('Area jadwal tidak ditemukan untuk diekspor.', 'error');
+              return false;
             }
           } catch (err) {
             console.error('Export gagal:', err);
             const msg = err instanceof Error ? err.message : 'Terjadi kesalahan saat membuat file.';
             onNotify(
               currentType === 'excel'
-                ? `Gagal mengunduh Excel: ${msg}`
+                ? `Gagal memproses Excel: ${msg}`
                 : `Gagal menyimpan gambar PNG: ${msg}`,
               'error'
             );
+            return false;
           }
         }}
       />
