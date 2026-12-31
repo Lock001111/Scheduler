@@ -13,6 +13,7 @@ export const LEGACY_STORAGE_KEY = 'teknisi_shift_app_v13';
 export const INTERNAL_BACKUP_KEY = 'teknisi_shift_internal_backups_v2';
 export const IDB_NAME = 'TeknisiShiftBackupDB';
 export const IDB_STORE = 'handles';
+export const IDB_SNAPSHOT_STORE = 'snapshots';
 
 export interface StoredLockMetadata {
   appLock: AppLockConfig;
@@ -30,11 +31,19 @@ export function loadLockMetadata(): AppLockConfig | null {
 }
 
 export function saveLockMetadata(appLock: AppLockConfig): void {
-  localStorage.setItem(LOCK_META_KEY, JSON.stringify({ appLock }));
+  try {
+    localStorage.setItem(LOCK_META_KEY, JSON.stringify({ appLock }));
+  } catch (err) {
+    console.error('Gagal menyimpan metadata kunci:', err);
+  }
 }
 
 export function clearLockMetadata(): void {
-  localStorage.removeItem(LOCK_META_KEY);
+  try {
+    localStorage.removeItem(LOCK_META_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export function checkHasEncryptedStorage(): boolean {
@@ -48,14 +57,36 @@ export function checkHasEncryptedStorage(): boolean {
   }
 }
 
+function safeSetLocalStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {
+    // Reclaim any legacy key if storage quota is tight, then retry once
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+      localStorage.removeItem(INTERNAL_BACKUP_KEY);
+      localStorage.setItem(key, value);
+      return;
+    } catch {
+      console.error(`Gagal menulis ke localStorage (${key}):`, err);
+      throw new Error('Penyimpanan browser penuh. Hapus sebagian histori/snapshot lama atau ekspor backup terlebih dahulu.');
+    }
+  }
+}
+
 export async function saveAppStateToStorage(state: AppState, activeDek: CryptoKey | null): Promise<void> {
   if (state.appLock?.enabled && activeDek) {
     saveLockMetadata(state.appLock);
     const envelope = await encryptJsonWithDek(state, activeDek);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(envelope));
+    safeSetLocalStorage(STORAGE_KEY, JSON.stringify(envelope));
   } else {
     clearLockMetadata();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    safeSetLocalStorage(STORAGE_KEY, JSON.stringify(state));
+  }
+  try {
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+  } catch {
+    // ignore
   }
 }
 
@@ -75,6 +106,11 @@ export async function loadUnencryptedOrLegacyState(): Promise<{
         }
         return { status: 'locked' };
       }
+      try {
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
       return { status: 'ok', state: normalizeStateData(parsed) };
     } catch {
       return { status: 'empty' };
@@ -86,7 +122,9 @@ export async function loadUnencryptedOrLegacyState(): Promise<{
   if (legacyRaw) {
     try {
       const parsed = JSON.parse(legacyRaw);
-      return { status: 'ok', state: normalizeStateData(parsed) };
+      const migrated = normalizeStateData(parsed);
+      await saveAppStateToStorage(migrated, null);
+      return { status: 'ok', state: migrated };
     } catch {
       return { status: 'empty' };
     }
@@ -104,15 +142,81 @@ export async function decryptStoredState(dek: CryptoKey): Promise<AppState | nul
       return normalizeStateData(parsed);
     }
     const decrypted = await decryptJsonWithDek<AppState>(parsed, dek);
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
     return normalizeStateData(decrypted);
   } catch {
     return null;
   }
 }
 
+// IndexedDB for File System Access API local folder handle & internal backup snapshots
+function openBackupIDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !window.indexedDB) {
+      reject(new Error('IndexedDB tidak tersedia'));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, 2);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+        req.result.createObjectStore(IDB_STORE);
+      }
+      if (!req.result.objectStoreNames.contains(IDB_SNAPSHOT_STORE)) {
+        req.result.createObjectStore(IDB_SNAPSHOT_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function readSnapshotsRawFromIDB(): Promise<string | null> {
+  try {
+    const db = await openBackupIDB();
+    return await new Promise((resolve) => {
+      const req = db.transaction(IDB_SNAPSHOT_STORE, 'readonly').objectStore(IDB_SNAPSHOT_STORE).get('list');
+      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function writeSnapshotsRawToIDB(serialized: string): Promise<boolean> {
+  try {
+    const db = await openBackupIDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_SNAPSHOT_STORE, 'readwrite');
+      tx.objectStore(IDB_SNAPSHOT_STORE).put(serialized, 'list');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function getInternalBackups(activeDek: CryptoKey | null): Promise<InternalBackupSnapshot[]> {
   try {
-    const raw = localStorage.getItem(INTERNAL_BACKUP_KEY);
+    let raw = await readSnapshotsRawFromIDB();
+    const legacyRaw = localStorage.getItem(INTERNAL_BACKUP_KEY);
+    if (!raw && legacyRaw) {
+      raw = legacyRaw;
+      const migrated = await writeSnapshotsRawToIDB(legacyRaw);
+      if (migrated) {
+        try {
+          localStorage.removeItem(INTERNAL_BACKUP_KEY);
+        } catch {
+          // ignore
+        }
+      }
+    }
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (isEncryptedEnvelope(parsed)) {
@@ -131,30 +235,23 @@ export async function saveInternalBackups(
   activeDek: CryptoKey | null,
   encryptEnabled: boolean
 ): Promise<void> {
-  if (encryptEnabled && activeDek) {
-    const envelope: EncryptedStorageEnvelope = await encryptJsonWithDek(list, activeDek);
-    localStorage.setItem(INTERNAL_BACKUP_KEY, JSON.stringify(envelope));
-  } else {
-    localStorage.setItem(INTERNAL_BACKUP_KEY, JSON.stringify(list));
-  }
-}
+  const serialized =
+    encryptEnabled && activeDek
+      ? JSON.stringify((await encryptJsonWithDek(list, activeDek)) as EncryptedStorageEnvelope)
+      : JSON.stringify(list);
 
-// IndexedDB for File System Access API local folder handle
-function openBackupIDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof window === 'undefined' || !window.indexedDB) {
-      reject(new Error('IndexedDB tidak tersedia'));
-      return;
+  const savedToIdb = await writeSnapshotsRawToIDB(serialized);
+  if (savedToIdb) {
+    try {
+      localStorage.removeItem(INTERNAL_BACKUP_KEY);
+    } catch {
+      // ignore
     }
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(IDB_STORE)) {
-        req.result.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+    return;
+  }
+
+  // Fallback only if IndexedDB is unavailable in browser context
+  safeSetLocalStorage(INTERNAL_BACKUP_KEY, serialized);
 }
 
 export async function saveDirHandleToIDB(handle: FileSystemDirectoryHandle): Promise<void> {

@@ -5,6 +5,12 @@ import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair } from '../utils/dates';
 import { getGeneralNoteColumns } from '../utils/outputView';
 import {
+  removeLinkedOvertimeLogsForSchedule,
+  syncLogEntryDeleteToSchedule,
+  syncLogEntryUpdateToSchedule,
+  syncScheduleOvertimesToLogs,
+} from '../utils/overtimeSync';
+import {
   buildScheduleRecord,
   findShiftForSchedule,
   getBuildingGroups,
@@ -271,34 +277,62 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   }, [filteredOvertimeLogs, safeOtPage, otPageSize]);
 
   const handleSaveOvertime = (entry: OvertimeLogEntry, isEdit: boolean) => {
-    const cur = state.overtimeLogs || [];
-    const nextLogs = isEdit ? cur.map((l) => (l.id === entry.id ? entry : l)) : [entry, ...cur];
     const techName = state.technicians.find((t) => t.uid === entry.techUid)?.name || '-';
+    let nextState: AppState;
+    if (isEdit) {
+      const synced = syncLogEntryUpdateToSchedule(entry, state);
+      nextState = {
+        ...state,
+        history: synced.nextHistory,
+        overtimeLogs: synced.nextOvertimeLogs,
+      };
+    } else {
+      nextState = {
+        ...state,
+        overtimeLogs: [entry, ...(state.overtimeLogs || [])],
+      };
+    }
     onSaveState(
       appendActivityLog(
-        { ...state, overtimeLogs: nextLogs },
+        nextState,
         'lembur',
-        isEdit ? 'Edit Log Lembur Akhir Pekan' : 'Tambah Log Lembur Akhir Pekan',
+        isEdit ? 'Edit Log Lembur' : 'Tambah Log Lembur',
         `${techName} · ${entry.dayType} ${formatDateID(entry.date)} (${entry.durationHours} jam)`
       )
     );
-    onNotify(isEdit ? 'Log lembur akhir pekan diperbarui.' : 'Log lembur akhir pekan ditambahkan.', 'success');
+    onNotify(
+      isEdit
+        ? entry.sourceScheduleId
+          ? 'Log lembur diperbarui & disinkronkan ke Jadwal Mingguan.'
+          : 'Log lembur diperbarui.'
+        : 'Log lembur ditambahkan.',
+      'success'
+    );
   };
 
   const handleDeleteOvertime = () => {
     if (!otConfirmDelete) return;
     const techName = state.technicians.find((t) => t.uid === otConfirmDelete.techUid)?.name || '-';
-    const nextLogs = (state.overtimeLogs || []).filter((l) => l.id !== otConfirmDelete.id);
+    const synced = syncLogEntryDeleteToSchedule(otConfirmDelete, state);
     onSaveState(
       appendActivityLog(
-        { ...state, overtimeLogs: nextLogs },
+        {
+          ...state,
+          history: synced.nextHistory,
+          overtimeLogs: synced.nextOvertimeLogs,
+        },
         'lembur',
-        'Hapus Log Lembur Akhir Pekan',
+        'Hapus Log Lembur',
         `${techName} · ${otConfirmDelete.dayType} ${formatDateID(otConfirmDelete.date)}`
       )
     );
     setOtConfirmDelete(null);
-    onNotify('Log lembur dihapus.', 'info');
+    onNotify(
+      otConfirmDelete.sourceScheduleId
+        ? 'Log lembur dihapus & disinkronkan ke Jadwal Mingguan.'
+        : 'Log lembur dihapus.',
+      'info'
+    );
   };
 
   const [editingSch, setEditingSch] = useState<ScheduleRecord | null>(null);
@@ -376,11 +410,17 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       manualNotes: editingSch.manualNotes || {},
       autoCustomShiftNoteKeys: editingSch.autoCustomShiftNoteKeys,
     });
+    if (editingSch.overtimes?.length) {
+      updated.overtimes = editingSch.overtimes;
+    }
 
     const nextHistory = state.history.map((h) => (h.id === editingSch.id ? updated : h));
+    const nextOvertimeLogs = updated.overtimes?.length
+      ? syncScheduleOvertimesToLogs(updated, state.overtimeLogs || [])
+      : state.overtimeLogs || [];
     onSaveState(
       appendActivityLog(
-        { ...state, history: nextHistory },
+        { ...state, history: nextHistory, overtimeLogs: nextOvertimeLogs },
         'jadwal',
         'Edit Histori Jadwal',
         `Memperbarui histori jadwal W#${editWeek}/${editYear}.`
@@ -393,19 +433,20 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   const handleDeleteHistory = () => {
     if (!confirmDelete) return;
     const nextHistory = state.history.filter((h) => h.id !== confirmDelete.id);
+    const nextOvertimeLogs = removeLinkedOvertimeLogsForSchedule(confirmDelete.id, state.overtimeLogs || []);
     const nextActiveId =
       state.activeScheduleId === confirmDelete.id ? nextHistory[nextHistory.length - 1]?.id || null : state.activeScheduleId;
     if (detailScheduleId === confirmDelete.id) setDetailScheduleId(null);
     onSaveState(
       appendActivityLog(
-        { ...state, history: nextHistory, activeScheduleId: nextActiveId },
+        { ...state, history: nextHistory, overtimeLogs: nextOvertimeLogs, activeScheduleId: nextActiveId },
         'jadwal',
         'Hapus Histori Jadwal',
         `Menghapus jadwal tersimpan W#${confirmDelete.weekNumber}/${confirmDelete.year}.`
       )
     );
     setConfirmDelete(null);
-    onNotify('Histori jadwal dihapus.', 'info');
+    onNotify('Histori jadwal & log lembur terkait dihapus.', 'info');
   };
 
   const bGroups = getBuildingGroups(state, true);
@@ -502,6 +543,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                   const uniqueTechCount = new Set(sch.baseAssignments.map((a) => a.techUid)).size;
                   const spCount = sch.specialAssignments.length;
                   const bkCount = sch.baseAssignments.filter((a) => a.isBackup).length;
+                  const otCount = sch.overtimes?.length || 0;
                   const hasNote = Boolean(getGeneralNoteColumns(sch).length > 0 || Object.keys(sch.manualNotes || {}).length);
 
                   const rowBg = isCur
@@ -548,6 +590,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                         {[
                           spCount ? `${spCount} Tugas/Cuti` : '',
                           bkCount ? `${bkCount} Backup` : '',
+                          otCount ? `${otCount} Lembur` : '',
                           hasNote ? 'Catatan' : '',
                         ]
                           .filter(Boolean)
@@ -1081,6 +1124,9 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                 </div>
                 <div className="text-[11px] text-slate-600">
                   {activeDetailSchedule.baseAssignments.length} slot tugas · {activeDetailSchedule.swaps.length}x tukar shift
+                  {activeDetailSchedule.overtimes?.length
+                    ? ` · ${activeDetailSchedule.overtimes.length} hari lembur`
+                    : ''}
                 </div>
               </div>
               <div>

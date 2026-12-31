@@ -14,6 +14,7 @@ import {
 import type {
   ActivityLogCategory,
   AppState,
+  OvertimeDayType,
   OvertimeLogEntry,
 } from '../types/schedule';
 import { appendActivityLog } from '../utils/activityLogger';
@@ -24,6 +25,11 @@ import {
   MONTH_SHORT_ID,
   type TechOvertimeYearlyRow,
 } from '../utils/overtimeAnalysis';
+import {
+  syncLogEntryDeleteToSchedule,
+  syncLogEntryUpdateToSchedule,
+  WEEK_DAY_OPTIONS,
+} from '../utils/overtimeSync';
 import { Modal } from './Modal';
 import {
   OvertimeExportPreviewModal,
@@ -84,7 +90,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
   const [exportPreviewOpen, setExportPreviewOpen] = useState(false);
 
   // Filters for Overtime Log table
-  const [filterDay, setFilterDay] = useState<'' | 'Sabtu' | 'Minggu'>('');
+  const [filterDay, setFilterDay] = useState<'' | OvertimeDayType | 'weekday'>('');
   const [filterTechUid, setFilterTechUid] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -94,7 +100,11 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return analysis.yearEntries.filter((entry) => {
-      if (filterDay && entry.dayType !== filterDay) return false;
+      if (filterDay === 'weekday') {
+        if (entry.dayType === 'Sabtu' || entry.dayType === 'Minggu') return false;
+      } else if (filterDay && entry.dayType !== filterDay) {
+        return false;
+      }
       if (filterTechUid && entry.techUid !== filterTechUid) return false;
       if (filterStatus && entry.status !== filterStatus) return false;
       if (q) {
@@ -115,22 +125,36 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
   }, [filteredLogs, safePage, pageSize]);
 
   const handleSaveEntry = (entry: OvertimeLogEntry, isEdit: boolean) => {
-    const currentLogs = state.overtimeLogs || [];
-    const nextLogs = isEdit
-      ? currentLogs.map((l) => (l.id === entry.id ? entry : l))
-      : [entry, ...currentLogs];
     const techName = state.technicians.find((t) => t.uid === entry.techUid)?.name || '-';
+    let nextState: AppState;
+    if (isEdit) {
+      const synced = syncLogEntryUpdateToSchedule(entry, state);
+      nextState = {
+        ...state,
+        history: synced.nextHistory,
+        overtimeLogs: synced.nextOvertimeLogs,
+      };
+    } else {
+      nextState = {
+        ...state,
+        overtimeLogs: [entry, ...(state.overtimeLogs || [])],
+      };
+    }
     onSaveState(
       appendActivityLog(
-        { ...state, overtimeLogs: nextLogs },
+        nextState,
         'lembur',
-        isEdit ? 'Edit Log Lembur Akhir Pekan' : 'Tambah Log Lembur Akhir Pekan',
+        isEdit ? 'Edit Log Lembur' : 'Tambah Log Lembur',
         `${techName} · ${entry.dayType} ${formatDateID(entry.date)} (${entry.durationHours} jam — ${entry.reason})`
       )
     );
     setSelectedYear(entry.year);
     onNotify(
-      isEdit ? 'Data lembur akhir pekan diperbarui.' : 'Log lembur akhir pekan ditambahkan.',
+      isEdit
+        ? entry.sourceScheduleId
+          ? 'Data lembur diperbarui & disinkronkan ke Jadwal Mingguan.'
+          : 'Data lembur diperbarui.'
+        : 'Log lembur ditambahkan.',
       'success'
     );
   };
@@ -138,17 +162,26 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
   const handleDeleteEntry = () => {
     if (!confirmDelete) return;
     const techName = state.technicians.find((t) => t.uid === confirmDelete.techUid)?.name || '-';
-    const nextLogs = (state.overtimeLogs || []).filter((l) => l.id !== confirmDelete.id);
+    const synced = syncLogEntryDeleteToSchedule(confirmDelete, state);
     onSaveState(
       appendActivityLog(
-        { ...state, overtimeLogs: nextLogs },
+        {
+          ...state,
+          history: synced.nextHistory,
+          overtimeLogs: synced.nextOvertimeLogs,
+        },
         'lembur',
-        'Hapus Log Lembur Akhir Pekan',
+        'Hapus Log Lembur',
         `${techName} · ${confirmDelete.dayType} ${formatDateID(confirmDelete.date)}`
       )
     );
     setConfirmDelete(null);
-    onNotify('Log lembur dihapus.', 'info');
+    onNotify(
+      confirmDelete.sourceScheduleId
+        ? 'Log lembur dihapus & disinkronkan ke Jadwal Mingguan.'
+        : 'Log lembur dihapus.',
+      'info'
+    );
   };
 
   const handleSaveThresholds = () => {
@@ -289,6 +322,12 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
           </div>
           <div className="mt-1 text-[11px] text-slate-600">
             Sabtu: <strong>{analysis.kpi.saturdayEvents}×</strong> · Minggu: <strong>{analysis.kpi.sundayEvents}×</strong>
+            {analysis.kpi.totalEvents > analysis.kpi.saturdayEvents + analysis.kpi.sundayEvents && (
+              <>
+                {' '}· Hari Kerja:{' '}
+                <strong>{analysis.kpi.totalEvents - analysis.kpi.saturdayEvents - analysis.kpi.sundayEvents}×</strong>
+              </>
+            )}
           </div>
         </div>
 
@@ -577,14 +616,20 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
           <select
             value={filterDay}
             onChange={(e) => {
-              setFilterDay(e.target.value as '' | 'Sabtu' | 'Minggu');
+              setFilterDay(e.target.value as '' | OvertimeDayType | 'weekday');
               setPage(1);
             }}
             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
           >
-            <option value="">Semua Hari (Sabtu &amp; Minggu)</option>
+            <option value="">Semua Hari</option>
             <option value="Sabtu">Khusus Sabtu</option>
             <option value="Minggu">Khusus Minggu</option>
+            <option value="weekday">Hari Kerja (Senin – Jumat)</option>
+            {WEEK_DAY_OPTIONS.filter((d) => d !== 'Sabtu' && d !== 'Minggu').map((d) => (
+              <option key={d} value={d}>
+                Khusus {d}
+              </option>
+            ))}
           </select>
           <select
             value={filterStatus}
@@ -743,13 +788,20 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
         state={state}
         onDownload={async () => {
           setExportPreviewOpen(false);
-          const fn = await exportOvertimeToExcel(analysis, filteredLogs, state);
-          onLogActivity?.(
-            'ekspor',
-            'Export Log & Analisa Lembur (Excel)',
-            `Mengunduh ${fn} (${filteredLogs.length} entri lembur tahun ${selectedYear}).`
-          );
-          onNotify(`Laporan lembur akhir pekan ${selectedYear} berhasil diexport ke Excel.`, 'success');
+          try {
+            const fn = await exportOvertimeToExcel(analysis, filteredLogs, state);
+            onLogActivity?.(
+              'ekspor',
+              'Export Log & Analisa Lembur (Excel)',
+              `Mengunduh ${fn} (${filteredLogs.length} entri lembur tahun ${selectedYear}).`
+            );
+            onNotify(`Laporan lembur akhir pekan ${selectedYear} berhasil diexport ke Excel.`, 'success');
+          } catch (err) {
+            onNotify(
+              `Gagal mengexport laporan lembur: ${err instanceof Error ? err.message : 'Terjadi kesalahan.'}`,
+              'error'
+            );
+          }
         }}
       />
 

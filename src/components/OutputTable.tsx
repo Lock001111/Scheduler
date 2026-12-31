@@ -18,8 +18,26 @@ import {
   getMatrixShiftMetas,
   splitShiftLabelAndTime,
 } from '../utils/outputView';
-import { getEffectiveAssignments } from '../utils/scheduler';
+import {
+  findShiftForSchedule,
+  formatCompactShiftLabel,
+  getEffectiveAssignments,
+  isNonShiftObj,
+  isShift1Obj,
+  isShift2Obj,
+  isShift3Obj,
+} from '../utils/scheduler';
 import { RichText } from './RichText';
+
+export interface QuickSlotEditTarget {
+  deptId: string;
+  deptIds?: string[];
+  shiftId: string;
+  deptLabel: string;
+  shiftLabel: string;
+  isMergedBuildingSlot?: boolean;
+  buildingName?: string;
+}
 
 interface OutputTableProps {
   schedule: ScheduleRecord | null;
@@ -30,7 +48,7 @@ interface OutputTableProps {
   displayOptions?: OutputDisplayOptions;
   styleConfigOverride?: OutputTableStyleConfig;
   canQuickEdit?: boolean;
-  onQuickEditSlot?: (deptId: string, shiftId: string | null, deptLabel: string, shiftLabel: string) => void;
+  onQuickEditSlot?: (target: QuickSlotEditTarget) => void;
 }
 
 function getTextCaseClass(c: OutputTextCase): string {
@@ -393,11 +411,55 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                       );
                     }
                     const primaryDept = run.depts[0];
-                    const editableDeptId = primaryDept?.compactDeptIds?.[0] || primaryDept?.id || '';
+                    const targetDeptIds = [
+                      ...new Set(
+                        run.depts.flatMap((d) => (d.compactDeptIds && d.compactDeptIds.length ? d.compactDeptIds : [d.id]))
+                      ),
+                    ];
+                    const editableDeptId = targetDeptIds[0] || primaryDept?.id || '';
+                    const isMergedBldg = Boolean(
+                      run.depts.some((d) => d.isMergedPlaceholder) || run.asgs.some((a) => a.isMergedBuildingSlot)
+                    );
+                    const bldgName =
+                      primaryDept?.building || run.asgs.find((a) => a.buildingName)?.buildingName || '';
                     const deptLabel = run.depts.map((d) => d.name).join(', ');
                     const isCritical = run.depts.some((d) => d.priorityTier === 'critical');
 
+                    const resolveCellShiftInfo = (): { effShiftId: string | null; effShiftLabel: string } => {
+                      const fromAsg = run.asgs.find((a) => a.shiftId)?.shiftId;
+                      if (fromAsg) {
+                        const sh = findShiftForSchedule(fromAsg, schedule, state);
+                        return { effShiftId: fromAsg, effShiftLabel: sh ? formatCompactShiftLabel(sh) : m.label };
+                      }
+                      if (!shiftId) return { effShiftId: null, effShiftLabel: m.label };
+                      const hasBaseSelected = targetDeptIds.some((did) =>
+                        (schedule.deptSelections?.[did] || []).includes(shiftId)
+                      );
+                      if (hasBaseSelected) {
+                        return { effShiftId: shiftId, effShiftLabel: m.label };
+                      }
+                      const rowSh = findShiftForSchedule(shiftId, schedule, state);
+                      const customIds = new Set((schedule.customShifts || []).map((c) => c.id));
+                      for (const did of targetDeptIds) {
+                        for (const sid of schedule.deptSelections?.[did] || []) {
+                          if (!customIds.has(sid)) continue;
+                          const csh = findShiftForSchedule(sid, schedule, state);
+                          if (!csh || !rowSh) continue;
+                          const sameGroup =
+                            (isShift1Obj(rowSh) && isShift1Obj(csh)) ||
+                            (isShift2Obj(rowSh) && isShift2Obj(csh)) ||
+                            (isShift3Obj(rowSh) && isShift3Obj(csh)) ||
+                            (isNonShiftObj(rowSh) && isNonShiftObj(csh));
+                          if (sameGroup) {
+                            return { effShiftId: sid, effShiftLabel: formatCompactShiftLabel(csh) };
+                          }
+                        }
+                      }
+                      return { effShiftId: shiftId, effShiftLabel: m.label };
+                    };
+
                     if (run.sig === 'EMPTY') {
+                      const { effShiftId, effShiftLabel } = resolveCellShiftInfo();
                       return (
                         <td
                           key={rIdx}
@@ -408,10 +470,20 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                           style={{ ...sc.cellStyle, fontSize: sc.emptyFont }}
                         >
                           <span>{isCritical && showDeptPriority ? '(Kosong — Prioritas)' : '(Kosong)'}</span>
-                          {canQuickEdit && onQuickEditSlot && shiftId && editableDeptId && (
+                          {canQuickEdit && onQuickEditSlot && effShiftId && editableDeptId && (
                             <button
                               type="button"
-                              onClick={() => onQuickEditSlot(editableDeptId, shiftId, deptLabel, m.label)}
+                              onClick={() =>
+                                onQuickEditSlot({
+                                  deptId: editableDeptId,
+                                  deptIds: targetDeptIds,
+                                  shiftId: effShiftId,
+                                  deptLabel,
+                                  shiftLabel: effShiftLabel,
+                                  isMergedBuildingSlot: isMergedBldg,
+                                  buildingName: bldgName,
+                                })
+                              }
                               className="no-export ml-1 inline-flex items-center rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
                               title="Edit slot ini"
                             >
@@ -440,6 +512,8 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                               : hasFx
                                 ? 'bg-violet-50/80'
                                 : '';
+
+                    const { effShiftId, effShiftLabel } = resolveCellShiftInfo();
 
                     return (
                       <td
@@ -474,13 +548,20 @@ export const OutputTable: React.FC<OutputTableProps> = ({
                             );
                           })}
                         </div>
-                        {canQuickEdit && onQuickEditSlot && shiftId && editableDeptId && (
+                        {canQuickEdit && onQuickEditSlot && effShiftId && editableDeptId && (
                           <button
                             type="button"
-                            onClick={() => {
-                              const cellShiftId = visibleAsgs.find((a) => a.shiftId)?.shiftId || shiftId;
-                              onQuickEditSlot(editableDeptId, cellShiftId, deptLabel, m.label);
-                            }}
+                            onClick={() =>
+                              onQuickEditSlot({
+                                deptId: editableDeptId,
+                                deptIds: targetDeptIds,
+                                shiftId: effShiftId,
+                                deptLabel,
+                                shiftLabel: effShiftLabel,
+                                isMergedBuildingSlot: isMergedBldg,
+                                buildingName: bldgName,
+                              })
+                            }
                             className="no-export absolute top-1 right-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity rounded p-1 bg-white/90 border border-slate-200 text-slate-600 hover:text-blue-700"
                             title="Edit cepat sel ini"
                           >

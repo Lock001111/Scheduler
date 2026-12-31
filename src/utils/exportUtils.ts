@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import html2canvas from 'html2canvas';
 import type { ActivityLogEntry, AppState, OutputDisplayOptions, OutputMode, ScheduleRecord } from '../types/schedule';
+import { getLocalDateStr } from './dates';
 import { ACTIVITY_CATEGORY_LABELS } from './activityLogger';
 import { normalizeOutputStyleConfig } from './defaults';
 import {
@@ -16,6 +17,7 @@ import {
   splitShiftLabelAndTime,
 } from './outputView';
 import { getEffectiveAssignments } from './scheduler';
+import { formatOvertimePlanPeriod, getDistinctShiftKeysFromPlan } from './overtimeSync';
 import { buildTechTransitionLogs } from './transitions';
 import { stripRichText, toExcelRichTextOrPlain } from './richText';
 
@@ -63,10 +65,9 @@ export function supportsDirectFileSavePicker(): boolean {
   }
 }
 
-function triggerExcelDownload(buf: ArrayBuffer | Uint8Array, fileName: string): void {
-  const blob = new Blob([buf as BlobPart], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
+export const MAX_XLSX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+export function triggerBlobDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -76,6 +77,59 @@ function triggerExcelDownload(buf: ArrayBuffer | Uint8Array, fileName: string): 
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+}
+
+function triggerExcelDownload(buf: ArrayBuffer | Uint8Array, fileName: string): void {
+  const blob = new Blob([buf as BlobPart], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  triggerBlobDownload(blob, fileName);
+}
+
+export function autoFitSimpleTableSheet(
+  ws: ExcelJS.Worksheet,
+  colCount: number,
+  options: { minColWidth?: number; maxColWidth?: number; headerRowCount?: number } = {}
+): void {
+  const { minColWidth = 10, maxColWidth = 56, headerRowCount = 1 } = options;
+  const colWidths = Array.from({ length: colCount + 1 }, () => minColWidth);
+
+  ws.eachRow((row, rowNumber) => {
+    for (let c = 1; c <= colCount; c++) {
+      const cell = row.getCell(c);
+      const txt = extractCellPlainText(cell.value);
+      if (!txt) continue;
+      const lineLen = measureLongestLineChars(txt);
+      const boost = cell.font?.bold || rowNumber <= headerRowCount ? 1.08 : 1;
+      const needed = Math.ceil(lineLen * boost + 3.5);
+      colWidths[c] = Math.max(colWidths[c], Math.min(maxColWidth, needed));
+    }
+  });
+
+  for (let c = 1; c <= colCount; c++) {
+    ws.getColumn(c).width = Math.round(colWidths[c] * 10) / 10;
+  }
+
+  ws.eachRow((row, rowNumber) => {
+    let maxLines = 1;
+    for (let c = 1; c <= colCount; c++) {
+      const cell = row.getCell(c);
+      const txt = extractCellPlainText(cell.value);
+      if (!txt) continue;
+      const lines = estimateWrappedLinesForWidth(txt, colWidths[c]);
+      if (lines > maxLines) maxLines = lines;
+      cell.alignment = {
+        ...(cell.alignment || {}),
+        wrapText: true,
+        vertical: cell.alignment?.vertical || 'middle',
+      };
+    }
+    if (rowNumber <= headerRowCount) {
+      row.height = Math.max(24, maxLines * 16 + 8);
+    } else if (maxLines > 1) {
+      row.height = Math.max(20, maxLines * 15 + 8);
+    }
+  });
 }
 
 function extractCellPlainText(val: ExcelJS.CellValue): string {
@@ -989,6 +1043,204 @@ export function buildScheduleWorksheet(
     }
   }
 
+  // Jadwal Lembur Teknisi (bila ada rencana lembur pada minggu ini)
+  if (Array.isArray(schedule.overtimes) && schedule.overtimes.length > 0) {
+    const sortedOvertimes = [...schedule.overtimes].sort(
+      (a, b) =>
+        a.startDate.localeCompare(b.startDate) ||
+        a.startTime.localeCompare(b.startTime) ||
+        a.createdAt.localeCompare(b.createdAt)
+    );
+
+    sortedOvertimes.forEach((plan) => {
+      ws.getRow(cRow).height = 8;
+      cRow++;
+
+      mergeRange(cRow, 1, cRow, tCols);
+      for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
+      const otHeader = ws.getCell(cRow, 1);
+      otHeader.value = `JADWAL LEMBUR · ${plan.dayType.toUpperCase()} — ${formatOvertimePlanPeriod(plan)}${
+        plan.reason ? ` (${plan.reason})` : ''
+      }`;
+      otHeader.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF92400E' } };
+      otHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+      otHeader.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+      cRow++;
+
+      const distinctShifts = getDistinctShiftKeysFromPlan(plan);
+      const isSingleShift = distinctShifts.length <= 1;
+
+      if (!plan.assignments || plan.assignments.length === 0) {
+        mergeRange(cRow, 1, cRow, tCols);
+        for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
+        const emptyCell = ws.getCell(cRow, 1);
+        emptyCell.value = 'Belum ada teknisi lembur pada jadwal ini.';
+        emptyCell.font = { name: 'Calibri', size: 10.5, italic: true, color: { argb: 'FF64748B' } };
+        emptyCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+        cRow++;
+        return;
+      }
+
+      if (isSingleShift) {
+        const firstAsg = plan.assignments[0];
+        if (firstAsg) {
+          mergeRange(cRow, 1, cRow, tCols);
+          for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
+          const shCell = ws.getCell(cRow, 1);
+          shCell.value = `Jam Kerja: ${firstAsg.shiftLabel}`;
+          shCell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF1E3A8A' } };
+          shCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          shCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+          cRow++;
+        }
+
+        plan.assignments.forEach((asg, aIdx) => {
+          const tech = state.technicians.find((t) => t.uid === asg.techUid);
+          const techName = tech?.name || '(Teknisi Dihapus)';
+          const areaText = asg.isMergedBuildingSlot
+            ? `${asg.buildingName} (Gabungan)`
+            : `${asg.buildingName} · ${asg.deptLabel}`;
+          const baseFont: Partial<ExcelJS.Font> = {
+            name: 'Calibri',
+            size: 10.5,
+            bold: false,
+            color: { argb: 'FF0F172A' },
+          };
+          const richParts: ExcelJS.RichText[] = [
+            { text: '• Bagian: ', font: { ...baseFont, color: { argb: 'FF475569' } } },
+            { text: `${areaText}   |   `, font: { ...baseFont, bold: true } },
+            { text: 'Teknisi: ', font: { ...baseFont, color: { argb: 'FF475569' } } },
+            { text: `${techName}`, font: { ...baseFont, bold: true, color: { argb: 'FF1E3A8A' } } },
+            { text: '   |   Catatan: ', font: { ...baseFont, color: { argb: 'FF475569' } } },
+          ];
+          const trimmedNote = asg.note?.trim() || '';
+          if (trimmedNote) {
+            const noteRt = toExcelRichTextOrPlain(trimmedNote, baseFont, 4);
+            if (typeof noteRt === 'string') {
+              richParts.push({ text: noteRt, font: baseFont });
+            } else {
+              richParts.push(...noteRt.richText);
+            }
+          } else {
+            richParts.push({ text: '-', font: { ...baseFont, color: { argb: 'FF94A3B8' } } });
+          }
+
+          mergeRange(cRow, 1, cRow, tCols);
+          for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
+          const lineCell = ws.getCell(cRow, 1);
+          lineCell.value = { richText: richParts };
+          lineCell.font = baseFont;
+          lineCell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: aIdx % 2 === 0 ? 'FFFFFFFF' : 'FFFFFBEB' },
+          };
+          lineCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+          cRow++;
+        });
+      } else {
+        // Multi-shift overtime table aligned within 1..tCols
+        type ColSpan = { c1: number; c2: number };
+        const spans: ColSpan[] = [];
+        if (tCols >= 4) {
+          const rest = tCols - 1;
+          const w2 = Math.max(1, Math.floor(rest / 3));
+          const w3 = Math.max(1, Math.floor((rest - w2) / 2));
+          spans.push(
+            { c1: 1, c2: 1 },
+            { c1: 2, c2: 1 + w2 },
+            { c1: 2 + w2, c2: 1 + w2 + w3 },
+            { c1: 2 + w2 + w3, c2: tCols }
+          );
+        } else if (tCols === 3) {
+          spans.push({ c1: 1, c2: 1 }, { c1: 2, c2: 2 }, { c1: 3, c2: 3 });
+        } else {
+          spans.push({ c1: 1, c2: 1 }, { c1: 2, c2: tCols });
+        }
+
+        const headers =
+          tCols >= 4
+            ? ['Jam Kerja', 'Bagian Lembur', 'Teknisi', 'Catatan / Keterangan']
+            : tCols === 3
+              ? ['Jam Kerja', 'Bagian Lembur', 'Teknisi & Catatan']
+              : ['Jam Kerja & Bagian', 'Teknisi & Catatan'];
+
+        headers.forEach((hTitle, hIdx) => {
+          const sp = spans[hIdx];
+          mergeRange(cRow, sp.c1, cRow, sp.c2);
+          for (let c = sp.c1; c <= sp.c2; c++) ws.getCell(cRow, c).border = bThin;
+          const hc = ws.getCell(cRow, sp.c1);
+          hc.value = hTitle;
+          hc.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+          hc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+          hc.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        });
+        cRow++;
+
+        plan.assignments.forEach((asg, aIdx) => {
+          const tech = state.technicians.find((t) => t.uid === asg.techUid);
+          const techName = tech?.name || '(Teknisi Dihapus)';
+          const areaText = asg.isMergedBuildingSlot
+            ? `${asg.buildingName} (Gabungan)`
+            : `${asg.buildingName} · ${asg.deptLabel}`;
+          const rowFill = aIdx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+          const trimmedNote = asg.note?.trim() || '';
+          const cellFont: Partial<ExcelJS.Font> = {
+            name: 'Calibri',
+            size: 10.5,
+            bold: false,
+            color: { argb: 'FF1E293B' },
+          };
+
+          const setSpanCell = (spIdx: number, val: ExcelJS.CellValue, bold = false, colorArgb = 'FF0F172A') => {
+            const sp = spans[spIdx];
+            mergeRange(cRow, sp.c1, cRow, sp.c2);
+            for (let c = sp.c1; c <= sp.c2; c++) ws.getCell(cRow, c).border = bThin;
+            const c = ws.getCell(cRow, sp.c1);
+            c.value = val;
+            c.font = { name: 'Calibri', size: 10.5, bold, color: { argb: colorArgb } };
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowFill } };
+            c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+          };
+
+          if (tCols >= 4) {
+            setSpanCell(0, asg.shiftLabel, true, 'FF1E3A8A');
+            setSpanCell(1, areaText, true, 'FF1E293B');
+            setSpanCell(2, techName, true, 'FF0F172A');
+            setSpanCell(
+              3,
+              trimmedNote ? toExcelRichTextOrPlain(trimmedNote, cellFont, 4) : '-',
+              false,
+              trimmedNote ? 'FF334155' : 'FF94A3B8'
+            );
+          } else if (tCols === 3) {
+            setSpanCell(0, asg.shiftLabel, true, 'FF1E3A8A');
+            setSpanCell(1, areaText, true, 'FF1E293B');
+            setSpanCell(
+              2,
+              trimmedNote
+                ? formatNoteSuffixForExcel([techName], trimmedNote, { ...cellFont, bold: true })
+                : techName,
+              true,
+              'FF0F172A'
+            );
+          } else {
+            setSpanCell(0, `${asg.shiftLabel}\n${areaText}`, true, 'FF1E3A8A');
+            setSpanCell(
+              1,
+              trimmedNote
+                ? formatNoteSuffixForExcel([techName], trimmedNote, { ...cellFont, bold: true })
+                : techName,
+              true,
+              'FF0F172A'
+            );
+          }
+          cRow++;
+        });
+      }
+    });
+  }
+
   const lastContentRow = Math.max(tableEndRow, cRow - 1);
 
   autoFitScheduleSheet(ws, tCols, merges, {
@@ -1469,6 +1721,9 @@ export async function updateExistingYearlyExcelFromFile(
     includeSummarySheet?: boolean;
   } = {}
 ): Promise<YearlyExcelExportResult> {
+  if (file.size > MAX_XLSX_UPLOAD_BYTES) {
+    throw new Error('Ukuran file Excel melebihi batas maksimal 20 MB.');
+  }
   const buf = await file.arrayBuffer();
   const res = await applyScheduleUpdateToExistingWorkbookBuffer(
     buf,
@@ -1548,6 +1803,9 @@ export async function updateExistingYearlyExcelViaPicker(
   if (!handle) return null;
 
   const file = await handle.getFile();
+  if (file.size > MAX_XLSX_UPLOAD_BYTES) {
+    throw new Error('Ukuran file Excel melebihi batas maksimal 20 MB.');
+  }
   const buf = await file.arrayBuffer();
   const res = await applyScheduleUpdateToExistingWorkbookBuffer(
     buf,
@@ -1845,10 +2103,13 @@ export async function exportElementToPng(element: HTMLElement, fileName: string)
   const scale = Math.min(2, maxDim / Math.max(1, fullWidth), maxDim / Math.max(1, fullHeight));
   const safeScale = Math.max(1, scale);
 
-  // Ensure webfonts are loaded so html2canvas FontMetrics measures exact baselines
+  // Ensure webfonts are loaded (with offline safety timeout) so html2canvas FontMetrics measures baselines cleanly
   if (document.fonts && typeof document.fonts.ready?.then === 'function') {
     try {
-      await document.fonts.ready;
+      await Promise.race([
+        document.fonts.ready,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
+      ]);
     } catch {
       // ignore font loading errors
     }
@@ -1944,22 +2205,28 @@ export async function exportActivityLogsToExcel(logs: ActivityLogEntry[]): Promi
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
     c.alignment = { vertical: 'middle', horizontal: 'left' };
   });
+  const thinBorder: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  };
+  ws.getRow(1).eachCell((c) => {
+    c.border = thinBorder;
+  });
   logs.forEach((l, idx) => {
-    ws.addRow([
+    const r = ws.addRow([
       idx + 1,
       new Date(l.timestamp).toLocaleString('id-ID'),
       ACTIVITY_CATEGORY_LABELS[l.category] || l.category,
       l.action,
       l.detail,
     ]);
+    r.eachCell((c) => {
+      c.border = thinBorder;
+    });
   });
-  ws.columns = [{ width: 6 }, { width: 22 }, { width: 18 }, { width: 30 }, { width: 58 }];
+  autoFitSimpleTableSheet(ws, 5, { minColWidth: 8, maxColWidth: 64, headerRowCount: 1 });
   const buf = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `Log_Aktivitas_ShiftTeknisi_${new Date().toISOString().slice(0, 10)}.xlsx`;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerExcelDownload(buf as ArrayBuffer, `Log_Aktivitas_ShiftTeknisi_${getLocalDateStr()}.xlsx`);
 }

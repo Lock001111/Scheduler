@@ -34,10 +34,12 @@ import {
 } from '../utils/scheduler';
 import { getGeneralNoteColumns } from '../utils/outputView';
 import { normalizeOutputStyleConfig } from '../utils/defaults';
+import { formatOvertimePlanPeriod } from '../utils/overtimeSync';
 import { GeneralNoteBlock } from './GeneralNoteBlock';
 import { Modal } from './Modal';
 import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
+import { OvertimeOutputBlock } from './OvertimeOutputBlock';
 import { RichFormatToolbar, RichText } from './RichText';
 
 /* 1. SPECIAL ASSIGNMENT / LEAVE MODAL */
@@ -830,7 +832,8 @@ interface ManualNotesModalProps {
     generalNote: string,
     slotNotes: Record<string, string>,
     generalNoteColumns?: string[],
-    generalNotePosition?: GeneralNotePosition
+    generalNotePosition?: GeneralNotePosition,
+    overtimeNotes?: Record<string, string>
   ) => void;
 }
 
@@ -928,10 +931,13 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
   const [activeColIdx, setActiveColIdx] = useState<number>(0);
   const [generalTab, setGeneralTab] = useState<'edit' | 'preview'>('edit');
   const [activeTechUid, setActiveTechUid] = useState<string | null>(null);
+  const [overtimeNotes, setOvertimeNotes] = useState<Record<string, string>>({});
+  const [activeOtAsgId, setActiveOtAsgId] = useState<string | null>(null);
 
   const singleNoteRef = useRef<HTMLTextAreaElement | null>(null);
   const colNoteRefs = useRef<(HTMLTextAreaElement | null)[]>([]);
   const techInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const otInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const eff = useMemo(() => (schedule ? getEffectiveAssignments(schedule) : []), [schedule]);
 
@@ -1067,9 +1073,17 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
       setTechNotes(initial);
       setInitialTechNotes(initial);
       setInitialNoteKeysByTech(initialKeys);
+      const otInit: Record<string, string> = {};
+      (schedule.overtimes || []).forEach((plan) => {
+        (plan.assignments || []).forEach((asg) => {
+          otInit[asg.id] = asg.note || '';
+        });
+      });
+      setOvertimeNotes(otInit);
       setActiveColIdx(0);
       setGeneralTab('edit');
       setActiveTechUid(null);
+      setActiveOtAsgId(null);
     }
   }, [open, schedule?.id]);
 
@@ -1132,13 +1146,32 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
       });
     });
 
+    const cleanedOvertimeNotes: Record<string, string> = {};
+    (schedule.overtimes || []).forEach((plan) => {
+      (plan.assignments || []).forEach((asg) => {
+        cleanedOvertimeNotes[asg.id] = (overtimeNotes[asg.id] || '').trim();
+      });
+    });
+
     if (isMultiCol) {
       const trimmedCols = noteCols.slice(0, colCount).map((c) => c.replace(/\s+$/, ''));
       const nonEmpty = trimmedCols.filter((c) => c.trim().length > 0);
       const joined = nonEmpty.join('\n\n');
-      onSaveNotes(joined, cleanedSlots, nonEmpty.length > 1 ? trimmedCols : undefined, notePosition);
+      onSaveNotes(
+        joined,
+        cleanedSlots,
+        nonEmpty.length > 1 ? trimmedCols : undefined,
+        notePosition,
+        cleanedOvertimeNotes
+      );
     } else {
-      onSaveNotes(generalNote.replace(/\s+$/, ''), cleanedSlots, undefined, notePosition);
+      onSaveNotes(
+        generalNote.replace(/\s+$/, ''),
+        cleanedSlots,
+        undefined,
+        notePosition,
+        cleanedOvertimeNotes
+      );
     }
     onClose();
   };
@@ -1182,6 +1215,23 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
   };
 
   const applyFormatToTech = (action: RichFormatAction) => {
+    if (activeOtAsgId) {
+      const el = otInputRefs.current[activeOtAsgId];
+      const cur = overtimeNotes[activeOtAsgId] || '';
+      const start = el ? (el.selectionStart ?? cur.length) : cur.length;
+      const end = el ? (el.selectionEnd ?? cur.length) : cur.length;
+      const res = applyRichFormatToRange(cur, start, end, action);
+      setOvertimeNotes((prev) => ({ ...prev, [activeOtAsgId]: res.value }));
+      requestAnimationFrame(() => {
+        const ref = otInputRefs.current[activeOtAsgId];
+        if (ref) {
+          ref.focus();
+          ref.selectionStart = res.nextStart;
+          ref.selectionEnd = res.nextEnd;
+        }
+      });
+      return;
+    }
     if (!activeTechUid) return;
     const el = techInputRefs.current[activeTechUid];
     const cur = techNotes[activeTechUid] || '';
@@ -1223,9 +1273,22 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
     return false;
   };
 
-  const activeTechName = activeTechUid
-    ? state.technicians.find((t) => t.uid === activeTechUid)?.name || ''
-    : '';
+  const activeOvertimeTechName = useMemo(() => {
+    if (!activeOtAsgId || !schedule?.overtimes) return '';
+    for (const plan of schedule.overtimes) {
+      const found = plan.assignments.find((a) => a.id === activeOtAsgId);
+      if (found) {
+        return state.technicians.find((t) => t.uid === found.techUid)?.name || '';
+      }
+    }
+    return '';
+  }, [activeOtAsgId, schedule?.overtimes, state.technicians]);
+
+  const activeTechName = activeOvertimeTechName
+    ? `${activeOvertimeTechName} · Lembur`
+    : activeTechUid
+      ? state.technicians.find((t) => t.uid === activeTechUid)?.name || ''
+      : '';
   const hasAnyGeneralPreview = !isMultiCol
     ? hasRichTextFormatting(generalNote)
     : noteCols.slice(0, colCount).some((c) => hasRichTextFormatting(c));
@@ -1491,7 +1554,7 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
           </div>
           <RichFormatToolbar
             compact
-            disabled={!activeTechUid}
+            disabled={!activeTechUid && !activeOtAsgId}
             onApply={applyFormatToTech}
             label={activeTechName ? `Format (${activeTechName}):` : 'Klik kolom teknisi untuk format:'}
           />
@@ -1519,7 +1582,7 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
                         <div
                           key={item.techUid}
                           className={`grid grid-cols-1 sm:grid-cols-12 gap-2 items-start px-3 py-2 ${
-                            activeTechUid === item.techUid ? 'bg-blue-50/40' : ''
+                            activeTechUid === item.techUid && !activeOtAsgId ? 'bg-blue-50/40' : ''
                           }`}
                         >
                           <div className="sm:col-span-5 pt-0.5">
@@ -1558,7 +1621,10 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
                               }}
                               type="text"
                               value={val}
-                              onFocus={() => setActiveTechUid(item.techUid)}
+                              onFocus={() => {
+                                setActiveOtAsgId(null);
+                                setActiveTechUid(item.techUid);
+                              }}
                               onChange={(e) => setTechNotes({ ...techNotes, [item.techUid]: e.target.value })}
                               onKeyDown={(e) => handleFormatShortcut(e, applyFormatToTech)}
                               placeholder="Keterangan manual..."
@@ -1580,6 +1646,86 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
             )}
           </div>
         </div>
+
+        {/* Keterangan Teknisi Lembur (muncul apabila ada jadwal lembur aktif minggu ini) */}
+        {Array.isArray(schedule.overtimes) && schedule.overtimes.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-amber-950">
+                Keterangan Teknisi Lembur (Minggu Ini)
+              </label>
+              <span className="text-[11px] text-amber-800 font-semibold">
+                {schedule.overtimes.length} hari lembur ·{' '}
+                {schedule.overtimes.reduce((s, p) => s + (p.assignments?.length || 0), 0)} penugasan
+              </span>
+            </div>
+            <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50/45 p-3">
+              {schedule.overtimes.map((plan) => (
+                <div key={plan.id} className="rounded-lg border border-amber-200 bg-white overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-100/75 border-b border-amber-200 px-3 py-1.5">
+                    <div className="text-[11.5px] font-bold text-amber-950">
+                      Lembur {plan.dayType} <span className="text-amber-700 font-normal">·</span>{' '}
+                      <span className="font-mono-data">{formatOvertimePlanPeriod(plan)}</span>
+                    </div>
+                    <span className="text-[10.5px] font-semibold text-amber-900">
+                      {plan.assignments.length} personel
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {plan.assignments.map((asg) => {
+                      const t = state.technicians.find((x) => x.uid === asg.techUid);
+                      const val = overtimeNotes[asg.id] || '';
+                      const isFormatted = hasRichTextFormatting(val);
+                      const areaLabel = asg.isMergedBuildingSlot
+                        ? `${asg.buildingName} (Gabungan)`
+                        : `${asg.buildingName} · ${asg.deptLabel}`;
+                      return (
+                        <div
+                          key={asg.id}
+                          className={`grid grid-cols-1 sm:grid-cols-12 gap-2 items-start px-3 py-2 ${
+                            activeOtAsgId === asg.id ? 'bg-amber-50/60' : ''
+                          }`}
+                        >
+                          <div className="sm:col-span-5 pt-0.5">
+                            <div className="text-xs font-bold text-slate-900">{t?.name || '-'}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {areaLabel} · <span className="font-mono-data">{asg.shiftLabel}</span>
+                            </div>
+                          </div>
+                          <div className="sm:col-span-7 space-y-1">
+                            <input
+                              ref={(el) => {
+                                otInputRefs.current[asg.id] = el;
+                              }}
+                              type="text"
+                              value={val}
+                              onFocus={() => {
+                                setActiveTechUid(null);
+                                setActiveOtAsgId(asg.id);
+                              }}
+                              onChange={(e) =>
+                                setOvertimeNotes((prev) => ({ ...prev, [asg.id]: e.target.value }))
+                              }
+                              onKeyDown={(e) => handleFormatShortcut(e, applyFormatToTech)}
+                              placeholder="Catatan / keterangan lembur teknisi..."
+                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-100"
+                            />
+                            {isFormatted && (
+                              <div className="text-[11px] text-slate-700 px-1">
+                                <span className="text-[10px] font-semibold text-slate-400 mr-1">Preview:</span>
+                                <RichText text={val} tabSize={4} />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -1589,7 +1735,15 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
 interface QuickSlotEditModalProps {
   open: boolean;
   onClose: () => void;
-  target: { deptId: string; shiftId: string; deptLabel: string; shiftLabel: string } | null;
+  target: {
+    deptId: string;
+    deptIds?: string[];
+    shiftId: string;
+    deptLabel: string;
+    shiftLabel: string;
+    isMergedBuildingSlot?: boolean;
+    buildingName?: string;
+  } | null;
   schedule: ScheduleRecord | null;
   state: AppState;
   onUpdateSchedule: (updated: ScheduleRecord) => void;
@@ -1616,37 +1770,106 @@ export const QuickSlotEditModal: React.FC<QuickSlotEditModalProps> = ({
 
   if (!target || !schedule) return null;
 
-  const slotAsgs = schedule.baseAssignments.filter(
-    (a) => a.deptId === target.deptId && a.shiftId === target.shiftId
-  );
+  const targetDeptIds =
+    target.deptIds && target.deptIds.length > 0 ? target.deptIds : [target.deptId];
+  const deptIdSet = new Set(targetDeptIds);
 
-  const handleRemove = (slotId: string) => {
+  const slotAsgs = schedule.baseAssignments.filter((a) => {
+    if (a.shiftId !== target.shiftId) return false;
+    if (target.isMergedBuildingSlot && target.buildingName) {
+      return (a.isMergedBuildingSlot && a.buildingName === target.buildingName) || deptIdSet.has(a.deptId);
+    }
+    return deptIdSet.has(a.deptId);
+  });
+
+  // Group assignments per technician so multi-dept merged runs display cleanly as 1 row per tech
+  const groupedSlotTechs: Array<{
+    techUid: string;
+    slotIds: string[];
+    isBackup: boolean;
+    isFixed: boolean;
+  }> = [];
+  slotAsgs.forEach((a) => {
+    const existing = groupedSlotTechs.find((g) => g.techUid === a.techUid);
+    if (existing) {
+      existing.slotIds.push(a.slotId);
+      if (a.isBackup) existing.isBackup = true;
+      if (a.isFixed) existing.isFixed = true;
+    } else {
+      groupedSlotTechs.push({
+        techUid: a.techUid,
+        slotIds: [a.slotId],
+        isBackup: Boolean(a.isBackup),
+        isFixed: Boolean(a.isFixed),
+      });
+    }
+  });
+
+  const handleRemoveTech = (slotIds: string[]) => {
+    const removeSet = new Set(slotIds);
     const next: ScheduleRecord = {
       ...schedule,
-      baseAssignments: schedule.baseAssignments.filter((a) => a.slotId !== slotId),
+      baseAssignments: schedule.baseAssignments.filter((a) => !removeSet.has(a.slotId)),
     };
     onUpdateSchedule(next);
   };
 
   const handleAdd = () => {
     if (!addTechUid) return;
-    if (slotAsgs.some((a) => a.techUid === addTechUid)) return;
+    if (groupedSlotTechs.some((g) => g.techUid === addTechUid)) return;
     const tObj = state.technicians.find((t) => t.uid === addTechUid);
-    const dept = state.departments.find((d) => d.id === target.deptId);
-    const newAsg: ScheduleAssignment = {
-      slotId: uid('slot'),
-      stableKey: makeStableKey(target.deptId, target.shiftId, addTechUid),
-      deptId: target.deptId,
-      shiftId: target.shiftId,
-      techUid: addTechUid,
-      isBackup: addMode === 'backup',
-      backupMode: addMode === 'backup' ? 'backup' : undefined,
-      isFlexible: tObj?.placementMode === 'flexible',
-      isCrossBuilding: Boolean(tObj?.homeBuilding && tObj.homeBuilding !== 'ALL' && dept && tObj.homeBuilding !== dept.building),
-    };
+
+    if (target.isMergedBuildingSlot) {
+      const dept = state.departments.find((d) => d.id === target.deptId);
+      const buildingName = target.buildingName || dept?.building || '';
+      const newAsg: ScheduleAssignment = {
+        slotId: uid('slot'),
+        stableKey: makeStableKey(target.deptId, target.shiftId, addTechUid),
+        deptId: target.deptId,
+        shiftId: target.shiftId,
+        techUid: addTechUid,
+        isBackup: addMode === 'backup',
+        backupMode: addMode === 'backup' ? 'backup' : undefined,
+        isFlexible: tObj?.placementMode === 'flexible',
+        isMergedBuildingSlot: true,
+        buildingName,
+        isCrossBuilding: Boolean(
+          tObj?.homeBuilding && tObj.homeBuilding !== 'ALL' && buildingName && tObj.homeBuilding !== buildingName
+        ),
+      };
+      onUpdateSchedule({
+        ...schedule,
+        baseAssignments: [...schedule.baseAssignments, newAsg],
+      });
+      return;
+    }
+
+    // For multi-dept merged cells, insert for each covered department (active on this shift, or primary)
+    const activeCoveredDepts = targetDeptIds.filter((did) =>
+      (schedule.deptSelections?.[did] || []).includes(target.shiftId)
+    );
+    const deptsToAssign = activeCoveredDepts.length > 0 ? activeCoveredDepts : [target.deptId];
+    const newAssignments: ScheduleAssignment[] = deptsToAssign.map((did) => {
+      const dept = state.departments.find((d) => d.id === did);
+      return {
+        slotId: uid('slot'),
+        stableKey: makeStableKey(did, target.shiftId, addTechUid),
+        deptId: did,
+        shiftId: target.shiftId,
+        techUid: addTechUid,
+        isBackup: addMode === 'backup',
+        backupMode: addMode === 'backup' ? 'backup' : undefined,
+        isFlexible: tObj?.placementMode === 'flexible',
+        isRangkap: deptsToAssign.length > 1 ? true : undefined,
+        buildingName: dept?.building || target.buildingName,
+        isCrossBuilding: Boolean(
+          tObj?.homeBuilding && tObj.homeBuilding !== 'ALL' && dept && tObj.homeBuilding !== dept.building
+        ),
+      };
+    });
     onUpdateSchedule({
       ...schedule,
-      baseAssignments: [...schedule.baseAssignments, newAsg],
+      baseAssignments: [...schedule.baseAssignments, ...newAssignments],
     });
   };
 
@@ -1659,19 +1882,19 @@ export const QuickSlotEditModal: React.FC<QuickSlotEditModalProps> = ({
 
         <div className="space-y-1.5">
           <div className="font-bold text-slate-700">Teknisi Terdaftar pada Sel Ini:</div>
-          {slotAsgs.length === 0 ? (
+          {groupedSlotTechs.length === 0 ? (
             <div className="italic text-slate-500">Belum ada teknisi di slot ini.</div>
           ) : (
-            slotAsgs.map((a) => {
-              const t = state.technicians.find((x) => x.uid === a.techUid);
+            groupedSlotTechs.map((g) => {
+              const t = state.technicians.find((x) => x.uid === g.techUid);
               return (
-                <div key={a.slotId} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2">
+                <div key={g.techUid} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2">
                   <span className="font-bold text-slate-900">
-                    {t?.name || '-'} {a.isBackup ? '(Backup)' : ''} {a.isFixed ? '(Fix)' : ''}
+                    {t?.name || '-'} {g.isBackup ? '(Backup)' : ''} {g.isFixed ? '(Fix)' : ''}
                   </span>
                   <button
                     type="button"
-                    onClick={() => handleRemove(a.slotId)}
+                    onClick={() => handleRemoveTech(g.slotIds)}
                     className="rounded p-1 text-red-600 hover:bg-red-50"
                     title="Hapus"
                     aria-label="Hapus"
@@ -1693,7 +1916,7 @@ export const QuickSlotEditModal: React.FC<QuickSlotEditModalProps> = ({
               className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
             >
               {state.technicians
-                .filter((t) => t.isActive !== false && !slotAsgs.some((a) => a.techUid === t.uid))
+                .filter((t) => t.isActive !== false && !groupedSlotTechs.some((g) => g.techUid === t.uid))
                 .map((t) => (
                   <option key={t.uid} value={t.uid}>
                     {t.role === 'leader' ? '[Leader] ' : ''}
@@ -1726,6 +1949,8 @@ export const QuickSlotEditModal: React.FC<QuickSlotEditModalProps> = ({
 };
 
 /* 6. EXPORT PREVIEW MODAL */
+export type PngExportScope = 'both' | 'main' | 'overtime';
+
 export interface ExcelExportActionConfig {
   model: ExcelExportModel;
   targetYear: number;
@@ -1745,7 +1970,10 @@ interface ExportPreviewModalProps {
   isCompact?: boolean;
   onToggleCompact?: () => void;
   onChangeMode: (m: OutputMode) => void;
-  onDownload: (excelConfig?: ExcelExportActionConfig) => Promise<boolean | void> | void;
+  onDownload: (
+    excelConfig?: ExcelExportActionConfig,
+    pngScope?: PngExportScope
+  ) => Promise<boolean | void> | void;
 }
 
 export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
@@ -1764,16 +1992,21 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   const [excelModel, setExcelModel] = useState<ExcelExportModel>('single_week');
   const [includeSummarySheet, setIncludeSummarySheet] = useState(true);
   const [syncMissingWeeksOfYear, setSyncMissingWeeksOfYear] = useState(false);
+  const [pngScope, setPngScope] = useState<PngExportScope>('both');
   const [isExporting, setIsExporting] = useState(false);
   const existingFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
       setIsExporting(false);
+      setPngScope('both');
     }
   }, [open, type]);
 
   if (!schedule) return null;
+
+  const hasOvertimes = Boolean(schedule.overtimes && schedule.overtimes.length > 0);
+  const effectivePngScope: PngExportScope = type === 'image' && hasOvertimes ? pngScope : hasOvertimes ? 'both' : 'main';
 
   const targetYear = schedule.year;
   const yearWeekSet = new Set<number>([schedule.weekNumber]);
@@ -1786,7 +2019,11 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
 
   const fileName =
     type === 'image'
-      ? `Jadwal_Shift_W${schedule.weekNumber}_${targetYear}.png`
+      ? effectivePngScope === 'overtime'
+        ? `Jadwal_Lembur_W${schedule.weekNumber}_${targetYear}.png`
+        : effectivePngScope === 'both'
+          ? `Jadwal_Shift_Lembur_W${schedule.weekNumber}_${targetYear}.png`
+          : `Jadwal_Shift_W${schedule.weekNumber}_${targetYear}.png`
       : excelModel === 'single_week'
         ? `Jadwal_Shift_W${schedule.weekNumber}_${targetYear}.xlsx`
         : excelModel === 'yearly_new'
@@ -1808,7 +2045,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   const handlePrimaryDownload = () => {
     if (type === 'image') {
       onClose();
-      void onDownload();
+      void onDownload(undefined, effectivePngScope);
       return;
     }
 
@@ -2006,43 +2243,78 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
-          <span className="text-xs font-mono-data text-slate-500 break-all">File: {fileName}</span>
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            {onToggleCompact && (
-              <button
-                type="button"
-                onClick={onToggleCompact}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  isCompact
-                    ? 'border-blue-700 bg-blue-800 text-white hover:bg-blue-900'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                }`}
-                title={
-                  isCompact
-                    ? 'Mode Compact aktif: hanya Gedung, Jam Kerja, Teknisi (kecuali bagian Independen). Klik untuk Standar.'
-                    : 'Mode Standar aktif. Klik untuk ubah ke tampilan Compact.'
-                }
-              >
-                <RefreshCw className={`h-3.5 w-3.5 transition-transform duration-200 ${isCompact ? 'rotate-180' : ''}`} />
-                <span>{isCompact ? 'Compact' : 'Standar'}</span>
-              </button>
-            )}
-            <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-lg bg-slate-100 p-1">
-              {(['matrix', 'dept', 'shift'] as OutputMode[]).map((m) => (
+        {type === 'image' && hasOvertimes && (
+          <div className="rounded-lg border border-amber-200/90 bg-amber-50/55 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div>
+              <div className="text-xs font-extrabold text-amber-950">Pilih Bagian yang Diekspor ke PNG</div>
+              <div className="text-[11px] text-amber-900">
+                Minggu ini memiliki jadwal lembur aktif. Pilih konten yang ingin disimpan sebagai gambar.
+              </div>
+            </div>
+            <div className="inline-flex flex-wrap rounded-lg border border-amber-300 bg-white p-1 gap-1">
+              {(
+                [
+                  { id: 'both', label: 'Jadwal Utama & Lembur' },
+                  { id: 'main', label: 'Jadwal Utama Saja' },
+                  { id: 'overtime', label: 'Jadwal Lembur Saja' },
+                ] as { id: PngExportScope; label: string }[]
+              ).map((opt) => (
                 <button
-                  key={m}
+                  key={opt.id}
                   type="button"
-                  onClick={() => onChangeMode(m)}
-                  className={`rounded-md px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold truncate ${
-                    outputMode === m ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
+                  onClick={() => setPngScope(opt.id)}
+                  className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    pngScope === opt.id
+                      ? 'bg-blue-800 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  {m === 'matrix' ? 'Matriks' : m === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
+                  {opt.label}
                 </button>
               ))}
             </div>
           </div>
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+          <span className="text-xs font-mono-data text-slate-500 break-all">File: {fileName}</span>
+          {effectivePngScope !== 'overtime' && (
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              {onToggleCompact && (
+                <button
+                  type="button"
+                  onClick={onToggleCompact}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    isCompact
+                      ? 'border-blue-700 bg-blue-800 text-white hover:bg-blue-900'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                  title={
+                    isCompact
+                      ? 'Mode Compact aktif: hanya Gedung, Jam Kerja, Teknisi (kecuali bagian Independen). Klik untuk Standar.'
+                      : 'Mode Standar aktif. Klik untuk ubah ke tampilan Compact.'
+                  }
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 transition-transform duration-200 ${isCompact ? 'rotate-180' : ''}`} />
+                  <span>{isCompact ? 'Compact' : 'Standar'}</span>
+                </button>
+              )}
+              <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-lg bg-slate-100 p-1">
+                {(['matrix', 'dept', 'shift'] as OutputMode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => onChangeMode(m)}
+                    className={`rounded-md px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold truncate ${
+                      outputMode === m ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    {m === 'matrix' ? 'Matriks' : m === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {(() => {
@@ -2050,6 +2322,9 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
           const isFitContainer = previewStyleCfg.tableFitMode === 'fit_container';
           const hasNotes = getGeneralNoteColumns(schedule).length > 0;
           const isNoteRight = hasNotes && schedule.generalNotePosition === 'right';
+          const showMainBlock = type === 'excel' || effectivePngScope !== 'overtime';
+          const showOvertimeBlock = hasOvertimes && (type === 'excel' || effectivePngScope !== 'main');
+
           return (
             <div className="w-full rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4">
               <OutputHeaderBanner
@@ -2060,10 +2335,23 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
                 titleClassName="text-sm sm:text-base font-extrabold text-blue-950"
                 borderClassName="border-b-2 border-blue-950 pb-3 mb-3"
               />
-              <div className={isFitContainer ? 'w-fit max-w-full mx-auto' : 'w-full'}>
-                {isNoteRight ? (
-                  <div className="flex flex-col md:flex-row items-stretch justify-center gap-3">
-                    <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+              <div className={isFitContainer && showMainBlock ? 'w-fit max-w-full mx-auto' : 'w-full'}>
+                {showMainBlock && (
+                  <>
+                    {isNoteRight ? (
+                      <div className="flex flex-col md:flex-row items-stretch justify-center gap-3">
+                        <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+                          <OutputTable
+                            schedule={schedule}
+                            state={state}
+                            outputMode={outputMode}
+                            displayOptions={displayOptions}
+                            isCompact={isCompact}
+                          />
+                        </div>
+                        <GeneralNoteBlock schedule={schedule} position="right" />
+                      </div>
+                    ) : (
                       <OutputTable
                         schedule={schedule}
                         state={state}
@@ -2071,36 +2359,31 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
                         displayOptions={displayOptions}
                         isCompact={isCompact}
                       />
-                    </div>
-                    <GeneralNoteBlock schedule={schedule} position="right" />
-                  </div>
-                ) : (
-                  <OutputTable
-                    schedule={schedule}
-                    state={state}
-                    outputMode={outputMode}
-                    displayOptions={displayOptions}
-                    isCompact={isCompact}
-                  />
+                    )}
+                    {type === 'image' && schedule.swaps.length > 0 && (
+                      <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                        <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+                        <ul className="list-disc pl-5 space-y-0.5">
+                          {schedule.swaps.map((sw) => (
+                            <li key={sw.id}>
+                              <strong>
+                                {sw.participants
+                                  .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                                  .join(' → ')}
+                              </strong>
+                              {sw.note ? ` — ${sw.note}` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {!isNoteRight && <GeneralNoteBlock schedule={schedule} position="bottom" />}
+                  </>
                 )}
-                {type === 'image' && schedule.swaps.length > 0 && (
-                  <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-                    <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
-                    <ul className="list-disc pl-5 space-y-0.5">
-                      {schedule.swaps.map((sw) => (
-                        <li key={sw.id}>
-                          <strong>
-                            {sw.participants
-                              .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
-                              .join(' → ')}
-                          </strong>
-                          {sw.note ? ` — ${sw.note}` : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+
+                {showOvertimeBlock && (
+                  <OvertimeOutputBlock schedule={schedule} state={state} canEdit={false} />
                 )}
-                {!isNoteRight && <GeneralNoteBlock schedule={schedule} position="bottom" />}
               </div>
             </div>
           );

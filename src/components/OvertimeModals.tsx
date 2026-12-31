@@ -19,6 +19,7 @@ import {
   type TechOvertimeYearlyRow,
   type YearlyOvertimeAnalysis,
 } from '../utils/overtimeAnalysis';
+import { WEEK_DAY_OPTIONS } from '../utils/overtimeSync';
 import { getDepartmentsGroupedOrder } from '../utils/scheduler';
 import { Modal } from './Modal';
 
@@ -95,13 +96,22 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
   }, [open, editingEntry, defaultWeek, defaultYear]);
 
   const dateInfo = getISOWeekInfoFromDate(date);
-  const isWeekdayWarning = date ? dateInfo.dayOfWeek !== 6 && dateInfo.dayOfWeek !== 0 : false;
+
+  const DAY_OF_WEEK_TO_TYPE: Record<number, OvertimeDayType> = {
+    0: 'Minggu',
+    1: 'Senin',
+    2: 'Selasa',
+    3: 'Rabu',
+    4: 'Kamis',
+    5: 'Jumat',
+    6: 'Sabtu',
+  };
 
   const handleDateChange = (nextDate: string) => {
     setDate(nextDate);
     const info = getISOWeekInfoFromDate(nextDate);
-    if (info.dayOfWeek === 6) setDayType('Sabtu');
-    else if (info.dayOfWeek === 0) setDayType('Minggu');
+    const mapped = DAY_OF_WEEK_TO_TYPE[info.dayOfWeek];
+    if (mapped) setDayType(mapped);
   };
 
   const handleDeptChange = (nextDeptId: string) => {
@@ -172,6 +182,11 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
       status,
       createdAt: editingEntry?.createdAt || nowIso,
       updatedAt: editingEntry ? nowIso : undefined,
+      ...(editingEntry?.sourceScheduleId ? { sourceScheduleId: editingEntry.sourceScheduleId } : {}),
+      ...(editingEntry?.sourceOvertimePlanId ? { sourceOvertimePlanId: editingEntry.sourceOvertimePlanId } : {}),
+      ...(editingEntry?.sourceOvertimeAssignmentId
+        ? { sourceOvertimeAssignmentId: editingEntry.sourceOvertimeAssignmentId }
+        : {}),
     };
     onSave(entry, Boolean(editingEntry));
     onClose();
@@ -183,7 +198,7 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      title={editingEntry ? 'Edit Log Lembur Akhir Pekan' : 'Input Manual Lembur Akhir Pekan (Sabtu / Minggu)'}
+      title={editingEntry ? 'Edit Log Lembur Teknisi' : 'Input Manual Lembur Teknisi'}
       size="lg"
       footer={
         <>
@@ -256,21 +271,18 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
             )}
           </div>
           <div>
-            <label className="block font-semibold text-slate-600 mb-1">Hari Akhir Pekan</label>
-            <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">
-              {(['Sabtu', 'Minggu'] as OvertimeDayType[]).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setDayType(d)}
-                  className={`rounded-md py-1.5 text-xs font-semibold transition-colors ${
-                    dayType === d ? 'bg-white text-blue-950 shadow-xs' : 'text-slate-600'
-                  }`}
-                >
+            <label className="block font-semibold text-slate-600 mb-1">Hari Lembur</label>
+            <select
+              value={dayType}
+              onChange={(e) => setDayType(e.target.value as OvertimeDayType)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+            >
+              {WEEK_DAY_OPTIONS.map((d) => (
+                <option key={d} value={d}>
                   {d}
-                </button>
+                </option>
               ))}
-            </div>
+            </select>
           </div>
           <div className="flex flex-col justify-end gap-1">
             <span className="block font-semibold text-slate-600">Pilih Cepat Akhir Pekan W#{dateInfo.week}</span>
@@ -301,11 +313,11 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
           </div>
         </div>
 
-        {isWeekdayWarning && (
-          <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+        {editingEntry?.sourceScheduleId && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
             <span>
-              Tanggal yang dipilih jatuh pada hari <strong>{dateInfo.dayName}</strong>. Gunakan tombol cepat Sabtu/Minggu di atas bila ingin menyesuaikan ke akhir pekan, atau pastikan kategori hari sudah sesuai.
+              Entri ini terhubung otomatis dengan <strong>Jadwal Lembur W#{editingEntry.weekNumber}/{editingEntry.year}</strong>. Perubahan atau penghapusan akan langsung menyinkronkan jadwal lembur di tab Jadwal.
             </span>
           </div>
         )}

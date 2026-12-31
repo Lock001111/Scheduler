@@ -1,6 +1,51 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import type { AppLockConfig } from '../types/schedule';
+
+const LOCK_THROTTLE_KEY = 'shift_teknisi_lock_throttle_v1';
+
+interface LockThrottleState {
+  fails: number;
+  until: number;
+}
+
+function readLockThrottle(): LockThrottleState {
+  try {
+    const raw = sessionStorage.getItem(LOCK_THROTTLE_KEY);
+    if (!raw) return { fails: 0, until: 0 };
+    const parsed = JSON.parse(raw) as Partial<LockThrottleState>;
+    return {
+      fails: typeof parsed.fails === 'number' && Number.isFinite(parsed.fails) ? parsed.fails : 0,
+      until: typeof parsed.until === 'number' && Number.isFinite(parsed.until) ? parsed.until : 0,
+    };
+  } catch {
+    return { fails: 0, until: 0 };
+  }
+}
+
+function writeLockThrottle(next: LockThrottleState): void {
+  try {
+    sessionStorage.setItem(LOCK_THROTTLE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore sessionStorage errors
+  }
+}
+
+function clearLockThrottle(): void {
+  try {
+    sessionStorage.removeItem(LOCK_THROTTLE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function getCooldownSecondsForFails(fails: number): number {
+  if (fails < 3) return 0;
+  if (fails === 3) return 5;
+  if (fails === 4) return 15;
+  if (fails === 5) return 30;
+  return 60;
+}
 
 interface AppLockScreenProps {
   lockMeta: AppLockConfig | null;
@@ -21,9 +66,43 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
   const [newPin, setNewPin] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [throttle, setThrottle] = useState<LockThrottleState>(() => readLockThrottle());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const cooldownSec = Math.max(0, Math.ceil((throttle.until - nowMs) / 1000));
+
+  useEffect(() => {
+    if (throttle.until <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [throttle.until]);
+
+  const recordFailedAttempt = (): number => {
+    const nextFails = throttle.fails + 1;
+    const waitSec = getCooldownSecondsForFails(nextFails);
+    const nextState: LockThrottleState = {
+      fails: nextFails,
+      until: waitSec > 0 ? Date.now() + waitSec * 1000 : 0,
+    };
+    writeLockThrottle(nextState);
+    setThrottle(nextState);
+    setNowMs(Date.now());
+    return waitSec;
+  };
+
+  const resetThrottle = () => {
+    clearLockThrottle();
+    setThrottle({ fails: 0, until: 0 });
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (cooldownSec > 0) {
+      setError(`Terlalu banyak percobaan gagal. Coba lagi dalam ${cooldownSec} detik.`);
+      return;
+    }
     if (!pin) {
       setError('Masukkan sandi admin.');
       return;
@@ -32,13 +111,24 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
     setError('');
     const ok = await onUnlockWithPin(pin);
     setBusy(false);
-    if (!ok) {
-      setError('Sandi salah atau tidak cocok dengan kunci enkripsi.');
+    if (ok) {
+      resetThrottle();
+    } else {
+      const waitSec = recordFailedAttempt();
+      setError(
+        waitSec > 0
+          ? `Sandi salah. Tunggu ${waitSec} detik sebelum mencoba kembali.`
+          : 'Sandi salah atau tidak cocok dengan kunci enkripsi.'
+      );
     }
   };
 
   const handleRecover = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (cooldownSec > 0) {
+      setError(`Terlalu banyak percobaan gagal. Coba lagi dalam ${cooldownSec} detik.`);
+      return;
+    }
     if (!recoveryInput.trim()) {
       setError('Masukkan jawaban keamanan atau kode darurat.');
       return;
@@ -51,8 +141,15 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
     setError('');
     const ok = await onRecoverWithAnswerOrKey(recoveryInput.trim(), newPin);
     setBusy(false);
-    if (!ok) {
-      setError('Jawaban keamanan atau kode darurat tidak valid.');
+    if (ok) {
+      resetThrottle();
+    } else {
+      const waitSec = recordFailedAttempt();
+      setError(
+        waitSec > 0
+          ? `Jawaban keamanan atau kode darurat tidak valid. Tunggu ${waitSec} detik sebelum mencoba kembali.`
+          : 'Jawaban keamanan atau kode darurat tidak valid.'
+      );
     }
   };
 
@@ -108,11 +205,15 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || cooldownSec > 0}
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-800 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-900 disabled:opacity-50 w-full sm:w-auto"
               >
                 <ShieldCheck className="h-4 w-4" />
-                {busy ? 'Membuka...' : 'Buka & Dekripsi'}
+                {busy
+                  ? 'Membuka...'
+                  : cooldownSec > 0
+                    ? `Tunggu (${cooldownSec}d)`
+                    : 'Buka & Dekripsi'}
               </button>
             </div>
           </form>
@@ -160,11 +261,15 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || cooldownSec > 0}
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50 w-full sm:w-auto"
               >
                 <KeyRound className="h-4 w-4" />
-                {busy ? 'Memulihkan...' : 'Pulihkan & Setel Ulang'}
+                {busy
+                  ? 'Memulihkan...'
+                  : cooldownSec > 0
+                    ? `Tunggu (${cooldownSec}d)`
+                    : 'Pulihkan & Setel Ulang'}
               </button>
             </div>
           </form>

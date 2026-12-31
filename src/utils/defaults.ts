@@ -8,8 +8,10 @@ import type {
   OutputPeriodPosition,
   OutputPeriodWeight,
   OutputTableStyleConfig,
+  OvertimeDayType,
   OvertimeLogEntry,
   PriorityTier,
+  ScheduleOvertimePlan,
   ScheduleRecord,
   ShiftDefinition,
   SwapLogEntry,
@@ -17,7 +19,7 @@ import type {
   TechLevelDefinition,
   Technician,
 } from '../types/schedule';
-import { computeSpanDatesForWeek, getActualWeekInfo, getISOWeekInfoFromDate, stepWeekPair } from './dates';
+import { computeSpanDatesForWeek, getActualWeekInfo, getISOWeekInfoFromDate, getLocalDateStr, stepWeekPair } from './dates';
 import { buildScheduleRecord } from './scheduler';
 
 export const DEFAULT_TECH_LEVELS: TechLevelDefinition[] = [
@@ -611,8 +613,24 @@ export function createDefaultState(): AppState {
   return state;
 }
 
+function sanitizeJsonNode(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeJsonNode(item));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    Object.entries(value as Record<string, unknown>).forEach(([k, v]) => {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+      out[k] = sanitizeJsonNode(v);
+    });
+    return out;
+  }
+  return value;
+}
+
 export function normalizeStateData(raw: unknown): AppState {
-  const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const sanitized = sanitizeJsonNode(raw);
+  const p = (sanitized && typeof sanitized === 'object' ? sanitized : {}) as Record<string, unknown>;
   const def = createDefaultState();
 
   const buildingSettings = (p.buildingSettings && typeof p.buildingSettings === 'object'
@@ -620,31 +638,31 @@ export function normalizeStateData(raw: unknown): AppState {
     : {}) as AppState['buildingSettings'];
 
   const departments = (Array.isArray(p.departments) ? p.departments : def.departments).map((d) => {
-    const dept = d as Partial<Department>;
+    const rawDept = (d && typeof d === 'object' ? d : {}) as Partial<Department> & { useCustomMinMax?: boolean };
     const tier: PriorityTier =
-      dept.priorityTier === 'critical' || dept.priorityTier === 'priority' || dept.priorityTier === 'normal'
-        ? dept.priorityTier
+      rawDept.priorityTier === 'critical' || rawDept.priorityTier === 'priority' || rawDept.priorityTier === 'normal'
+        ? rawDept.priorityTier
         : 'normal';
-    const bName = dept.building || 'Gedung A';
+    const bName = rawDept.building || 'Gedung A';
     if (!buildingSettings[bName]) {
       buildingSettings[bName] = { isActive: true, mergeSchedule: false, minTech: 1, maxTech: null, priorityTier: tier };
     }
     return {
-      id: dept.id || `dept-${Math.random().toString(36).slice(2, 7)}`,
+      id: rawDept.id || `dept-${Math.random().toString(36).slice(2, 7)}`,
       building: bName,
-      name: dept.name || 'Bagian Produksi',
-      desc: dept.desc || '',
-      order: typeof dept.order === 'number' ? dept.order : 99,
-      isActive: typeof dept.isActive === 'boolean' ? dept.isActive : true,
-      isFixedNoRotation: Boolean(dept.isFixedNoRotation),
+      name: rawDept.name || 'Bagian Produksi',
+      desc: rawDept.desc || '',
+      order: typeof rawDept.order === 'number' ? rawDept.order : 99,
+      isActive: typeof rawDept.isActive === 'boolean' ? rawDept.isActive : true,
+      isFixedNoRotation: Boolean(rawDept.isFixedNoRotation),
       priorityTier: tier,
-      useCustomMinMax: Boolean(dept.useCustomMinMax),
-      minTech: dept.minTech === undefined ? null : dept.minTech,
-      maxTech: dept.maxTech === undefined ? null : dept.maxTech,
+      useCustomMinMax: false,
+      minTech: null,
+      maxTech: null,
       isIndependentTech:
-        typeof dept.isIndependentTech === 'boolean'
-          ? dept.isIndependentTech
-          : Boolean(dept.useCustomMinMax && tier === 'critical'),
+        typeof rawDept.isIndependentTech === 'boolean'
+          ? rawDept.isIndependentTech
+          : Boolean(rawDept.useCustomMinMax && tier === 'critical'),
     };
   });
 
@@ -754,6 +772,57 @@ export function normalizeStateData(raw: unknown): AppState {
       ...(rec.canonicalRotation && typeof rec.canonicalRotation === 'object'
         ? { canonicalRotation: rec.canonicalRotation }
         : {}),
+      ...(Array.isArray(rec.overtimes) && rec.overtimes.length > 0
+        ? {
+            overtimes: rec.overtimes
+              .filter((op): op is ScheduleOvertimePlan => Boolean(op && typeof op === 'object'))
+              .map((op) => {
+                const validDays: OvertimeDayType[] = [
+                  'Senin',
+                  'Selasa',
+                  'Rabu',
+                  'Kamis',
+                  'Jumat',
+                  'Sabtu',
+                  'Minggu',
+                ];
+                const dayType: OvertimeDayType = validDays.includes(op.dayType) ? op.dayType : 'Sabtu';
+                return {
+                  id: String(op.id || `otp-${Math.random().toString(36).slice(2, 7)}`),
+                  dayType,
+                  startDate: String(op.startDate || rec.endDate || ''),
+                  startTime: String(op.startTime || '07:00'),
+                  endDate: String(op.endDate || op.startDate || rec.endDate || ''),
+                  endTime: String(op.endTime || '17:00'),
+                  reason: String(op.reason || 'Lembur Produksi'),
+                  deptSelections: op.deptSelections && typeof op.deptSelections === 'object' ? op.deptSelections : {},
+                  ...(op.useCustomShifts ? { useCustomShifts: true } : {}),
+                  ...(Array.isArray(op.customShifts) && op.customShifts.length > 0
+                    ? { customShifts: op.customShifts }
+                    : {}),
+                  assignments: Array.isArray(op.assignments)
+                    ? op.assignments.map((oa) => ({
+                        id: String(oa.id || `ota-${Math.random().toString(36).slice(2, 7)}`),
+                        logId: String(oa.logId || `ot-${Math.random().toString(36).slice(2, 7)}`),
+                        deptId: String(oa.deptId || ''),
+                        ...(Array.isArray(oa.deptIds) ? { deptIds: oa.deptIds.map(String) } : {}),
+                        deptLabel: String(oa.deptLabel || '-'),
+                        buildingName: String(oa.buildingName || '-'),
+                        ...(oa.isMergedBuildingSlot ? { isMergedBuildingSlot: true } : {}),
+                        shiftId: String(oa.shiftId || ''),
+                        shiftLabel: String(oa.shiftLabel || '-'),
+                        startTime: String(oa.startTime || '07:00'),
+                        endTime: String(oa.endTime || '15:30'),
+                        techUid: String(oa.techUid || ''),
+                        note: String(oa.note || ''),
+                      }))
+                    : [],
+                  createdAt: String(op.createdAt || new Date().toISOString()),
+                  ...(op.updatedAt ? { updatedAt: String(op.updatedAt) } : {}),
+                };
+              }),
+          }
+        : {}),
     };
   });
 
@@ -845,9 +914,23 @@ export function normalizeStateData(raw: unknown): AppState {
       : [],
     overtimeLogs: Array.isArray(p.overtimeLogs)
       ? (p.overtimeLogs as Partial<OvertimeLogEntry>[]).map((ol, idx) => {
-          const date = String(ol.date || new Date().toISOString().slice(0, 10));
+          const date = String(ol.date || getLocalDateStr());
           const info = getISOWeekInfoFromDate(date);
-          const dayType = ol.dayType === 'Minggu' ? 'Minggu' : ol.dayType === 'Sabtu' ? 'Sabtu' : info.dayOfWeek === 0 ? 'Minggu' : 'Sabtu';
+          const validDays: OvertimeDayType[] = [
+            'Senin',
+            'Selasa',
+            'Rabu',
+            'Kamis',
+            'Jumat',
+            'Sabtu',
+            'Minggu',
+          ];
+          const dayType: OvertimeDayType =
+            ol.dayType && validDays.includes(ol.dayType)
+              ? ol.dayType
+              : validDays.includes(info.dayName as OvertimeDayType)
+                ? (info.dayName as OvertimeDayType)
+                : 'Sabtu';
           const status =
             ol.status === 'Selesai' || ol.status === 'Dibatalkan' ? ol.status : ('Terjadwal' as const);
           return {
@@ -867,6 +950,11 @@ export function normalizeStateData(raw: unknown): AppState {
             status,
             createdAt: String(ol.createdAt || new Date().toISOString()),
             ...(ol.updatedAt ? { updatedAt: String(ol.updatedAt) } : {}),
+            ...(ol.sourceScheduleId ? { sourceScheduleId: String(ol.sourceScheduleId) } : {}),
+            ...(ol.sourceOvertimePlanId ? { sourceOvertimePlanId: String(ol.sourceOvertimePlanId) } : {}),
+            ...(ol.sourceOvertimeAssignmentId
+              ? { sourceOvertimeAssignmentId: String(ol.sourceOvertimeAssignmentId) }
+              : {}),
           };
         })
       : [],

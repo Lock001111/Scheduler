@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -52,14 +52,39 @@ import {
   normalizeOutputStyleConfig,
   normalizeStateData,
 } from '../utils/defaults';
-import { formatDateID } from '../utils/dates';
-import { exportActivityLogsToExcel } from '../utils/exportUtils';
+import { formatDateID, getLocalDateStr } from '../utils/dates';
+import { exportActivityLogsToExcel, triggerBlobDownload } from '../utils/exportUtils';
 import { getInternalBackups, saveInternalBackups } from '../utils/storage';
+import { GeneralNoteBlock } from './GeneralNoteBlock';
 import { Modal } from './Modal';
 import { OutputHeaderBanner } from './OutputHeaderBanner';
 import { OutputTable } from './OutputTable';
 import { PaginationBar, type PageSizeOption } from './PaginationBar';
 import { WeekNavigator } from './WeekNavigator';
+
+const MAX_JSON_BACKUP_BYTES = 15 * 1024 * 1024;
+
+function buildSettingsSyncSignature(s: AppState): string {
+  return JSON.stringify({
+    defaultOutputMode: s.defaultOutputMode,
+    outputStyleConfig: normalizeOutputStyleConfig(s.outputStyleConfig),
+    appLock: {
+      enabled: s.appLock.enabled,
+      idleMinutes: s.appLock.idleMinutes,
+      lockOnLeave: s.appLock.lockOnLeave,
+      recoveryQuestion: s.appLock.recoveryQuestion,
+    },
+    backupConfig: {
+      enabled: s.backupConfig.enabled,
+      intervalMinutes: s.backupConfig.intervalMinutes,
+      maxInternalSnapshots: s.backupConfig.maxInternalSnapshots,
+      filePrefix: s.backupConfig.filePrefix,
+      overwriteSingle: s.backupConfig.overwriteSingle,
+      autoDownloadFallback: s.backupConfig.autoDownloadFallback,
+      encryptBackups: s.backupConfig.encryptBackups,
+    },
+  });
+}
 
 interface SettingsTabProps {
   state: AppState;
@@ -67,7 +92,11 @@ interface SettingsTabProps {
   dashboardYear: number;
   activeDek: CryptoKey | null;
   dirHandle: FileSystemDirectoryHandle | null;
-  onSaveState: (next: AppState, nextDek?: CryptoKey | null) => Promise<void>;
+  onSaveState: (
+    next: AppState,
+    nextDek?: CryptoKey | null,
+    opts?: { syncDashboard?: boolean }
+  ) => Promise<void>;
   onLockNow: () => void;
   onPickBackupDir: () => Promise<void>;
   onVerifyBackupDir: () => Promise<void>;
@@ -139,7 +168,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [logPageSize, setLogPageSize] = useState<PageSizeOption>(10);
   const [clearLogsConfirmOpen, setClearLogsConfirmOpen] = useState(false);
 
+  const lastSyncedSigRef = useRef<string>(buildSettingsSyncSignature(state));
+
   useEffect(() => {
+    const nextSig = buildSettingsSyncSignature(state);
+    if (nextSig === lastSyncedSigRef.current) return;
+    lastSyncedSigRef.current = nextSig;
     setDefOut(state.defaultOutputMode);
     setDraftStyle(normalizeOutputStyleConfig(state.outputStyleConfig));
     setIdleMin(state.appLock.idleMinutes);
@@ -356,11 +390,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const downloadJsonObject = (obj: unknown, filename: string) => {
     const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    triggerBlobDownload(blob, filename);
   };
 
   const handleDownloadBackupClick = () => {
@@ -369,7 +399,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setEncDownloadModal(true);
       return;
     }
-    const d = new Date().toISOString().slice(0, 10);
+    const d = getLocalDateStr();
     const fn = `${bkPrefix || 'JadwalTeknisi_Backup'}_${d}.json`;
     downloadJsonObject(state, fn);
     void onSaveState(
@@ -385,7 +415,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       return;
     }
     const envelope = await encryptBackupPayload(state, encDownloadPass);
-    const d = new Date().toISOString().slice(0, 10);
+    const d = getLocalDateStr();
     const fn = `${bkPrefix || 'JadwalTeknisi_Backup'}_${d}.enc.json`;
     downloadJsonObject(envelope, fn);
     setEncDownloadModal(false);
@@ -400,21 +430,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     const normalized = normalizeStateData(rawPayload);
     // Preserve current device lock configuration unless restored file had none
     const preservedLock = state.appLock.enabled ? state.appLock : normalized.appLock;
-    await onSaveState(
-      appendActivityLog(
-        { ...normalized, appLock: preservedLock },
-        'backup',
-        'Restore Data dari File Backup',
-        `Memulihkan ${normalized.history.length} minggu, ${normalized.technicians.length} teknisi.`
-      ),
-      activeDek
+    const nextState = appendActivityLog(
+      { ...normalized, appLock: preservedLock },
+      'backup',
+      'Restore Data dari File Backup',
+      `Memulihkan ${normalized.history.length} minggu, ${normalized.technicians.length} teknisi.`
     );
+    await onSaveState(nextState, activeDek, { syncDashboard: true });
     onNotify('Data berhasil dipulihkan dari file backup.', 'success');
   };
 
   const handleRestoreFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_JSON_BACKUP_BYTES) {
+      onNotify('Ukuran file backup melebihi batas aman (maks. 15 MB).', 'error');
+      e.target.value = '';
+      return;
+    }
     try {
       const txt = await file.text();
       const parsed = JSON.parse(txt);
@@ -449,16 +482,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const handleRestoreSnapshot = async (snap: InternalBackupSnapshot) => {
     const normalized = normalizeStateData(snap.payload);
-    await onSaveState(
-      appendActivityLog(
-        { ...normalized, appLock: state.appLock },
-        'backup',
-        'Pulihkan Snapshot Internal',
-        `Snapshot ${snap.type} (${new Date(snap.timestamp).toLocaleString('id-ID')})`
-      ),
-      activeDek
+    const nextState = appendActivityLog(
+      { ...normalized, appLock: state.appLock },
+      'backup',
+      'Pulihkan Snapshot Internal',
+      `Snapshot ${snap.type} (${new Date(snap.timestamp).toLocaleString('id-ID')})`
     );
-    onNotify(`Snapshot ${formatDateID(snap.timestamp.slice(0, 10))} berhasil dipulihkan.`, 'success');
+    await onSaveState(nextState, activeDek, { syncDashboard: true });
+    onNotify(`Snapshot ${formatDateID(getLocalDateStr(new Date(snap.timestamp)))} berhasil dipulihkan.`, 'success');
   };
 
   const handleDeleteSnapshot = async (id: string) => {
@@ -486,7 +517,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         'Reset Data Awal Pabrik',
         'Seluruh data dikembalikan ke konfigurasi standar awal.'
       ),
-      activeDek
+      activeDek,
+      { syncDashboard: true }
     );
     setResetConfirmOpen(false);
     onNotify('Data dikembalikan ke konfigurasi standar (10 Teknisi, 3 Gedung + 1 Leader).', 'success');
@@ -1088,6 +1120,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </label>
           </div>
 
+          {bkEncrypt && !state.appLock.enabled && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              <strong>Catatan Enkripsi Backup:</strong> Kunci Aplikasi belum diaktifkan, sehingga auto-backup folder dan snapshot internal tersimpan sebagai JSON standar. Unduhan manual tetap menghasilkan file <span className="font-mono-data font-semibold">.enc.json</span> terenkripsi dengan kata sandi tersendiri.
+            </div>
+          )}
+
           <div className="flex justify-end pt-1">
             <button
               type="button"
@@ -1292,7 +1330,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 <button
                   type="button"
                   disabled={filteredLogs.length === 0}
-                  onClick={() => void exportActivityLogsToExcel(filteredLogs)}
+                  onClick={async () => {
+                    try {
+                      await exportActivityLogsToExcel(filteredLogs);
+                      onNotify('Log aktivitas berhasil diekspor ke Excel (.xlsx).', 'success');
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message : 'Gagal membuat file Excel.';
+                      onNotify(`Gagal mengekspor log aktivitas: ${msg}`, 'error');
+                    }
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -1626,24 +1672,66 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
               </div>
 
-              {previewSchedule ? (
-                <div className="rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4">
-                  <OutputHeaderBanner
-                    schedule={previewSchedule}
-                    state={previewState}
-                    fallbackWeek={previewSchedule.weekNumber}
-                    fallbackYear={previewSchedule.year}
-                    titleClassName="text-sm sm:text-base font-extrabold text-slate-900"
-                    borderClassName="border-b-2 border-slate-800 pb-2.5 mb-3"
-                  />
-                  <OutputTable
-                    schedule={previewSchedule}
-                    state={previewState}
-                    outputMode={previewMode}
-                    isCompact={previewCompact}
-                  />
-                </div>
-              ) : (
+              {previewSchedule ? (() => {
+                const isFitContainer = draftStyle.tableFitMode === 'fit_container';
+                const isNoteRight = previewSchedule.generalNotePosition === 'right';
+                return (
+                  <div className="rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4 overflow-x-auto">
+                    <OutputHeaderBanner
+                      schedule={previewSchedule}
+                      state={previewState}
+                      fallbackWeek={previewSchedule.weekNumber}
+                      fallbackYear={previewSchedule.year}
+                      titleClassName="text-sm sm:text-base font-extrabold text-slate-900"
+                      borderClassName="border-b-2 border-slate-800 pb-2.5 mb-3"
+                    />
+                    <div className={isFitContainer ? 'w-fit max-w-full mx-auto' : 'w-full'}>
+                      {isNoteRight ? (
+                        <div className="flex flex-col md:flex-row items-stretch justify-center gap-3">
+                          <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+                            <OutputTable
+                              schedule={previewSchedule}
+                              state={previewState}
+                              outputMode={previewMode}
+                              isCompact={previewCompact}
+                              styleConfigOverride={draftStyle}
+                            />
+                          </div>
+                          <GeneralNoteBlock schedule={previewSchedule} position="right" />
+                        </div>
+                      ) : (
+                        <OutputTable
+                          schedule={previewSchedule}
+                          state={previewState}
+                          outputMode={previewMode}
+                          isCompact={previewCompact}
+                          styleConfigOverride={draftStyle}
+                        />
+                      )}
+
+                      {previewSchedule.swaps.length > 0 && (
+                        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                          <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+                          <ul className="list-disc pl-5 space-y-0.5">
+                            {previewSchedule.swaps.map((sw) => (
+                              <li key={sw.id}>
+                                <strong>
+                                  {sw.participants
+                                    .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                                    .join(' → ')}
+                                </strong>
+                                {sw.note ? ` — ${sw.note}` : ''}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {!isNoteRight && <GeneralNoteBlock schedule={previewSchedule} position="bottom" />}
+                    </div>
+                  </div>
+                );
+              })() : (
                 <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-500">
                   Belum ada jadwal tersimpan untuk ditampilkan pada preview. Buat atau simpan minimal 1 jadwal mingguan terlebih dahulu.
                 </div>

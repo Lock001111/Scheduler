@@ -5,6 +5,7 @@ import type {
   TechTransitionRow,
   TransitionCategory,
 } from '../types/schedule';
+import { getWeekDiff } from './dates';
 import {
   computeRestHoursBetweenShifts,
   findShiftForSchedule,
@@ -30,14 +31,17 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
 
   sortedHistory.forEach((sch, idx) => {
     const prevSch: ScheduleRecord | null = idx > 0 ? sortedHistory[idx - 1] : null;
+    const weekDiff = prevSch
+      ? getWeekDiff(prevSch.weekNumber, prevSch.year, sch.weekNumber, sch.year)
+      : 0;
     const currEff = getEffectiveAssignments(sch);
     const prevEff = prevSch ? getEffectiveAssignments(prevSch) : [];
 
     state.technicians.forEach((tech) => {
-      if (tech.isActive === false) return;
       const currAsgs = currEff.filter((a) => a.techUid === tech.uid);
       const currSpecial = (sch.specialAssignments || []).find((sa) => sa.techUid === tech.uid);
       // Do not list technicians who have no schedule and are not on leave in this week
+      // (Keep historical records even if the technician was later deactivated)
       if (!currAsgs.length && currSpecial?.kind !== 'leave') return;
 
       const prevAsgs = prevEff.filter((a) => a.techUid === tech.uid);
@@ -144,7 +148,7 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
             categoryLabel = state.rotationDirection === 'backward' ? 'Rotasi Mundur' : 'Rotasi Maju';
           }
 
-          if (isShift3Obj(prevSh) && isShift1Obj(currSh)) {
+          if (weekDiff === 1 && isShift3Obj(prevSh) && isShift1Obj(currSh)) {
             const rest = computeRestHoursBetweenShifts(prevSh.end, currSh.start);
             if (rest !== null && rest < 8) {
               shortRestHours = rest;
@@ -152,6 +156,9 @@ export function buildTechTransitionLogs(state: AppState): TechTransitionRow[] {
             }
           }
         }
+      }
+      if (prevSch && weekDiff > 1) {
+        noteParts.push(`Jeda ${weekDiff - 1} minggu tanpa arsip dari W#${prevSch.weekNumber}/${prevSch.year}`);
       }
 
       const activeLogical = currAsgs[0]?.logicalShiftGroup;

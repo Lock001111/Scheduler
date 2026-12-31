@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Calendar,
+  CalendarClock,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -26,6 +27,9 @@ import type {
   OutputDisplayOptions,
   OutputMode,
   OutputTableStyleConfig,
+  OvertimeDayType,
+  ScheduleOvertimeAssignment,
+  ScheduleOvertimePlan,
   ScheduleRecord,
   ShiftDefinition,
   SpecialAssignment,
@@ -34,7 +38,17 @@ import type {
   VacantSlotInfo,
 } from '../types/schedule';
 import { appendActivityLog } from '../utils/activityLogger';
-import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair, uid } from '../utils/dates';
+import {
+  computeSpanDatesForWeek,
+  computeSpanDurationHours,
+  formatDateID,
+  getActualWeekInfo,
+  getDateForWeekDay,
+  getDayName,
+  getWeekDiff,
+  stepWeekPair,
+  uid,
+} from '../utils/dates';
 import { normalizeOutputStyleConfig } from '../utils/defaults';
 import {
   exportElementToPng,
@@ -44,6 +58,14 @@ import {
   updateExistingYearlyExcelViaPicker,
 } from '../utils/exportUtils';
 import { buildModeDeptStructure, getGeneralNoteColumns } from '../utils/outputView';
+import {
+  WEEK_DAY_OPTIONS,
+  buildOvertimeSlotDescriptors,
+  getDefaultOvertimeWindowForDay,
+  syncScheduleOvertimesToLogs,
+  validateOvertimeWindow,
+  type OvertimeSlotDescriptor,
+} from '../utils/overtimeSync';
 import {
   applyAutoCustomShiftNotes,
   buildScheduleRecord,
@@ -59,9 +81,11 @@ import {
 import { GeneralNoteBlock } from './GeneralNoteBlock';
 import { Modal } from './Modal';
 import { OutputHeaderBanner } from './OutputHeaderBanner';
-import { OutputTable } from './OutputTable';
+import { OutputTable, type QuickSlotEditTarget } from './OutputTable';
+import { OvertimeOutputBlock } from './OvertimeOutputBlock';
 import { RotationChangeConfirmModal, type PendingConfirmedAction } from './RotationChangeConfirmModal';
 import { RotationDiagramModal } from './RotationDiagramModal';
+import { OvertimeAssignModal, OvertimeEditModal } from './ScheduleOvertimeModals';
 import { TableSizePanel } from './TableSizePanel';
 import {
   ExportPreviewModal,
@@ -71,6 +95,7 @@ import {
   SwapModal,
   VacantBackupModal,
   type ExcelExportActionConfig,
+  type PngExportScope,
 } from './ScheduleModals';
 
 export interface DashboardDraft {
@@ -165,13 +190,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [vacantDraft, setVacantDraft] = useState<ScheduleRecord | null>(null);
   const [vacantSlots, setVacantSlots] = useState<VacantSlotInfo[]>([]);
-  const [quickEditTarget, setQuickEditTarget] = useState<{
-    deptId: string;
-    shiftId: string;
-    deptLabel: string;
-    shiftLabel: string;
-  } | null>(null);
+  const [quickEditTarget, setQuickEditTarget] = useState<QuickSlotEditTarget | null>(null);
   const [exportPreviewType, setExportPreviewType] = useState<'excel' | 'image' | null>(null);
+  const [pngCaptureScope, setPngCaptureScope] = useState<PngExportScope>('both');
   const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
   const [showTableSizePanel, setShowTableSizePanel] = useState(false);
   const [draftTableStyle, setDraftTableStyle] = useState<OutputTableStyleConfig | null>(null);
@@ -179,6 +200,30 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     modal: PendingConfirmedAction;
     after?: () => void;
   } | null>(null);
+
+  // Overtime drafting & management state (separate from weekly schedule draft)
+  const [overtimeDraft, setOvertimeDraft] = useState<{
+    dayType: OvertimeDayType;
+    startDate: string;
+    startTime: string;
+    endDate: string;
+    endTime: string;
+    useCustomShifts: boolean;
+    customShifts: ShiftDefinition[];
+    deptSelections: Record<string, string[]>;
+  } | null>(null);
+  const [overtimeAssignPayload, setOvertimeAssignPayload] = useState<{
+    dayType: OvertimeDayType;
+    startDate: string;
+    startTime: string;
+    endDate: string;
+    endTime: string;
+    useCustomShifts: boolean;
+    customShifts: ShiftDefinition[];
+    slots: OvertimeSlotDescriptor[];
+  } | null>(null);
+  const [editingOvertimePlan, setEditingOvertimePlan] = useState<ScheduleOvertimePlan | null>(null);
+  const [confirmDeleteOvertimePlan, setConfirmDeleteOvertimePlan] = useState<ScheduleOvertimePlan | null>(null);
 
   const savedTableStyle = normalizeOutputStyleConfig(state.outputStyleConfig);
   const effectiveTableStyle = showTableSizePanel && draftTableStyle ? draftTableStyle : savedTableStyle;
@@ -281,6 +326,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const isNxtActual = dashboard.weekNumber === nextActual.week && dashboard.year === nextActual.year;
 
   const loadWeek = (w: number, y: number) => {
+    setOvertimeDraft(null);
+    setOvertimeAssignPayload(null);
     const ex = state.history.find((h) => h.weekNumber === w && h.year === y);
     if (ex) {
       onSelectSchedule(ex);
@@ -307,6 +354,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   };
 
   const handlePrepareNewWeek = () => {
+    setOvertimeDraft(null);
+    setOvertimeAssignPayload(null);
     let target = { week: actual.week, year: actual.year };
     while (state.history.some((h) => h.weekNumber === target.week && h.year === target.year)) {
       target = stepWeekPair(target.week, target.year, 1);
@@ -317,6 +366,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
   const handleEditCurrentWeek = () => {
     if (!existingForWeek) return;
+    setOvertimeDraft(null);
+    setOvertimeAssignPayload(null);
     onUpdateDashboard({
       isReadOnly: false,
       replaceScheduleId: existingForWeek.id,
@@ -342,20 +393,70 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     onNotify(`Mode Edit W#${existingForWeek.weekNumber}/${existingForWeek.year} dibatalkan.`, 'info');
   };
 
+  const isOvertimeMode = Boolean(overtimeDraft && existingForWeek);
+
+  const handleEnterOvertimeMode = () => {
+    if (!existingForWeek) return;
+    if (activeSchedule?.id !== existingForWeek.id) {
+      onSelectSchedule(existingForWeek);
+    }
+    const defWin = getDefaultOvertimeWindowForDay(existingForWeek.weekNumber, existingForWeek.year, 'Sabtu');
+    setOvertimeDraft({
+      dayType: 'Sabtu',
+      startDate: defWin.startDate,
+      startTime: defWin.startTime,
+      endDate: defWin.endDate,
+      endTime: defWin.endTime,
+      useCustomShifts: false,
+      customShifts: [],
+      deptSelections: {},
+    });
+    setOvertimeAssignPayload(null);
+    onNotify(
+      `Mode Input Lembur W#${existingForWeek.weekNumber}/${existingForWeek.year} aktif. Jadwal utama minggu ini tetap aman.`,
+      'info'
+    );
+  };
+
+  const handleCancelOvertimeMode = () => {
+    setOvertimeDraft(null);
+    setOvertimeAssignPayload(null);
+    onNotify('Input jadwal lembur dibatalkan.', 'info');
+  };
+
+  const handleChangeOvertimeDay = (nextDay: OvertimeDayType) => {
+    if (!overtimeDraft || !existingForWeek) return;
+    const win = getDefaultOvertimeWindowForDay(existingForWeek.weekNumber, existingForWeek.year, nextDay);
+    setOvertimeDraft({
+      ...overtimeDraft,
+      dayType: nextDay,
+      startDate: win.startDate,
+      endDate: win.endDate,
+    });
+  };
+
+  const displayedSelections = isOvertimeMode && overtimeDraft ? overtimeDraft.deptSelections : dashboard.deptSelections;
+  const displayedUseCustomShifts =
+    isOvertimeMode && overtimeDraft ? overtimeDraft.useCustomShifts : dashboard.useCustomShifts;
   const activeCustomShifts = useMemo(
-    () => (dashboard.useCustomShifts ? dashboard.customShifts || [] : []),
-    [dashboard.useCustomShifts, dashboard.customShifts]
+    () =>
+      isOvertimeMode && overtimeDraft
+        ? overtimeDraft.useCustomShifts
+          ? overtimeDraft.customShifts || []
+          : []
+        : dashboard.useCustomShifts
+          ? dashboard.customShifts || []
+          : [],
+    [isOvertimeMode, overtimeDraft, dashboard.useCustomShifts, dashboard.customShifts]
   );
 
-  const shiftPool = useMemo(
-    () => [...state.shifts, ...activeCustomShifts],
-    [state.shifts, activeCustomShifts]
-  );
+  const shiftPool = useMemo(() => [...state.shifts, ...activeCustomShifts], [state.shifts, activeCustomShifts]);
 
   const toggleMatrixCell = (deptIds: string[], shiftId: string) => {
-    if (ro) return;
+    if (ro && !isOvertimeMode) return;
+    const currentSel = isOvertimeMode && overtimeDraft ? overtimeDraft.deptSelections : dashboard.deptSelections;
     const primary = deptIds[0];
-    const nextSel = { ...dashboard.deptSelections };
+    const nextSel = { ...currentSel };
     const arr = nextSel[primary] || [];
     if (arr.includes(shiftId)) {
       deptIds.forEach((id) => {
@@ -376,7 +477,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         nextSel[id] = [...(nextSel[id] || []), shiftId];
       });
     }
-    onUpdateDashboard({ ...dashboard, deptSelections: nextSel });
+    if (isOvertimeMode && overtimeDraft) {
+      setOvertimeDraft({ ...overtimeDraft, deptSelections: nextSel });
+    } else {
+      onUpdateDashboard({ ...dashboard, deptSelections: nextSel });
+    }
   };
 
   const copyLastWeekShifts = () => {
@@ -462,7 +567,24 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   };
 
   const handleToggleUseCustomShifts = (checked: boolean) => {
-    if (ro) return;
+    if (ro && !isOvertimeMode) return;
+    if (isOvertimeMode && overtimeDraft) {
+      if (!checked) {
+        const customIds = new Set((overtimeDraft.customShifts || []).map((c) => c.id));
+        const cleanedSel: Record<string, string[]> = {};
+        Object.entries(overtimeDraft.deptSelections || {}).forEach(([deptId, ids]) => {
+          cleanedSel[deptId] = (ids || []).filter((id) => !customIds.has(id));
+        });
+        setOvertimeDraft({
+          ...overtimeDraft,
+          useCustomShifts: false,
+          deptSelections: cleanedSel,
+        });
+        return;
+      }
+      setOvertimeDraft({ ...overtimeDraft, useCustomShifts: true });
+      return;
+    }
     if (!checked) {
       const customIds = new Set((dashboard.customShifts || []).map((c) => c.id));
       const cleanedSel: Record<string, string[]> = {};
@@ -480,11 +602,42 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   };
 
   const handleSaveCustomShift = () => {
-    if (ro) return;
+    if (ro && !isOvertimeMode) return;
     const code = csCode.trim().toUpperCase();
     const name = csName.trim();
     if (!code || !name || !csStart || !csEnd) {
       onNotify('Lengkapi kode, nama, dan jam mulai/selesai shift custom.', 'error');
+      return;
+    }
+    if (isOvertimeMode && overtimeDraft) {
+      if (editingCustomShiftId) {
+        const updated = (overtimeDraft.customShifts || []).map((sh) =>
+          sh.id === editingCustomShiftId
+            ? { ...sh, code, name, shiftGroup: csGroup, start: csStart, end: csEnd, color: csColor }
+            : sh
+        );
+        setOvertimeDraft({ ...overtimeDraft, useCustomShifts: true, customShifts: updated });
+        resetCustomShiftForm();
+        onNotify(`Jam shift custom lembur "${name}" diperbarui.`, 'success');
+        return;
+      }
+      const newShift: ShiftDefinition = {
+        id: uid('ocsh'),
+        code,
+        name,
+        shiftGroup: csGroup,
+        start: csStart,
+        end: csEnd,
+        color: csColor,
+        isActive: true,
+      };
+      setOvertimeDraft({
+        ...overtimeDraft,
+        useCustomShifts: true,
+        customShifts: [...(overtimeDraft.customShifts || []), newShift],
+      });
+      resetCustomShiftForm();
+      onNotify(`Jam shift custom lembur "${name}" ditambahkan.`, 'success');
       return;
     }
     if (editingCustomShiftId) {
@@ -529,7 +682,22 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   };
 
   const handleDeleteCustomShift = (shiftId: string) => {
-    if (ro) return;
+    if (ro && !isOvertimeMode) return;
+    if (isOvertimeMode && overtimeDraft) {
+      const nextCustom = (overtimeDraft.customShifts || []).filter((s) => s.id !== shiftId);
+      const cleanedSel: Record<string, string[]> = {};
+      Object.entries(overtimeDraft.deptSelections || {}).forEach(([deptId, ids]) => {
+        cleanedSel[deptId] = (ids || []).filter((id) => id !== shiftId);
+      });
+      if (editingCustomShiftId === shiftId) resetCustomShiftForm();
+      setOvertimeDraft({
+        ...overtimeDraft,
+        customShifts: nextCustom,
+        deptSelections: cleanedSel,
+      });
+      onNotify('Jam shift custom lembur dihapus.', 'info');
+      return;
+    }
     const nextCustom = (dashboard.customShifts || []).filter((s) => s.id !== shiftId);
     const cleanedSel: Record<string, string[]> = {};
     Object.entries(dashboard.deptSelections || {}).forEach(([deptId, ids]) => {
@@ -665,14 +833,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const existingRecord = existsIdx !== -1 ? state.history[existsIdx] : undefined;
     const prevAutoKeys = existingRecord?.autoCustomShiftNoteKeys || rawRec.autoCustomShiftNoteKeys;
 
-    let rec = rawRec;
+    let rec = existingRecord?.overtimes && !rawRec.overtimes
+      ? { ...rawRec, overtimes: existingRecord.overtimes }
+      : rawRec;
     let autoNoteAddedCount = 0;
     if (outputMode === 'matrix') {
-      const autoRes = applyAutoCustomShiftNotes(rawRec, prevAutoKeys);
+      const autoRes = applyAutoCustomShiftNotes(rec, prevAutoKeys);
       rec = autoRes.schedule;
       autoNoteAddedCount = autoRes.addedCount;
     } else if (prevAutoKeys?.length) {
-      rec = { ...rawRec, autoCustomShiftNoteKeys: [...prevAutoKeys] };
+      rec = { ...rec, autoCustomShiftNoteKeys: [...prevAutoKeys] };
     }
 
     const nextHistory =
@@ -681,11 +851,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     rec.specialAssignments.forEach((sa) => {
       nextSpecialLogs = upsertSpecialLog(sa, nextSpecialLogs);
     });
+    const nextOvertimeLogs = rec.overtimes?.length
+      ? syncScheduleOvertimesToLogs(rec, state.overtimeLogs || [])
+      : state.overtimeLogs || [];
     const nextState = appendActivityLog(
       {
         ...state,
         history: nextHistory,
         specialLogs: nextSpecialLogs,
+        overtimeLogs: nextOvertimeLogs,
         activeScheduleId: rec.id,
       },
       'jadwal',
@@ -747,10 +921,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       generalNote: dashboard.replaceScheduleId && prevRecord ? prevRecord.generalNote : '',
       generalNoteColumns:
         dashboard.replaceScheduleId && prevRecord ? prevRecord.generalNoteColumns : undefined,
+      generalNotePosition:
+        dashboard.replaceScheduleId && prevRecord ? prevRecord.generalNotePosition : undefined,
       manualNotes: dashboard.replaceScheduleId && prevRecord ? prevRecord.manualNotes : {},
       autoCustomShiftNoteKeys:
         dashboard.replaceScheduleId && prevRecord ? prevRecord.autoCustomShiftNoteKeys : undefined,
     });
+    if (dashboard.replaceScheduleId && prevRecord?.overtimes) {
+      draft.overtimes = prevRecord.overtimes;
+    }
 
     const emptySlots = findVacantMinSlots(draft, state);
     if (emptySlots.length > 0) {
@@ -759,6 +938,160 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       return;
     }
     finalizeScheduleSave(draft);
+  };
+
+  const handleGenerateOvertime = () => {
+    if (!overtimeDraft || !existingForWeek) return;
+    const winCheck = validateOvertimeWindow(
+      overtimeDraft.startDate,
+      overtimeDraft.startTime,
+      overtimeDraft.endDate,
+      overtimeDraft.endTime
+    );
+    if (!winCheck.ok) {
+      onNotify(winCheck.error || 'Rentang waktu lembur tidak valid.', 'error');
+      return;
+    }
+
+    const pool = [
+      ...activeShifts,
+      ...(overtimeDraft.useCustomShifts ? overtimeDraft.customShifts || [] : []),
+    ];
+    const validIds = new Set(pool.map((s) => s.id));
+    const cleanedSel: Record<string, string[]> = {};
+    Object.entries(overtimeDraft.deptSelections || {}).forEach(([deptId, ids]) => {
+      cleanedSel[deptId] = (ids || []).filter((id) => validIds.has(id));
+    });
+
+    const slots = buildOvertimeSlotDescriptors(cleanedSel, pool, state);
+    if (slots.length === 0) {
+      onNotify('Centang minimal 1 jam kerja pada tabel untuk dijadwalkan lembur.', 'error');
+      return;
+    }
+
+    setOvertimeAssignPayload({
+      dayType: overtimeDraft.dayType,
+      startDate: overtimeDraft.startDate,
+      startTime: overtimeDraft.startTime,
+      endDate: overtimeDraft.endDate,
+      endTime: overtimeDraft.endTime,
+      useCustomShifts: overtimeDraft.useCustomShifts,
+      customShifts: overtimeDraft.useCustomShifts ? overtimeDraft.customShifts || [] : [],
+      slots,
+    });
+  };
+
+  const handleConfirmOvertimeAssignments = (payload: {
+    reason: string;
+    assignments: ScheduleOvertimeAssignment[];
+  }) => {
+    if (!overtimeAssignPayload || !existingForWeek) return;
+    const nowIso = new Date().toISOString();
+
+    const rebuiltSel: Record<string, string[]> = {};
+    payload.assignments.forEach((a) => {
+      const targetIds = a.deptIds && a.deptIds.length > 0 ? a.deptIds : a.deptId ? [a.deptId] : [];
+      targetIds.forEach((did) => {
+        if (!a.shiftId) return;
+        const arr = rebuiltSel[did] || [];
+        if (!arr.includes(a.shiftId)) arr.push(a.shiftId);
+        rebuiltSel[did] = arr;
+      });
+    });
+
+    const newPlan: ScheduleOvertimePlan = {
+      id: uid('otplan'),
+      dayType: overtimeAssignPayload.dayType,
+      startDate: overtimeAssignPayload.startDate,
+      startTime: overtimeAssignPayload.startTime,
+      endDate: overtimeAssignPayload.endDate,
+      endTime: overtimeAssignPayload.endTime,
+      reason: payload.reason,
+      useCustomShifts: overtimeAssignPayload.useCustomShifts,
+      customShifts: overtimeAssignPayload.customShifts,
+      deptSelections: rebuiltSel,
+      assignments: payload.assignments,
+      createdAt: nowIso,
+    };
+
+    const targetSch = state.history.find((h) => h.id === existingForWeek.id) || existingForWeek;
+    const updatedSch: ScheduleRecord = {
+      ...targetSch,
+      overtimes: [...(targetSch.overtimes || []), newPlan],
+    };
+
+    const nextHistory = state.history.map((h) => (h.id === updatedSch.id ? updatedSch : h));
+    const nextOvertimeLogs = syncScheduleOvertimesToLogs(updatedSch, state.overtimeLogs || []);
+
+    onSaveState(
+      appendActivityLog(
+        {
+          ...state,
+          history: nextHistory,
+          overtimeLogs: nextOvertimeLogs,
+          activeScheduleId: updatedSch.id,
+        },
+        'lembur',
+        'Tambah Jadwal Lembur Mingguan',
+        `W#${updatedSch.weekNumber}/${updatedSch.year} · ${newPlan.dayType} (${formatDateID(newPlan.startDate)}, ${newPlan.assignments.length} penugasan teknisi)`
+      )
+    );
+
+    setOvertimeAssignPayload(null);
+    setOvertimeDraft(null);
+    onNotify(
+      `Jadwal lembur ${newPlan.dayType} (${newPlan.assignments.length} teknisi) disimpan & disinkronkan ke Log Lembur.`,
+      'success'
+    );
+  };
+
+  const handleSaveEditedOvertimePlan = (updatedPlan: ScheduleOvertimePlan) => {
+    if (!activeSchedule) return;
+    const updatedSch: ScheduleRecord = {
+      ...activeSchedule,
+      overtimes: (activeSchedule.overtimes || []).map((p) => (p.id === updatedPlan.id ? updatedPlan : p)),
+    };
+    const nextHistory = state.history.map((h) => (h.id === updatedSch.id ? updatedSch : h));
+    const nextOvertimeLogs = syncScheduleOvertimesToLogs(updatedSch, state.overtimeLogs || []);
+    onSaveState(
+      appendActivityLog(
+        {
+          ...state,
+          history: nextHistory,
+          overtimeLogs: nextOvertimeLogs,
+        },
+        'lembur',
+        'Edit Jadwal Lembur Mingguan',
+        `Memperbarui lembur ${updatedPlan.dayType} (${formatDateID(updatedPlan.startDate)}) pada W#${updatedSch.weekNumber}/${updatedSch.year}.`
+      )
+    );
+    setEditingOvertimePlan(null);
+    onNotify(`Jadwal lembur ${updatedPlan.dayType} diperbarui & log lembur tersinkron.`, 'success');
+  };
+
+  const handleConfirmDeleteOvertimePlan = () => {
+    if (!activeSchedule || !confirmDeleteOvertimePlan) return;
+    const target = confirmDeleteOvertimePlan;
+    const updatedSch: ScheduleRecord = {
+      ...activeSchedule,
+      overtimes: (activeSchedule.overtimes || []).filter((p) => p.id !== target.id),
+    };
+    const nextHistory = state.history.map((h) => (h.id === updatedSch.id ? updatedSch : h));
+    const nextOvertimeLogs = syncScheduleOvertimesToLogs(updatedSch, state.overtimeLogs || []);
+    onSaveState(
+      appendActivityLog(
+        {
+          ...state,
+          history: nextHistory,
+          overtimeLogs: nextOvertimeLogs,
+        },
+        'lembur',
+        'Hapus Jadwal Lembur Mingguan',
+        `Menghapus lembur ${target.dayType} (${formatDateID(target.startDate)}) dari W#${updatedSch.weekNumber}/${updatedSch.year}.`
+      )
+    );
+    setConfirmDeleteOvertimePlan(null);
+    onNotify(`Jadwal lembur ${target.dayType} & log terkait dihapus.`, 'info');
   };
 
   const handleConfirmVacantBackups = (choices: { techUid: string; mode: 'backup' | 'move' }[]) => {
@@ -887,7 +1220,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     generalNote: string,
     manualNotes: Record<string, string>,
     generalNoteColumns?: string[],
-    generalNotePosition?: GeneralNotePosition
+    generalNotePosition?: GeneralNotePosition,
+    overtimeNotes?: Record<string, string>
   ) => {
     if (!activeSchedule) return;
     const {
@@ -895,20 +1229,35 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       generalNotePosition: _oldPos,
       ...restSch
     } = activeSchedule;
+    const updatedOvertimes = overtimeNotes && activeSchedule.overtimes?.length
+      ? activeSchedule.overtimes.map((plan) => ({
+          ...plan,
+          assignments: plan.assignments.map((asg) =>
+            Object.prototype.hasOwnProperty.call(overtimeNotes, asg.id)
+              ? { ...asg, note: overtimeNotes[asg.id] }
+              : asg
+          ),
+        }))
+      : activeSchedule.overtimes;
     const updatedSch: ScheduleRecord = {
       ...restSch,
       generalNote,
       manualNotes,
+      ...(updatedOvertimes ? { overtimes: updatedOvertimes } : {}),
       ...(Array.isArray(generalNoteColumns) && generalNoteColumns.length > 1
         ? { generalNoteColumns }
         : {}),
       ...(generalNotePosition === 'right' ? { generalNotePosition: 'right' } : {}),
     };
+    const nextOvertimeLogs = updatedSch.overtimes?.length
+      ? syncScheduleOvertimesToLogs(updatedSch, state.overtimeLogs || [])
+      : state.overtimeLogs || [];
     onSaveState(
       appendActivityLog(
         {
           ...state,
           history: state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h)),
+          overtimeLogs: nextOvertimeLogs,
         },
         'jadwal',
         'Simpan Keterangan Manual',
@@ -935,8 +1284,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   // Matrix input helpers
   const bGroups = getBuildingGroups(state, true);
   const activeShifts = state.shifts.filter((s) => s.isActive !== false);
-  const effectiveActiveShifts = dashboard.useCustomShifts
-    ? [...activeShifts, ...(dashboard.customShifts || []).filter((s) => s.isActive !== false)]
+  const effectiveActiveShifts = displayedUseCustomShifts
+    ? [
+        ...activeShifts,
+        ...activeCustomShifts.filter((s) => s.isActive !== false),
+      ]
     : activeShifts;
   const matrixCols: { type: 'merged' | 'single'; building: string; deptIds: string[]; label: string; isCritical: boolean }[] = [];
   bGroups.forEach((g) => {
@@ -979,17 +1331,37 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            {ro && existingForWeek && (
+            {ro && existingForWeek && !isOvertimeMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleEditCurrentWeek}
+                  className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 sm:px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit Jadwal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleEnterOvertimeMode}
+                  className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-3 sm:px-3.5 py-2 text-xs font-semibold text-orange-950 hover:bg-orange-100 whitespace-nowrap shrink-0"
+                >
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  Input Lembur
+                </button>
+              </>
+            )}
+            {isOvertimeMode && (
               <button
                 type="button"
-                onClick={handleEditCurrentWeek}
-                className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 sm:px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+                onClick={handleCancelOvertimeMode}
+                className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
               >
-                <Pencil className="h-3.5 w-3.5" />
-                Edit Jadwal
+                <X className="h-3.5 w-3.5" />
+                Batal Lembur
               </button>
             )}
-            {!ro && dashboard.replaceScheduleId && existingForWeek && (
+            {!ro && dashboard.replaceScheduleId && existingForWeek && !isOvertimeMode && (
               <button
                 type="button"
                 onClick={handleCancelEdit}
@@ -999,21 +1371,31 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 Batal Edit
               </button>
             )}
-            <button
-              type="button"
-              onClick={handlePrepareNewWeek}
-              className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Siapkan Minggu Baru
-            </button>
+            {!isOvertimeMode && (
+              <button
+                type="button"
+                onClick={handlePrepareNewWeek}
+                className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Siapkan Minggu Baru
+              </button>
+            )}
           </div>
         </div>
 
-        {ro && existingForWeek && (
-          <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
-            <strong>Mode Read-Only:</strong> Jadwal minggu ini sudah tersimpan. Klik <strong>Edit Jadwal</strong> untuk mengubah minggu ini, atau <strong>Siapkan Minggu Baru</strong> untuk menambah jadwal minggu baru.
+        {isOvertimeMode && overtimeDraft && existingForWeek ? (
+          <div className="mb-4 rounded-lg border border-orange-300 bg-orange-50 px-4 py-2.5 text-xs text-orange-950">
+            <strong>Mode Input Lembur Teknisi (W#{existingForWeek.weekNumber}/{existingForWeek.year}):</strong>{' '}
+            Tabel jam kerja dikosongkan sementara khusus untuk memilih jadwal lembur tanpa mengubah jadwal utama mingguan. Pilih hari lembur, rentang tanggal &amp; jam (maksimal 1 hari), centang jam kerja lembur di tabel, lalu klik <strong>Generate Lembur</strong>.
           </div>
+        ) : (
+          ro &&
+          existingForWeek && (
+            <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+              <strong>Mode Read-Only:</strong> Jadwal minggu ini sudah tersimpan. Klik <strong>Edit Jadwal</strong> untuk mengubah minggu ini, <strong>Input Lembur</strong> untuk menambah lembur teknisi, atau <strong>Siapkan Minggu Baru</strong> untuk menambah jadwal minggu baru.
+            </div>
+          )
         )}
 
         {!existingForWeek && !dashboard.replaceScheduleId && (
@@ -1022,136 +1404,230 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </div>
         )}
 
-        {/* Period Control Bar */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-4">
-          <div
-            className={`rounded-lg border p-3.5 ${
-              isCurActual
-                ? 'border-emerald-300 bg-emerald-50/75'
-                : isNxtActual
-                ? 'border-sky-300 bg-sky-50/75'
-                : 'border-slate-200 bg-slate-50'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="text-[11px] font-bold text-slate-500">Tahun &amp; Week Number</span>
-              <span
-                className={`text-[11px] font-bold ${
-                  isCurActual ? 'text-emerald-800' : isNxtActual ? 'text-sky-800' : 'text-blue-900'
-                }`}
-              >
-                {isCurActual
-                  ? `Minggu Ini (W#${actual.week})`
-                  : isNxtActual
-                  ? `Minggu Depan (W#${nextActual.week})`
-                  : `Aktual: W#${actual.week}/${actual.year}`}
-              </span>
+        {/* Period Control Bar OR Overtime Day & Window Bar */}
+        {isOvertimeMode && overtimeDraft && existingForWeek ? (
+          <div className="mb-4 rounded-lg border border-orange-200 bg-orange-50/75 p-3.5 space-y-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div className="md:col-span-4">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Pilih Hari Lembur (W#{existingForWeek.weekNumber}/{existingForWeek.year})
+                </label>
+                <select
+                  value={overtimeDraft.dayType}
+                  onChange={(e) => handleChangeOvertimeDay(e.target.value as OvertimeDayType)}
+                  className="w-full rounded-lg border border-orange-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-900"
+                >
+                  {WEEK_DAY_OPTIONS.map((d) => {
+                    const dt = getDateForWeekDay(existingForWeek.weekNumber, existingForWeek.year, d);
+                    return (
+                      <option key={d} value={d}>
+                        {d} — {formatDateID(dt)}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="md:col-span-4">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Tanggal &amp; Waktu Mulai Lembur
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="date"
+                    value={overtimeDraft.startDate}
+                    onChange={(e) => setOvertimeDraft({ ...overtimeDraft, startDate: e.target.value })}
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-data"
+                  />
+                  <input
+                    type="time"
+                    value={overtimeDraft.startTime}
+                    onChange={(e) => setOvertimeDraft({ ...overtimeDraft, startTime: e.target.value })}
+                    className="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-data"
+                  />
+                </div>
+              </div>
+              <div className="md:col-span-4">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Tanggal &amp; Waktu Selesai Lembur
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="date"
+                    value={overtimeDraft.endDate}
+                    onChange={(e) => setOvertimeDraft({ ...overtimeDraft, endDate: e.target.value })}
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-data"
+                  />
+                  <input
+                    type="time"
+                    value={overtimeDraft.endTime}
+                    onChange={(e) => setOvertimeDraft({ ...overtimeDraft, endTime: e.target.value })}
+                    className="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-data"
+                  />
+                </div>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <select
-                value={dashboard.year}
-                onChange={(e) => loadWeek(dashboard.weekNumber, parseInt(e.target.value, 10) || actual.year)}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-bold font-mono-data tabular-nums"
-                aria-label="Pilih Tahun"
-              >
-                {selectableYears.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
-              <div
-                className={`inline-flex items-center rounded-lg border p-0.5 ${
-                  isCurActual
-                    ? 'border-emerald-400 bg-emerald-100/80'
+            {(() => {
+              const check = validateOvertimeWindow(
+                overtimeDraft.startDate,
+                overtimeDraft.startTime,
+                overtimeDraft.endDate,
+                overtimeDraft.endTime
+              );
+              const hrs = computeSpanDurationHours(
+                overtimeDraft.startDate,
+                overtimeDraft.startTime,
+                overtimeDraft.endDate,
+                overtimeDraft.endTime
+              );
+              return (
+                <div
+                  className={`text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                    check.ok ? 'text-orange-950' : 'text-red-700 font-semibold'
+                  }`}
+                >
+                  <span>
+                    {check.ok
+                      ? `Periode Lembur: ${getDayName(overtimeDraft.startDate)}, ${formatDateID(overtimeDraft.startDate)} (${overtimeDraft.startTime}) s/d ${getDayName(overtimeDraft.endDate)}, ${formatDateID(overtimeDraft.endDate)} (${overtimeDraft.endTime})`
+                      : check.error}
+                  </span>
+                  <span className="font-mono-data font-bold">Durasi Rentang: {hrs} jam (Maks 1 hari)</span>
+                </div>
+              );
+            })()}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-4">
+            <div
+              className={`rounded-lg border p-3.5 ${
+                isCurActual
+                  ? 'border-emerald-300 bg-emerald-50/75'
+                  : isNxtActual
+                  ? 'border-sky-300 bg-sky-50/75'
+                  : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-[11px] font-bold text-slate-500">Tahun &amp; Week Number</span>
+                <span
+                  className={`text-[11px] font-bold ${
+                    isCurActual ? 'text-emerald-800' : isNxtActual ? 'text-sky-800' : 'text-blue-900'
+                  }`}
+                >
+                  {isCurActual
+                    ? `Minggu Ini (W#${actual.week})`
                     : isNxtActual
-                    ? 'border-sky-400 bg-sky-100/80'
-                    : 'border-slate-300 bg-white'
-                }`}
-              >
+                    ? `Minggu Depan (W#${nextActual.week})`
+                    : `Aktual: W#${actual.week}/${actual.year}`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={dashboard.year}
+                  onChange={(e) => loadWeek(dashboard.weekNumber, parseInt(e.target.value, 10) || actual.year)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-bold font-mono-data tabular-nums"
+                  aria-label="Pilih Tahun"
+                >
+                  {selectableYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+                <div
+                  className={`inline-flex items-center rounded-lg border p-0.5 ${
+                    isCurActual
+                      ? 'border-emerald-400 bg-emerald-100/80'
+                      : isNxtActual
+                      ? 'border-sky-400 bg-sky-100/80'
+                      : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = stepWeekPair(dashboard.weekNumber, dashboard.year, -1);
+                      loadWeek(p.week, p.year);
+                    }}
+                    className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-white/80"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={53}
+                    value={dashboard.weekNumber}
+                    onChange={(e) => loadWeek(Math.min(53, Math.max(1, parseInt(e.target.value, 10) || 1)), dashboard.year)}
+                    className="w-12 bg-transparent text-center text-sm font-extrabold font-mono-data tabular-nums focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = stepWeekPair(dashboard.weekNumber, dashboard.year, 1);
+                      loadWeek(p.week, p.year);
+                    }}
+                    className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-white/80"
+                  >
+                    +
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    const p = stepWeekPair(dashboard.weekNumber, dashboard.year, -1);
-                    loadWeek(p.week, p.year);
-                  }}
-                  className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-white/80"
+                  onClick={() => loadWeek(actual.week, actual.year)}
+                  title="Kembali ke Minggu Ini"
+                  className="rounded-lg border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-100"
                 >
-                  −
-                </button>
-                <input
-                  type="number"
-                  min={1}
-                  max={53}
-                  value={dashboard.weekNumber}
-                  onChange={(e) => loadWeek(Math.min(53, Math.max(1, parseInt(e.target.value, 10) || 1)), dashboard.year)}
-                  className="w-12 bg-transparent text-center text-sm font-extrabold font-mono-data tabular-nums focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const p = stepWeekPair(dashboard.weekNumber, dashboard.year, 1);
-                    loadWeek(p.week, p.year);
-                  }}
-                  className="rounded-md px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-white/80"
-                >
-                  +
+                  <Calendar className="h-4 w-4" />
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => loadWeek(actual.week, actual.year)}
-                title="Kembali ke Minggu Ini"
-                className="rounded-lg border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-100"
-              >
-                <Calendar className="h-4 w-4" />
-              </button>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5 flex flex-col justify-between">
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+                <span>Tanggal &amp; Waktu Mulai</span>
+                <span className="font-mono-data text-blue-800">{displayStartTime}</span>
+              </div>
+              <div className="text-sm font-bold text-slate-900 mt-1">
+                {getDayName(displayStartDate)}, {formatDateID(displayStartDate)}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5 flex flex-col justify-between">
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+                <span>Tanggal &amp; Waktu Selesai</span>
+                <span className="font-mono-data text-amber-700">{displayEndTime}</span>
+              </div>
+              <div className="text-sm font-bold text-slate-900 mt-1">
+                {getDayName(displayEndDate)}, {formatDateID(displayEndDate)}
+              </div>
             </div>
           </div>
+        )}
 
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 flex flex-col justify-between">
-            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-              <span>Tanggal &amp; Waktu Mulai</span>
-              <span className="font-mono-data text-blue-800">{displayStartTime}</span>
-            </div>
-            <div className="text-sm font-bold text-slate-900 mt-1">
-              {getDayName(displayStartDate)}, {formatDateID(displayStartDate)}
-            </div>
+        {/* Custom Period Toggle (hidden during Overtime Input Mode) */}
+        {!isOvertimeMode && (
+          <div className="mb-3">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-blue-950 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={ro}
+                checked={dashboard.isCustomPeriod}
+                onChange={(e) =>
+                  onUpdateDashboard({
+                    ...dashboard,
+                    isCustomPeriod: e.target.checked,
+                    customStartDate: dashboard.customStartDate || span.startDate,
+                    customEndDate: dashboard.customEndDate || span.endDate,
+                  })
+                }
+                className="h-4 w-4 accent-blue-700"
+              />
+              Periode Khusus (Jadwal minggu ini tidak sesuai rentang default mingguan)
+            </label>
           </div>
+        )}
 
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 flex flex-col justify-between">
-            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-              <span>Tanggal &amp; Waktu Selesai</span>
-              <span className="font-mono-data text-amber-700">{displayEndTime}</span>
-            </div>
-            <div className="text-sm font-bold text-slate-900 mt-1">
-              {getDayName(displayEndDate)}, {formatDateID(displayEndDate)}
-            </div>
-          </div>
-        </div>
-
-        {/* Custom Period Toggle */}
-        <div className="mb-3">
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-blue-950 cursor-pointer">
-            <input
-              type="checkbox"
-              disabled={ro}
-              checked={dashboard.isCustomPeriod}
-              onChange={(e) =>
-                onUpdateDashboard({
-                  ...dashboard,
-                  isCustomPeriod: e.target.checked,
-                  customStartDate: dashboard.customStartDate || span.startDate,
-                  customEndDate: dashboard.customEndDate || span.endDate,
-                })
-              }
-              className="h-4 w-4 accent-blue-700"
-            />
-            Periode Khusus (Jadwal minggu ini tidak sesuai rentang default mingguan)
-          </label>
-        </div>
-
-        {dashboard.isCustomPeriod && (
+        {!isOvertimeMode && dashboard.isCustomPeriod && (
           <div className="mb-4 grid grid-cols-1 sm:grid-cols-5 gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">Tgl Mulai</label>
@@ -1212,40 +1688,48 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-blue-950 cursor-pointer">
             <input
               type="checkbox"
-              disabled={ro}
-              checked={dashboard.useCustomShifts}
+              disabled={ro && !isOvertimeMode}
+              checked={displayedUseCustomShifts}
               onChange={(e) => handleToggleUseCustomShifts(e.target.checked)}
               className="h-4 w-4 accent-blue-700"
             />
-            <span>Aktifkan Jam Shift Custom (Khusus Minggu Ini Saja)</span>
-            {dashboard.useCustomShifts && activeCustomShifts.length > 0 && (
+            <span>
+              {isOvertimeMode
+                ? 'Aktifkan Jam Shift Custom Lembur (Khusus Rencana Lembur Ini)'
+                : 'Aktifkan Jam Shift Custom (Khusus Minggu Ini Saja)'}
+            </span>
+            {displayedUseCustomShifts && activeCustomShifts.length > 0 && (
               <span className="font-mono-data text-[11px] font-bold text-amber-800">
                 ({activeCustomShifts.length} shift custom)
               </span>
             )}
           </label>
 
-          {dashboard.useCustomShifts && (
+          {displayedUseCustomShifts && (
             <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-bold text-amber-950">
-                    Jam Shift Custom Berlaku Hanya untuk W#{dashboard.weekNumber}/{dashboard.year}
+                    {isOvertimeMode
+                      ? `Jam Shift Custom Lembur (${overtimeDraft?.dayType || 'Sabtu'} — W#${dashboard.weekNumber}/${dashboard.year})`
+                      : `Jam Shift Custom Berlaku Hanya untuk W#${dashboard.weekNumber}/${dashboard.year}`}
                   </div>
                   <div className="text-[11px] text-amber-900">
                     Tidak mengubah Master Jam Kerja. Pilih basis grup shift agar aturan rotasi &amp; anti-duplikat shift tetap sinkron.
                   </div>
-                  <div className="text-[11px] text-amber-900 mt-1">
-                    Pada mode output <strong>Matriks Shift</strong>, teknisi di bagian yang memakai jam custom otomatis diberi catatan jam shift{' '}
-                    <span className="font-bold px-1 rounded bg-[#fecaca]">
-                      HH:mm - HH:mm
-                    </span>{' '}
-                    (1x saat klik Generate, dapat diubah manual di Keterangan per Teknisi).
-                  </div>
+                  {!isOvertimeMode && (
+                    <div className="text-[11px] text-amber-900 mt-1">
+                      Pada mode output <strong>Matriks Shift</strong>, teknisi di bagian yang memakai jam custom otomatis diberi catatan jam shift{' '}
+                      <span className="font-bold px-1 rounded bg-[#fecaca]">
+                        HH:mm - HH:mm
+                      </span>{' '}
+                      (1x saat klik Generate, dapat diubah manual di Keterangan per Teknisi).
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {!ro && (
+              {(!ro || isOvertimeMode) && (
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                   <div className="sm:col-span-2">
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">Basis Grup</label>
@@ -1364,7 +1848,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               </tr>
               <tr>
                 {matrixCols.map((col) => {
-                  const count = (dashboard.deptSelections[col.deptIds[0]] || []).length;
+                  const count = (displayedSelections[col.deptIds[0]] || []).length;
                   return (
                     <th
                       key={col.deptIds.join(',')}
@@ -1375,7 +1859,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       <div>{col.label}</div>
                       <div className="mt-0.5 text-[10px] font-mono-data opacity-90">
                         {col.isCritical ? 'Prioritas Kritis · ' : ''}
-                        {count}/3 shift
+                        {count}/3 {isOvertimeMode ? 'lembur' : 'shift'}
                       </div>
                     </th>
                   );
@@ -1400,7 +1884,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                               <span>{sh.name}</span>
                               {isWeeklyCustom && (
                                 <span className="text-[10px] font-bold text-amber-800">
-                                  (Custom Minggu Ini)
+                                  ({isOvertimeMode ? 'Custom Lembur' : 'Custom Minggu Ini'})
                                 </span>
                               )}
                             </div>
@@ -1409,7 +1893,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             </div>
                           </div>
                         </div>
-                        {isWeeklyCustom && !ro && (
+                        {isWeeklyCustom && (!ro || isOvertimeMode) && (
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
@@ -1437,23 +1921,28 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       {sh.start} - {sh.end}
                     </td>
                     {matrixCols.map((col) => {
-                      const arr = dashboard.deptSelections[col.deptIds[0]] || [];
+                      const arr = displayedSelections[col.deptIds[0]] || [];
                       const checked = arr.includes(sh.id);
                       const maxLock = !checked && arr.length >= 3;
                       const sameGrp =
                         !checked &&
                         arr.some((id) => getShiftGroupKey(shiftPool.find((s) => s.id === id)) === grp);
-                      const disabled = ro || maxLock || sameGrp;
+                      const matrixLocked = ro && !isOvertimeMode;
+                      const disabled = matrixLocked || maxLock || sameGrp;
                       return (
                         <td
                           key={col.deptIds.join(',')}
                           onClick={() => !disabled && toggleMatrixCell(col.deptIds, sh.id)}
                           className={`border border-slate-200 text-center py-2 ${
                             checked
-                              ? 'bg-blue-100/80'
+                              ? isOvertimeMode
+                                ? 'bg-orange-100/90'
+                                : 'bg-blue-100/80'
                               : disabled
                               ? 'bg-slate-100/70 opacity-50 cursor-not-allowed'
-                              : 'cursor-pointer hover:bg-blue-50'
+                              : isOvertimeMode
+                                ? 'cursor-pointer hover:bg-orange-50'
+                                : 'cursor-pointer hover:bg-blue-50'
                           }`}
                         >
                           <input
@@ -1461,7 +1950,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             checked={checked}
                             disabled={disabled}
                             onChange={() => {}}
-                            className="h-4 w-4 accent-blue-700 cursor-pointer"
+                            className={`h-4 w-4 cursor-pointer ${isOvertimeMode ? 'accent-orange-600' : 'accent-blue-700'}`}
                           />
                         </td>
                       );
@@ -1473,171 +1962,202 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </table>
         </div>
 
-        {/* Special Assignments & Leave Checkbox Toggle */}
-        <div className="mt-4">
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-teal-950 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showSpecialPanel}
-              onChange={(e) => setShowSpecialPanel(e.target.checked)}
-              className="h-4 w-4 accent-teal-700"
-            />
-            <span>Penugasan Khusus &amp; Cuti / Izin Teknisi</span>
-            {dashboard.specialAssignments.length > 0 && (
-              <span className="font-mono-data text-[11px] font-bold text-teal-700">
-                ({dashboard.specialAssignments.length} aktif)
-              </span>
-            )}
-          </label>
-        </div>
-
-        {showSpecialPanel && (
-          <div className="mt-3 rounded-lg border border-teal-200 bg-teal-50/50 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-bold text-teal-950">Penugasan Khusus &amp; Cuti / Izin Teknisi</h3>
-                <p className="text-[11px] text-teal-800">
-                  Teknisi yang ditugaskan khusus atau cuti/izin dikeluarkan dari rotasi reguler dan bisa diisi pengganti otomatis.
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={ro}
-                  onClick={copyLastWeekSpecials}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Salin Tugas Minggu Lalu
-                </button>
-                <button
-                  type="button"
-                  disabled={ro}
-                  onClick={() => {
-                    setEditingSa(null);
-                    setSaModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-40"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Tambah Tugas Khusus / Cuti
-                </button>
-              </div>
+        {/* Special Assignments & Leave Checkbox Toggle (hidden in Overtime Mode) */}
+        {!isOvertimeMode ? (
+          <>
+            <div className="mt-4">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-teal-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showSpecialPanel}
+                  onChange={(e) => setShowSpecialPanel(e.target.checked)}
+                  className="h-4 w-4 accent-teal-700"
+                />
+                <span>Penugasan Khusus &amp; Cuti / Izin Teknisi</span>
+                {dashboard.specialAssignments.length > 0 && (
+                  <span className="font-mono-data text-[11px] font-bold text-teal-700">
+                    ({dashboard.specialAssignments.length} aktif)
+                  </span>
+                )}
+              </label>
             </div>
 
-            {dashboard.specialAssignments.length === 0 ? (
-              <div className="mt-2.5 text-xs italic text-slate-500">
-                Belum ada penugasan khusus atau cuti/izin pada minggu ini.
-              </div>
-            ) : (
-              <div className="mt-3 space-y-2">
-                {dashboard.specialAssignments.map((sa) => {
-                  const t = state.technicians.find((x) => x.uid === sa.techUid);
-                  const d = state.departments.find((x) => x.id === sa.deptId);
-                  const prog = sa.startWeek
-                    ? Math.max(1, getWeekDiff(sa.startWeek, sa.startYear, dashboard.weekNumber, dashboard.year) + 1)
-                    : 1;
-                  const timeInfo =
-                    sa.kind === 'leave'
-                      ? sa.leaveReason || 'Cuti / Izin'
-                      : sa.mode === 'shift'
-                      ? formatCompactShiftLabel(shiftPool.find((s) => s.id === sa.shiftId))
-                      : `${sa.manualLabel || 'Tugas Khusus'} (${sa.manualStart}-${sa.manualEnd})`;
-                  const repName =
-                    sa.replacementTechUid && sa.replacementTechUid !== 'auto'
-                      ? state.technicians.find((x) => x.uid === sa.replacementTechUid)?.name || '-'
-                      : 'Otomatis';
-
-                  return (
-                    <div
-                      key={sa.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs"
+            {showSpecialPanel && (
+              <div className="mt-3 rounded-lg border border-teal-200 bg-teal-50/50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-teal-950">Penugasan Khusus &amp; Cuti / Izin Teknisi</h3>
+                    <p className="text-[11px] text-teal-800">
+                      Teknisi yang ditugaskan khusus atau cuti/izin dikeluarkan dari rotasi reguler dan bisa diisi pengganti otomatis.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={ro}
+                      onClick={copyLastWeekSpecials}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                     >
-                      <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
-                        <span className="font-bold text-teal-900">
-                          {sa.kind === 'leave' ? 'Cuti/Izin' : 'Tugas Khusus'}
-                        </span>
-                        <span>·</span>
-                        <strong className="text-slate-900">{t?.name || '-'}</strong>
-                        <span>→</span>
-                        <span className="font-semibold text-blue-900">
-                          {sa.kind === 'leave' ? 'Off Kerja' : `${d?.building || ''} · ${d?.name || '-'}`}
-                        </span>
-                        <span>·</span>
-                        <span className="font-mono-data">{timeInfo}</span>
-                        <span>·</span>
-                        <span className="font-mono-data">
-                          Minggu {prog}/{sa.durationWeeks}
-                        </span>
-                        {sa.needReplacement && (
-                          <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Salin Tugas Minggu Lalu
+                    </button>
+                    <button
+                      type="button"
+                      disabled={ro}
+                      onClick={() => {
+                        setEditingSa(null);
+                        setSaModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-40"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Tambah Tugas Khusus / Cuti
+                    </button>
+                  </div>
+                </div>
+
+                {dashboard.specialAssignments.length === 0 ? (
+                  <div className="mt-2.5 text-xs italic text-slate-500">
+                    Belum ada penugasan khusus atau cuti/izin pada minggu ini.
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-2">
+                    {dashboard.specialAssignments.map((sa) => {
+                      const t = state.technicians.find((x) => x.uid === sa.techUid);
+                      const d = state.departments.find((x) => x.id === sa.deptId);
+                      const prog = sa.startWeek
+                        ? Math.max(1, getWeekDiff(sa.startWeek, sa.startYear, dashboard.weekNumber, dashboard.year) + 1)
+                        : 1;
+                      const timeInfo =
+                        sa.kind === 'leave'
+                          ? sa.leaveReason || 'Cuti / Izin'
+                          : sa.mode === 'shift'
+                          ? formatCompactShiftLabel(shiftPool.find((s) => s.id === sa.shiftId))
+                          : `${sa.manualLabel || 'Tugas Khusus'} (${sa.manualStart}-${sa.manualEnd})`;
+                      const repName =
+                        sa.replacementTechUid && sa.replacementTechUid !== 'auto'
+                          ? state.technicians.find((x) => x.uid === sa.replacementTechUid)?.name || '-'
+                          : 'Otomatis';
+
+                      return (
+                        <div
+                          key={sa.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                            <span className="font-bold text-teal-900">
+                              {sa.kind === 'leave' ? 'Cuti/Izin' : 'Tugas Khusus'}
+                            </span>
                             <span>·</span>
-                            <span className="font-semibold text-blue-700">Pengganti: {repName}</span>
-                          </>
-                        )}
-                        {sa.note && <span className="italic text-slate-500">({sa.note})</span>}
-                      </div>
-                      {!ro && (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingSa(sa);
-                              setSaModalOpen(true);
-                            }}
-                            className="rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
-                            title="Edit"
-                            aria-label="Edit"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSpecial(sa.id)}
-                            className="rounded p-1.5 text-red-600 hover:bg-red-50"
-                            title="Hapus"
-                            aria-label="Hapus"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                            <strong className="text-slate-900">{t?.name || '-'}</strong>
+                            <span>→</span>
+                            <span className="font-semibold text-blue-900">
+                              {sa.kind === 'leave' ? 'Off Kerja' : `${d?.building || ''} · ${d?.name || '-'}`}
+                            </span>
+                            <span>·</span>
+                            <span className="font-mono-data">{timeInfo}</span>
+                            <span>·</span>
+                            <span className="font-mono-data">
+                              Minggu {prog}/{sa.durationWeeks}
+                            </span>
+                            {sa.needReplacement && (
+                              <>
+                                <span>·</span>
+                                <span className="font-semibold text-blue-700">Pengganti: {repName}</span>
+                              </>
+                            )}
+                            {sa.note && <span className="italic text-slate-500">({sa.note})</span>}
+                          </div>
+                          {!ro && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSa(sa);
+                                  setSaModalOpen(true);
+                                }}
+                                className="rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
+                                title="Edit"
+                                aria-label="Edit"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSpecial(sa.id)}
+                                className="rounded p-1.5 text-red-600 hover:bg-red-50"
+                                title="Hapus"
+                                aria-label="Hapus"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
+          </>
+        ) : (
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] text-slate-600">
+            Catatan: Teknisi yang sedang Cuti/Izin atau Tugas Khusus pada minggu ini akan ditandai otomatis di pop-up pemilihan manual teknisi lembur.
           </div>
         )}
 
         {/* Action Footer */}
         <div className="mt-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 border-t border-slate-200 pt-4">
           <div className="text-xs font-semibold text-slate-600">
-            {ro && existingForWeek
+            {isOvertimeMode && overtimeDraft
+              ? `Mode Input Lembur: ${overtimeDraft.dayType} (W#${dashboard.weekNumber}/${dashboard.year})`
+              : ro && existingForWeek
               ? `Mode Read-Only (W#${dashboard.weekNumber}/${dashboard.year})`
               : dashboard.replaceScheduleId
               ? `Mode Edit W#${dashboard.weekNumber}/${dashboard.year}`
               : `Input Baru W#${dashboard.weekNumber}/${dashboard.year}`}
           </div>
-          <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full sm:w-auto">
-            <button
-              type="button"
-              disabled={ro}
-              onClick={copyLastWeekShifts}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              Salin Pilihan Minggu Lalu
-            </button>
-            <button
-              type="button"
-              disabled={ro}
-              onClick={handleGenerateAndSave}
-              className="rounded-lg bg-blue-800 px-5 py-2 text-xs font-bold text-white hover:bg-blue-900 disabled:opacity-40 text-center"
-            >
-              OK — Generate &amp; Simpan Jadwal
-            </button>
-          </div>
+          {isOvertimeMode ? (
+            <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={handleCancelOvertimeMode}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <X className="h-3.5 w-3.5" />
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleGenerateOvertime}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-5 py-2 text-xs font-bold text-white hover:bg-amber-700 text-center"
+              >
+                <CalendarClock className="h-3.5 w-3.5" />
+                Generate Lembur
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full sm:w-auto">
+              <button
+                type="button"
+                disabled={ro}
+                onClick={copyLastWeekShifts}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Salin Pilihan Minggu Lalu
+              </button>
+              <button
+                type="button"
+                disabled={ro}
+                onClick={handleGenerateAndSave}
+                className="rounded-lg bg-blue-800 px-5 py-2 text-xs font-bold text-white hover:bg-blue-900 disabled:opacity-40 text-center"
+              >
+                OK — Generate &amp; Simpan Jadwal
+              </button>
+            </div>
+          )}
         </div>
       </section>
 
@@ -1885,9 +2405,26 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               />
 
               <div className={isFitContainer ? 'w-fit max-w-full mx-auto' : 'w-full'}>
-                {isNoteRight ? (
-                  <div className="flex flex-col md:flex-row items-stretch justify-center gap-3">
-                    <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+                {pngCaptureScope !== 'overtime' && (
+                  <>
+                    {isNoteRight ? (
+                      <div className="flex flex-col md:flex-row items-stretch justify-center gap-3">
+                        <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+                          <OutputTable
+                            schedule={activeSchedule}
+                            state={state}
+                            outputMode={outputMode}
+                            isCompact={isCompactOutput}
+                            techFilterUid={techFilterUid}
+                            displayOptions={displayOptions}
+                            styleConfigOverride={effectiveTableStyle}
+                            canQuickEdit={Boolean(activeSchedule)}
+                            onQuickEditSlot={(target) => setQuickEditTarget(target)}
+                          />
+                        </div>
+                        <GeneralNoteBlock schedule={activeSchedule} position="right" />
+                      </div>
+                    ) : (
                       <OutputTable
                         schedule={activeSchedule}
                         state={state}
@@ -1897,48 +2434,42 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                         displayOptions={displayOptions}
                         styleConfigOverride={effectiveTableStyle}
                         canQuickEdit={Boolean(activeSchedule)}
-                        onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
-                          shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
-                        }
+                        onQuickEditSlot={(target) => setQuickEditTarget(target)}
                       />
-                    </div>
-                    <GeneralNoteBlock schedule={activeSchedule} position="right" />
-                  </div>
-                ) : (
-                  <OutputTable
+                    )}
+
+                    {activeSchedule && activeSchedule.swaps.length > 0 && (
+                      <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                        <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+                        <ul className="list-disc pl-5 space-y-0.5">
+                          {activeSchedule.swaps.map((sw) => (
+                            <li key={sw.id}>
+                              <strong>
+                                {sw.participants
+                                  .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                                  .join(' → ')}
+                              </strong>
+                              {sw.note ? ` — ${sw.note}` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {!isNoteRight && <GeneralNoteBlock schedule={activeSchedule} position="bottom" />}
+                  </>
+                )}
+
+                {pngCaptureScope !== 'main' && (
+                  <OvertimeOutputBlock
                     schedule={activeSchedule}
                     state={state}
-                    outputMode={outputMode}
-                    isCompact={isCompactOutput}
+                    canEdit={Boolean(activeSchedule && !isOvertimeMode)}
                     techFilterUid={techFilterUid}
-                    displayOptions={displayOptions}
-                    styleConfigOverride={effectiveTableStyle}
-                    canQuickEdit={Boolean(activeSchedule)}
-                    onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
-                      shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
-                    }
+                    onEditPlan={(plan) => setEditingOvertimePlan(plan)}
+                    onDeletePlan={(plan) => setConfirmDeleteOvertimePlan(plan)}
                   />
                 )}
-
-                {activeSchedule && activeSchedule.swaps.length > 0 && (
-                  <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-                    <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
-                    <ul className="list-disc pl-5 space-y-0.5">
-                      {activeSchedule.swaps.map((sw) => (
-                        <li key={sw.id}>
-                          <strong>
-                            {sw.participants
-                              .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
-                              .join(' → ')}
-                          </strong>
-                          {sw.note ? ` — ${sw.note}` : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {!isNoteRight && <GeneralNoteBlock schedule={activeSchedule} position="bottom" />}
               </div>
             </div>
           </div>
@@ -2109,7 +2640,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         displayOptions={displayOptions}
         onChangeMode={onChangeOutputMode}
         onToggleCompact={() => updateCompactOutput(!isCompactOutput)}
-        onDownload={async (excelConfig?: ExcelExportActionConfig) => {
+        onDownload={async (excelConfig?: ExcelExportActionConfig, pngScope?: PngExportScope) => {
           if (!activeSchedule) return;
           const currentType = exportPreviewType;
           try {
@@ -2188,21 +2719,36 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               onNotify('File Excel (.xlsx) berhasil diunduh.', 'success');
               return true;
             } else if (exportAreaRef.current) {
-              // Wait for modal close/scroll-lock release so full schedule + notes are painted cleanly
-              await new Promise<void>((resolve) =>
-                requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-              );
-              await exportElementToPng(
-                exportAreaRef.current,
-                `Jadwal_Shift_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`
-              );
-              onLogActivity?.(
-                'ekspor',
-                'Export Jadwal (PNG)',
-                `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${outputMode}) disimpan sebagai .png.`
-              );
-              onNotify('Gambar (.png) berhasil disimpan.', 'success');
-              return true;
+              const scopeToUse: PngExportScope = pngScope || 'both';
+              setPngCaptureScope(scopeToUse);
+              try {
+                // Wait for modal close/scroll-lock release & scope render so full target section is painted cleanly
+                await new Promise<void>((resolve) =>
+                  requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(resolve, 40)))
+                );
+                const pngFileName =
+                  scopeToUse === 'overtime'
+                    ? `Jadwal_Lembur_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`
+                    : scopeToUse === 'both' && activeSchedule.overtimes?.length
+                      ? `Jadwal_Shift_Lembur_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`
+                      : `Jadwal_Shift_W${activeSchedule.weekNumber}_${activeSchedule.year}.png`;
+                await exportElementToPng(exportAreaRef.current, pngFileName);
+                const scopeLabel =
+                  scopeToUse === 'overtime'
+                    ? 'Jadwal Lembur Saja'
+                    : scopeToUse === 'main'
+                      ? 'Jadwal Utama Saja'
+                      : 'Jadwal Utama & Lembur';
+                onLogActivity?.(
+                  'ekspor',
+                  'Export Jadwal (PNG)',
+                  `Jadwal W#${activeSchedule.weekNumber}/${activeSchedule.year} (${scopeLabel}, ${outputMode}) disimpan sebagai .png.`
+                );
+                onNotify(`Gambar PNG (${scopeLabel}) berhasil disimpan.`, 'success');
+                return true;
+              } finally {
+                setPngCaptureScope('both');
+              }
             } else {
               onNotify('Area jadwal tidak ditemukan untuk diekspor.', 'error');
               return false;
@@ -2220,6 +2766,62 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           }
         }}
       />
+
+      <OvertimeAssignModal
+        open={Boolean(overtimeAssignPayload)}
+        onClose={() => setOvertimeAssignPayload(null)}
+        weekNumber={existingForWeek?.weekNumber || dashboard.weekNumber}
+        year={existingForWeek?.year || dashboard.year}
+        dayType={overtimeAssignPayload?.dayType || 'Sabtu'}
+        startDate={overtimeAssignPayload?.startDate || ''}
+        startTime={overtimeAssignPayload?.startTime || '07:00'}
+        endDate={overtimeAssignPayload?.endDate || ''}
+        endTime={overtimeAssignPayload?.endTime || '23:00'}
+        slots={overtimeAssignPayload?.slots || []}
+        schedule={existingForWeek || activeSchedule}
+        state={state}
+        onConfirm={handleConfirmOvertimeAssignments}
+      />
+
+      <OvertimeEditModal
+        open={Boolean(editingOvertimePlan)}
+        onClose={() => setEditingOvertimePlan(null)}
+        plan={editingOvertimePlan}
+        schedule={activeSchedule}
+        state={state}
+        onSavePlan={handleSaveEditedOvertimePlan}
+      />
+
+      <Modal
+        open={Boolean(confirmDeleteOvertimePlan)}
+        onClose={() => setConfirmDeleteOvertimePlan(null)}
+        title="Hapus Jadwal Lembur?"
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteOvertimePlan(null)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmDeleteOvertimePlan}
+              className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
+            >
+              Ya, Hapus Lembur
+            </button>
+          </>
+        }
+      >
+        <p className="text-xs text-slate-700 leading-relaxed">
+          Hapus jadwal lembur <strong>{confirmDeleteOvertimePlan?.dayType}</strong> (
+          <strong>{confirmDeleteOvertimePlan ? formatDateID(confirmDeleteOvertimePlan.startDate) : ''}</strong>) beserta{' '}
+          <strong>{confirmDeleteOvertimePlan?.assignments.length || 0}</strong> entri terkait di Log Lembur?
+        </p>
+      </Modal>
 
       <RotationDiagramModal
         open={rotDiagramOpen}

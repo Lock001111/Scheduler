@@ -8,7 +8,8 @@ import type {
   Technician,
 } from '../types/schedule';
 import { inferTechLevelCategory } from './defaults';
-import { formatSchedulePeriodText, getAllSortedShiftMetas, splitShiftLabelAndTime } from './outputView';
+import { triggerBlobDownload } from './exportUtils';
+import { formatSchedulePeriodText, getMatrixShiftMetas, splitShiftLabelAndTime } from './outputView';
 import {
   findPreviousSchedule,
   findShiftForSchedule,
@@ -17,9 +18,69 @@ import {
   getEffectiveAssignments,
   isNonShiftObj,
   isScheduleBuildingMerged,
+  isShift1Obj,
+  isShift2Obj,
+  isShift3Obj,
   type ShiftMeta,
 } from './scheduler';
 import { buildTechTransitionLogs } from './transitions';
+
+function getLogicalShiftCategory(
+  sh?: { shiftGroup?: string; name?: string; code?: string } | null
+): 'shift1' | 'shift2' | 'shift3' | 'nonshift' | null {
+  if (!sh) return null;
+  if (isShift3Obj(sh as Parameters<typeof isShift3Obj>[0])) return 'shift3';
+  if (isShift2Obj(sh as Parameters<typeof isShift2Obj>[0])) return 'shift2';
+  if (isShift1Obj(sh as Parameters<typeof isShift1Obj>[0])) return 'shift1';
+  if (isNonShiftObj(sh as Parameters<typeof isNonShiftObj>[0])) return 'nonshift';
+  return null;
+}
+
+function buildFoldedRowMatcher(
+  m: ShiftMeta,
+  allRows: ShiftMeta[],
+  schedule: ScheduleRecord,
+  state: AppState
+) {
+  const matchingShiftIds = new Set<string>();
+  if (m.key.startsWith('sh:')) {
+    matchingShiftIds.add(m.key.slice(3));
+  }
+  if (
+    (schedule.useCustomShifts || (Array.isArray(schedule.customShifts) && schedule.customShifts.length > 0)) &&
+    Array.isArray(schedule.customShifts) &&
+    schedule.customShifts.length > 0 &&
+    m.key.startsWith('sh:')
+  ) {
+    const rowSh = findShiftForSchedule(m.key.slice(3), schedule, state);
+    const rowCat = getLogicalShiftCategory(rowSh);
+    if (rowCat) {
+      const firstRowKey = allRows.find((rm) => {
+        if (!rm.key.startsWith('sh:')) return false;
+        const sh = findShiftForSchedule(rm.key.slice(3), schedule, state);
+        return getLogicalShiftCategory(sh) === rowCat;
+      })?.key;
+      if (firstRowKey === m.key) {
+        schedule.customShifts.forEach((csh) => {
+          if (csh && csh.id && getLogicalShiftCategory(csh) === rowCat) {
+            matchingShiftIds.add(csh.id);
+          }
+        });
+      }
+    }
+  }
+  return {
+    isSelectedForDept: (deptId: string): boolean => {
+      const list = schedule.deptSelections?.[deptId] || [];
+      if (matchingShiftIds.size > 0) return list.some((sid) => matchingShiftIds.has(sid));
+      return m.key.startsWith('sh:') && list.includes(m.key.slice(3));
+    },
+    matchesAssignment: (a: EffectiveAssignment): boolean => {
+      if (a.shiftId && matchingShiftIds.has(a.shiftId)) return true;
+      return getAssignmentShiftMeta(a, state, schedule).key === m.key;
+    },
+  };
+}
 
 export type RiskSeverity = 'critical' | 'warning' | 'ok';
 
@@ -189,7 +250,7 @@ function checkIsNonShiftMeta(meta: ShiftMeta, state: AppState, schedule?: Schedu
 function computeCoreCounters(schedule: ScheduleRecord, state: AppState) {
   const eff = getEffectiveAssignments(schedule);
   const bGroups = getBuildingGroups(state, false);
-  const metas = getAllSortedShiftMetas(schedule, state);
+  const metas = getMatrixShiftMetas(schedule, state);
 
   let totalActiveSlots = 0;
   let filledSlots = 0;
@@ -197,14 +258,15 @@ function computeCoreCounters(schedule: ScheduleRecord, state: AppState) {
   let criticalVacantSlots = 0;
 
   metas.forEach((m) => {
+    const matcher = buildFoldedRowMatcher(m, metas, schedule, state);
     bGroups.forEach((bg) => {
       if (isScheduleBuildingMerged(schedule, bg.building, state)) {
         const refD = bg.depts[0];
         if (!refD) return;
         const deptIds = new Set(bg.depts.map((d) => d.id));
-        const selected = m.key.startsWith('sh:') && (schedule.deptSelections[refD.id] || []).includes(m.key.slice(3));
+        const selected = matcher.isSelectedForDept(refD.id);
         const asgs = eff.filter(
-          (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && getAssignmentShiftMeta(a, state, schedule).key === m.key
+          (a) => (a.buildingName === bg.building || deptIds.has(a.deptId)) && matcher.matchesAssignment(a)
         );
         if (selected || asgs.length > 0) {
           totalActiveSlots++;
@@ -216,8 +278,8 @@ function computeCoreCounters(schedule: ScheduleRecord, state: AppState) {
         }
       } else {
         bg.depts.forEach((d) => {
-          const selected = m.key.startsWith('sh:') && (schedule.deptSelections[d.id] || []).includes(m.key.slice(3));
-          const asgs = eff.filter((a) => a.deptId === d.id && getAssignmentShiftMeta(a, state, schedule).key === m.key);
+          const selected = matcher.isSelectedForDept(d.id);
+          const asgs = eff.filter((a) => a.deptId === d.id && matcher.matchesAssignment(a));
           if (selected || asgs.length > 0) {
             totalActiveSlots++;
             if (asgs.length > 0) filledSlots++;
@@ -262,7 +324,7 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
   const eff = getEffectiveAssignments(schedule);
   const bGroups = getBuildingGroups(state, false);
   const buildings = bGroups.map((b) => b.building);
-  const metas = getAllSortedShiftMetas(schedule, state);
+  const metas = getMatrixShiftMetas(schedule, state);
   const activeTechs = state.technicians.filter((t) => t.isActive !== false);
   const techMap = new Map<string, Technician>(state.technicians.map((t) => [t.uid, t]));
 
@@ -347,11 +409,12 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
     isCritical: boolean;
   }[] = [];
 
-  // Build ShiftAnalysisRow for each active shift meta
+  // Build ShiftAnalysisRow for each active shift meta (custom shifts folded into their base shift row)
   const shiftRows: ShiftAnalysisRow[] = metas.map((m) => {
+    const matcher = buildFoldedRowMatcher(m, metas, schedule, state);
     const shiftParts = splitShiftLabelAndTime(m.label, m.start, m.end);
     const isNonShift = checkIsNonShiftMeta(m, state, schedule);
-    const shiftAsgs = eff.filter((a) => getAssignmentShiftMeta(a, state, schedule).key === m.key);
+    const shiftAsgs = eff.filter((a) => matcher.matchesAssignment(a));
 
     const uniqueShiftTechs = new Set<string>();
     const specialtyCounts: Record<string, number> = {};
@@ -404,9 +467,7 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
 
       if (isScheduleBuildingMerged(schedule, bg.building, state)) {
         const refD = bg.depts[0];
-        const selected = Boolean(
-          refD && m.key.startsWith('sh:') && (schedule.deptSelections[refD.id] || []).includes(m.key.slice(3))
-        );
+        const selected = Boolean(refD && matcher.isSelectedForDept(refD.id));
         if (selected || bAsgs.length > 0) {
           activeDeptSlots = 1;
           if (bAsgs.length > 0) filledDeptSlots = 1;
@@ -424,7 +485,7 @@ export function buildWeeklyScheduleAnalysis(schedule: ScheduleRecord, state: App
         }
       } else {
         bg.depts.forEach((d) => {
-          const selected = m.key.startsWith('sh:') && (schedule.deptSelections[d.id] || []).includes(m.key.slice(3));
+          const selected = matcher.isSelectedForDept(d.id);
           const dAsgs = bAsgs.filter((a) => a.deptId === d.id);
           if (selected || dAsgs.length > 0) {
             activeDeptSlots++;
@@ -1034,10 +1095,5 @@ export async function exportWeeklyAnalysisToExcel(analysis: WeeklyScheduleAnalys
 
   const buf = await wb.xlsx.writeBuffer();
   const bl = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = URL.createObjectURL(bl);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `Analisa_Jadwal_W${schedule.weekNumber}_${schedule.year}.xlsx`;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(bl, `Analisa_Jadwal_W${schedule.weekNumber}_${schedule.year}.xlsx`);
 }

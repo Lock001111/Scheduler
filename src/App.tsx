@@ -33,12 +33,14 @@ import { appendActivityLog } from './utils/activityLogger';
 import {
   createSecretVerifier,
   encryptJsonWithDek,
+  isEncryptedEnvelope,
   unwrapDekWithSecret,
   verifySecret,
   wrapDekWithSecret,
 } from './utils/crypto';
-import { computeSpanDatesForWeek, getActualWeekInfo, stepWeekPair, uid } from './utils/dates';
+import { computeSpanDatesForWeek, getActualWeekInfo, getLocalDateStr, stepWeekPair, uid } from './utils/dates';
 import { createDefaultState } from './utils/defaults';
+import { triggerBlobDownload } from './utils/exportUtils';
 import {
   decryptStoredState,
   deleteDirHandleFromIDB,
@@ -46,10 +48,14 @@ import {
   loadDirHandleFromIDB,
   loadLockMetadata,
   loadUnencryptedOrLegacyState,
+  LOCK_META_KEY,
   saveAppStateToStorage,
   saveDirHandleToIDB,
   saveInternalBackups,
+  STORAGE_KEY,
 } from './utils/storage';
+
+const LOCK_SYNC_CHANNEL = 'shiftteknisi_lock_sync';
 
 type MainTab = 'schedule' | 'transitions' | 'history' | 'master' | 'settings';
 
@@ -130,6 +136,8 @@ export default function App() {
   const pwa = usePWAInstall();
   const activeDekRef = useRef<CryptoKey | null>(null);
   const stateRef = useRef<AppState | null>(null);
+  const syncChannelRef = useRef<BroadcastChannel | null>(null);
+  const dirPermWarnedRef = useRef(false);
   const menuScrollMapRef = useRef<Record<string, number>>({});
   const isRestoringScrollRef = useRef(false);
 
@@ -247,14 +255,28 @@ export default function App() {
   }, []);
 
   const persistState = useCallback(
-    async (next: AppState, overrideDek?: CryptoKey | null) => {
+    async (
+      next: AppState,
+      overrideDek?: CryptoKey | null,
+      opts?: { syncDashboard?: boolean }
+    ) => {
       const dekToUse = overrideDek !== undefined ? overrideDek : activeDekRef.current;
+      try {
+        await saveAppStateToStorage(next, dekToUse);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal menyimpan data ke penyimpanan browser.';
+        notify(msg, 'error');
+        return;
+      }
       setState(next);
       setActiveDek(dekToUse);
       activeDekRef.current = dekToUse;
-      await saveAppStateToStorage(next, dekToUse);
+      if (opts?.syncDashboard) {
+        setOutputMode(next.defaultOutputMode || 'matrix');
+        setDashboard(resolveInitialDraft(next));
+      }
     },
-    []
+    [notify]
   );
 
   const handleLogActivity = useCallback(
@@ -267,18 +289,8 @@ export default function App() {
     [persistState]
   );
 
-  const lockNow = useCallback((reason = '') => {
-    const curState = stateRef.current;
-    const curDek = activeDekRef.current;
-    if (!curState?.appLock?.enabled) return;
-    const loggedState = appendActivityLog(
-      curState,
-      'keamanan',
-      'Aplikasi Dikunci',
-      reason || 'Aplikasi dikunci.'
-    );
-    void saveAppStateToStorage(loggedState, curDek);
-    setLockMeta(loggedState.appLock);
+  const applyLocalLockState = useCallback((meta: AppLockConfig | null, reason: string) => {
+    setLockMeta(meta);
     setActiveDek(null);
     activeDekRef.current = null;
     setState(null);
@@ -286,6 +298,141 @@ export default function App() {
     setLockReason(reason);
     setIsLocked(true);
   }, []);
+
+  const lockNow = useCallback(
+    (reason = '') => {
+      const curState = stateRef.current;
+      const curDek = activeDekRef.current;
+      if (!curState?.appLock?.enabled) return;
+      const loggedState = appendActivityLog(
+        curState,
+        'keamanan',
+        'Aplikasi Dikunci',
+        reason || 'Aplikasi dikunci.'
+      );
+      void saveAppStateToStorage(loggedState, curDek).catch(() => {
+        // Ignore storage error while locking UI
+      });
+      try {
+        syncChannelRef.current?.postMessage({ type: 'lock', reason });
+      } catch {
+        // ignore BroadcastChannel errors
+      }
+      applyLocalLockState(loggedState.appLock, reason);
+    },
+    [applyLocalLockState]
+  );
+
+  // Sync lock/encryption state across browser tabs
+  useEffect(() => {
+    const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(LOCK_SYNC_CHANNEL) : null;
+    syncChannelRef.current = bc;
+
+    if (bc) {
+      bc.onmessage = (ev: MessageEvent<{ type?: string; reason?: string }>) => {
+        if (ev.data?.type === 'lock') {
+          const cur = stateRef.current;
+          if (cur?.appLock?.enabled) {
+            applyLocalLockState(cur.appLock, ev.data.reason || 'Aplikasi dikunci dari tab lain.');
+          }
+        }
+      };
+    }
+
+    const onStorageSync = (e: StorageEvent) => {
+      if (e.key === LOCK_META_KEY) {
+        const cur = stateRef.current;
+        if (e.newValue) {
+          const newMeta = loadLockMetadata();
+          if (
+            cur &&
+            newMeta?.enabled &&
+            (!cur.appLock.enabled || cur.appLock.pinVerifier !== newMeta.pinVerifier)
+          ) {
+            applyLocalLockState(newMeta, 'Kunci keamanan diperbarui dari tab lain. Silakan buka kembali.');
+          } else if (!cur && newMeta) {
+            setLockMeta(newMeta);
+          }
+        } else if (!cur) {
+          void loadUnencryptedOrLegacyState().then((res) => {
+            if (res.status === 'ok' && res.state) {
+              setState(res.state);
+              setOutputMode(res.state.defaultOutputMode || 'matrix');
+              setDashboard(resolveInitialDraft(res.state));
+              setLockMeta(null);
+              setLockReason('');
+              setIsLocked(false);
+            }
+          });
+        }
+      } else if (e.key === STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (isEncryptedEnvelope(parsed) && stateRef.current && !stateRef.current.appLock.enabled) {
+            applyLocalLockState(loadLockMetadata(), 'Brankas dienkripsi dari tab lain.');
+          }
+        } catch {
+          // ignore malformed storage event
+        }
+      }
+    };
+
+    window.addEventListener('storage', onStorageSync);
+    return () => {
+      window.removeEventListener('storage', onStorageSync);
+      if (bc) {
+        bc.close();
+      }
+      syncChannelRef.current = null;
+    };
+  }, [applyLocalLockState]);
+
+  // Keep read-only or edit-target dashboard synchronized with history updates/deletions
+  useEffect(() => {
+    if (!state || !dashboard) return;
+    if (dashboard.isReadOnly) {
+      const match = state.history.find(
+        (h) => h.weekNumber === dashboard.weekNumber && h.year === dashboard.year
+      );
+      if (!match) {
+        setDashboard(resolveInitialDraft(state));
+        return;
+      }
+      const nextDraft = buildDraftFromSchedule(match);
+      const curSig = JSON.stringify({
+        startDate: dashboard.customStartDate,
+        startTime: dashboard.customStartTime,
+        endDate: dashboard.customEndDate,
+        endTime: dashboard.customEndTime,
+        isCustomPeriod: dashboard.isCustomPeriod,
+        customPeriodNote: dashboard.customPeriodNote,
+        useCustomShifts: dashboard.useCustomShifts,
+        customShifts: dashboard.customShifts,
+        deptSelections: dashboard.deptSelections,
+        specialAssignments: dashboard.specialAssignments,
+      });
+      const nextSig = JSON.stringify({
+        startDate: nextDraft.customStartDate,
+        startTime: nextDraft.customStartTime,
+        endDate: nextDraft.customEndDate,
+        endTime: nextDraft.customEndTime,
+        isCustomPeriod: nextDraft.isCustomPeriod,
+        customPeriodNote: nextDraft.customPeriodNote,
+        useCustomShifts: nextDraft.useCustomShifts,
+        customShifts: nextDraft.customShifts,
+        deptSelections: nextDraft.deptSelections,
+        specialAssignments: nextDraft.specialAssignments,
+      });
+      if (curSig !== nextSig) {
+        setDashboard(nextDraft);
+      }
+    } else if (
+      dashboard.replaceScheduleId &&
+      !state.history.some((h) => h.id === dashboard.replaceScheduleId)
+    ) {
+      setDashboard((prev) => (prev ? { ...prev, replaceScheduleId: null } : prev));
+    }
+  }, [state, dashboard]);
 
   // Idle auto-lock & lock-on-leave
   useEffect(() => {
@@ -395,16 +542,20 @@ export default function App() {
       const current = stateRef.current;
       if (!current) return;
       const dek = activeDekRef.current;
-      const nowIso = new Date().toISOString();
+      const now = new Date();
+      const nowIso = now.toISOString();
       const prefix = current.backupConfig.filePrefix || 'JadwalTeknisi_Backup';
-      const dateStamp = nowIso.slice(0, 10);
+      const dateStamp = getLocalDateStr(now);
+      const timeStamp = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+      const isEnc = Boolean(current.backupConfig.encryptBackups && dek);
+      const ext = isEnc ? '.enc.json' : '.json';
       const fileName = current.backupConfig.overwriteSingle
-        ? `${prefix}_Latest${current.backupConfig.encryptBackups && dek ? '.enc.json' : '.json'}`
-        : `${prefix}_${dateStamp}_${nowIso.slice(11, 16).replace(':', '')}${current.backupConfig.encryptBackups && dek ? '.enc.json' : '.json'}`;
+        ? `${prefix}_Latest${ext}`
+        : `${prefix}_${dateStamp}_${timeStamp}${ext}`;
 
       let dirResult = 'Browser Storage';
       const serializeForDisk = async () => {
-        if (current.backupConfig.encryptBackups && dek) {
+        if (isEnc && dek) {
           const env = await encryptJsonWithDek(current, dek);
           return JSON.stringify(env, null, 2);
         }
@@ -417,6 +568,7 @@ export default function App() {
             queryPermission: (opts: { mode: string }) => Promise<string>;
           }).queryPermission({ mode: 'readwrite' });
           if (perm === 'granted') {
+            dirPermWarnedRef.current = false;
             const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
             const writable = await fileHandle.createWritable();
             await writable.write(await serializeForDisk());
@@ -424,18 +576,22 @@ export default function App() {
             dirResult = `Folder: ${dirHandle.name}/${fileName}`;
           } else {
             dirResult = 'Folder perlu izin ulang';
+            if (!dirPermWarnedRef.current) {
+              dirPermWarnedRef.current = true;
+              notify('Izin folder backup lokal perlu diverifikasi ulang di Pengaturan → Backup.', 'error');
+            }
           }
         } catch {
           dirResult = 'Gagal tulis ke folder';
         }
       } else if (type === 'Manual' && current.backupConfig.autoDownloadFallback) {
         const blob = new Blob([await serializeForDisk()], { type: 'application/json' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = fileName;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        triggerBlobDownload(blob, fileName);
         dirResult = 'Diunduh otomatis';
+      }
+
+      if (current.backupConfig.encryptBackups && !dek) {
+        dirResult += ' (Plaintext — kunci nonaktif)';
       }
 
       const prevSnaps = await getInternalBackups(dek);

@@ -5,6 +5,7 @@ import type {
   TechRole,
 } from '../types/schedule';
 import { formatDateID } from './dates';
+import { triggerBlobDownload } from './exportUtils';
 
 export type OvertimeReviewStatus = 'perlu_dikaji' | 'pantau' | 'normal';
 
@@ -357,11 +358,6 @@ export async function exportOvertimeToExcel(
   const blob = new Blob([buf], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(blob, filename);
   return filename;
 }

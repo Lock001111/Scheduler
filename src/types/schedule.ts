@@ -65,9 +65,9 @@ export interface Department {
   isActive: boolean;
   isFixedNoRotation: boolean;
   priorityTier: PriorityTier;
-  useCustomMinMax: boolean;
-  minTech: number | null;
-  maxTech: number | null;
+  useCustomMinMax?: boolean;
+  minTech?: number | null;
+  maxTech?: number | null;
   isIndependentTech?: boolean;
 }
 
@@ -245,6 +245,7 @@ export interface ScheduleRecord {
     logicalSlotRank: number;
     logicalSlotTotal: number;
   }>;
+  overtimes?: ScheduleOvertimePlan[];
 }
 
 export interface ScheduleSpanConfig {
@@ -312,8 +313,47 @@ export interface AppState {
   activeScheduleId: string | null;
 }
 
-export type OvertimeDayType = 'Sabtu' | 'Minggu';
+export type OvertimeDayType =
+  | 'Senin'
+  | 'Selasa'
+  | 'Rabu'
+  | 'Kamis'
+  | 'Jumat'
+  | 'Sabtu'
+  | 'Minggu';
 export type OvertimeStatus = 'Terjadwal' | 'Selesai' | 'Dibatalkan';
+
+export interface ScheduleOvertimeAssignment {
+  id: string;
+  logId: string;
+  deptId: string;
+  deptIds?: string[];
+  deptLabel: string;
+  buildingName: string;
+  isMergedBuildingSlot?: boolean;
+  shiftId: string;
+  shiftLabel: string;
+  startTime: string;
+  endTime: string;
+  techUid: string;
+  note: string;
+}
+
+export interface ScheduleOvertimePlan {
+  id: string;
+  dayType: OvertimeDayType;
+  startDate: string;
+  startTime: string;
+  endDate: string;
+  endTime: string;
+  reason: string;
+  deptSelections: Record<string, string[]>;
+  useCustomShifts?: boolean;
+  customShifts?: ShiftDefinition[];
+  assignments: ScheduleOvertimeAssignment[];
+  createdAt: string;
+  updatedAt?: string;
+}
 
 export interface OvertimeLogEntry {
   id: string;
@@ -332,6 +372,9 @@ export interface OvertimeLogEntry {
   status: OvertimeStatus;
   createdAt: string;
   updatedAt?: string;
+  sourceScheduleId?: string;
+  sourceOvertimePlanId?: string;
+  sourceOvertimeAssignmentId?: string;
 }
 
 export type ActivityLogCategory =

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { ActivityLogCategory, AppState, TechTransitionRow, TransitionCategory } from '../types/schedule';
 import { formatDateID, getActualWeekInfo, stepWeekPair } from '../utils/dates';
+import { autoFitSimpleTableSheet, triggerBlobDownload } from '../utils/exportUtils';
 import { buildYearlyOvertimeAnalysis } from '../utils/overtimeAnalysis';
 import { buildTechFairnessStats, buildTechTransitionLogs } from '../utils/transitions';
 import { buildWeeklyScheduleAnalysis, exportWeeklyAnalysisToExcel } from '../utils/weeklyAnalysis';
@@ -302,14 +303,23 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
       ]);
     });
 
+    wsF.eachRow((row, rowNumber) => {
+      if (rowNumber === 1) return;
+      row.eachCell((c) => {
+        c.border = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        };
+      });
+    });
+    autoFitSimpleTableSheet(ws, 11, { minColWidth: 10, maxColWidth: 42, headerRowCount: 1 });
+    autoFitSimpleTableSheet(wsF, 14, { minColWidth: 10, maxColWidth: 32, headerRowCount: 1 });
+
     const buf = await wb.xlsx.writeBuffer();
     const bl = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    const url = URL.createObjectURL(bl);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(bl, filename);
     onLogActivity?.('ekspor', 'Export Log Rotasi (Excel)', `Mengunduh file ${filename} (${rowsToExport.length} baris).`);
     onNotify('Log rotasi shift berhasil diexport ke Excel.', 'success');
   };

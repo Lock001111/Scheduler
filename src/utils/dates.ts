@@ -22,6 +22,13 @@ export function getDayName(ds: string): string {
   return ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'][d.getDay()];
 }
 
+export function getLocalDateStr(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function formatDateID(ds: string): string {
   if (!ds) return '-';
   const d = new Date(`${ds}T00:00:00`);
@@ -141,11 +148,51 @@ export function getISOWeekInfoFromDate(ds: string): {
   };
 }
 
-export function getWeekendDateForWeek(w: number, y: number, dayType: 'Sabtu' | 'Minggu' = 'Sabtu'): string {
+export function getDateForWeekDay(
+  w: number,
+  y: number,
+  dayName: 'Senin' | 'Selasa' | 'Rabu' | 'Kamis' | 'Jumat' | 'Sabtu' | 'Minggu' = 'Sabtu'
+): string {
+  const offsetMap: Record<string, number> = {
+    Senin: 0,
+    Selasa: 1,
+    Rabu: 2,
+    Kamis: 3,
+    Jumat: 4,
+    Sabtu: 5,
+    Minggu: 6,
+  };
   const mon = getMondayOfISOWeek(w, y);
   const d = new Date(mon);
-  d.setUTCDate(mon.getUTCDate() + (dayType === 'Minggu' ? 6 : 5));
+  d.setUTCDate(mon.getUTCDate() + (offsetMap[dayName] ?? 5));
   return d.toISOString().slice(0, 10);
+}
+
+export function getWeekendDateForWeek(w: number, y: number, dayType: 'Sabtu' | 'Minggu' = 'Sabtu'): string {
+  return getDateForWeekDay(w, y, dayType);
+}
+
+export function diffCalendarDays(startDate: string, endDate: string): number {
+  if (!startDate || !endDate) return 0;
+  const s = new Date(`${startDate}T00:00:00Z`);
+  const e = new Date(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 0;
+  return Math.round((e.getTime() - s.getTime()) / 86400000);
+}
+
+export function computeSpanDurationHours(
+  startDate: string,
+  startTime: string,
+  endDate: string,
+  endTime: string
+): number {
+  if (!startDate || !endDate || !startTime || !endTime) return 0;
+  const [sh, sm] = startTime.split(':').map(Number);
+  const [eh, em] = endTime.split(':').map(Number);
+  const dayDiff = diffCalendarDays(startDate, endDate);
+  const startTotalMins = (sh || 0) * 60 + (sm || 0);
+  const endTotalMins = dayDiff * 1440 + (eh || 0) * 60 + (em || 0);
+  return Math.round(((endTotalMins - startTotalMins) / 60) * 10) / 10;
 }
 
 export function computeDurationHours(start: string, end: string): number {
@@ -154,4 +201,5 @@ export function computeDurationHours(start: string, end: string): number {
   if (e <= s) e += 1440;
   return Math.round(((e - s) / 60) * 10) / 10;
 }
+
 

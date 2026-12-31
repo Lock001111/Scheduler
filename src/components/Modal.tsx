@@ -22,9 +22,17 @@ let lockedScrollY = 0;
 
 export const Modal: React.FC<ModalProps> = ({ open, onClose, title, size = 'md', children, footer }) => {
   const backdropMouseDown = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
     if (openModalCount === 0) {
       lockedScrollY = window.scrollY;
       const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
@@ -41,14 +49,22 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, size = 'md',
     }
     openModalCount += 1;
 
+    const focusRaf = window.requestAnimationFrame(() => {
+      const dlg = dialogRef.current;
+      if (dlg && !dlg.contains(document.activeElement)) {
+        dlg.focus({ preventScroll: true });
+      }
+    });
+
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => {
+      window.cancelAnimationFrame(focusRaf);
       window.removeEventListener('keydown', handleKey);
       openModalCount = Math.max(0, openModalCount - 1);
       if (openModalCount === 0) {
@@ -62,8 +78,15 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, size = 'md',
         document.body.style.paddingRight = '';
         window.scrollTo({ top: lockedScrollY, behavior: 'auto' });
       }
+      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+        window.requestAnimationFrame(() => {
+          if (prevFocus.isConnected) {
+            prevFocus.focus({ preventScroll: true });
+          }
+        });
+      }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -81,10 +104,12 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, size = 'md',
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${SIZE_CLASSES[size]} max-h-[92vh] sm:max-h-[90vh] flex flex-col rounded-xl border border-slate-200 bg-white shadow-xl`}
+        className={`w-full ${SIZE_CLASSES[size]} max-h-[92vh] sm:max-h-[90vh] flex flex-col rounded-xl border border-slate-200 bg-white shadow-xl outline-none`}
       >
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 sm:px-5 sm:py-3.5">
           <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">{title}</h3>

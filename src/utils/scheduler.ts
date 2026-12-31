@@ -31,9 +31,12 @@ export function formatAutoCustomShiftNote(shift: ShiftDefinition): string {
   return `[b][bg=#fecaca]${shift.start} - ${shift.end}[/bg][/b]`;
 }
 
+const AUTO_CUSTOM_NOTE_RE = /^\[b\]\[bg=#fecaca\]\d{1,2}[:.]\d{2}\s*-\s*\d{1,2}[:.]\d{2}\[\/bg\]\[\/b\]$/i;
+
 /**
  * Automatically writes a bold #fecaca-highlighted shift time note into manualNotes
  * strictly once per stableKey for assignments placed on active weekly custom shifts.
+ * If an untouched auto-generated note differs from the edited custom shift time, updates it automatically.
  * Does not affect other technicians/departments (even within the same building).
  */
 export function applyAutoCustomShiftNotes(
@@ -69,6 +72,7 @@ export function applyAutoCustomShiftNotes(
   const handledKeys = new Set<string>(prevKeys);
   const nextManualNotes: Record<string, string> = { ...(rec.manualNotes || {}) };
   let addedCount = 0;
+  let updatedCount = 0;
 
   const eff = getEffectiveAssignments(rec);
   eff.forEach((a) => {
@@ -77,17 +81,29 @@ export function applyAutoCustomShiftNotes(
     if (!csh) return;
     const deptShifts = rec.deptSelections?.[a.deptId] || [];
     if (!a.isSpecial && deptShifts.length > 0 && !deptShifts.includes(a.shiftId)) return;
-    if (handledKeys.has(a.stableKey)) return;
-    handledKeys.add(a.stableKey);
 
+    const targetNote = formatAutoCustomShiftNote(csh);
     const existing = (nextManualNotes[a.stableKey] || nextManualNotes[a.slotId] || '').trim();
+
+    if (handledKeys.has(a.stableKey)) {
+      if (existing && AUTO_CUSTOM_NOTE_RE.test(existing) && existing !== targetNote) {
+        nextManualNotes[a.stableKey] = targetNote;
+        updatedCount += 1;
+      }
+      return;
+    }
+
+    handledKeys.add(a.stableKey);
     if (!existing) {
-      nextManualNotes[a.stableKey] = formatAutoCustomShiftNote(csh);
+      nextManualNotes[a.stableKey] = targetNote;
       addedCount += 1;
+    } else if (AUTO_CUSTOM_NOTE_RE.test(existing) && existing !== targetNote) {
+      nextManualNotes[a.stableKey] = targetNote;
+      updatedCount += 1;
     }
   });
 
-  if (addedCount === 0 && handledKeys.size === prevKeys.length) {
+  if (addedCount === 0 && updatedCount === 0 && handledKeys.size === prevKeys.length) {
     return {
       schedule: prevKeys.length > 0 ? { ...rec, autoCustomShiftNoteKeys: prevKeys } : rec,
       addedCount: 0,

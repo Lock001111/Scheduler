@@ -1074,9 +1074,6 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
               isActive: dActive,
               isFixedNoRotation: dFixed,
               priorityTier: dTier,
-              useCustomMinMax: false,
-              minTech: null,
-              maxTech: null,
               isIndependentTech: dIndependent,
             }
           : d
@@ -1127,9 +1124,6 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
           isActive: dActive,
           isFixedNoRotation: dFixed,
           priorityTier: dTier,
-          useCustomMinMax: false,
-          minTech: null,
-          maxTech: null,
           isIndependentTech: dIndependent,
         },
       ];
@@ -2162,6 +2156,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               const proposedState: AppState = {
                                 ...state,
                                 technicians: state.technicians.filter((x) => x.uid !== t.uid),
+                                recurringSpecials: state.recurringSpecials.filter((sa) => sa.techUid !== t.uid),
                                 manualRotationOverrides: stripTechFromUnsavedOverrides(state, t.uid),
                               };
                               const oldBuilding = getTargetBuildingForTech(state, t);
@@ -2178,7 +2173,7 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                 showRotationPreview: t.isActive !== false && t.placementMode === 'regular',
                                 extraSummaryLines: [
                                   'Histori jadwal lama tetap tersimpan, namun teknisi tidak akan ikut jadwal berikutnya.',
-                                  'Override rotasi manual teknisi ini pada minggu yang belum tersimpan akan dihapus otomatis.',
+                                  'Override rotasi manual dan penugasan khusus berulang teknisi ini akan ikut dibersihkan.',
                                 ],
                                 logCategory: 'master',
                                 logAction: 'Hapus Teknisi',
@@ -2991,7 +2986,25 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const remainingShifts = state.shifts.filter((x) => x.id !== s.id);
+                                  const fallbackShift =
+                                    remainingShifts.find((x) => x.isActive !== false) || remainingShifts[0];
+                                  const nextSpanCfg = {
+                                    ...state.scheduleSpanConfig,
+                                    startShiftId:
+                                      state.scheduleSpanConfig.startShiftId === s.id
+                                        ? fallbackShift?.id || ''
+                                        : state.scheduleSpanConfig.startShiftId,
+                                    endShiftId:
+                                      state.scheduleSpanConfig.endShiftId === s.id
+                                        ? fallbackShift?.id || ''
+                                        : state.scheduleSpanConfig.endShiftId,
+                                  };
+                                  const affectedFixed = state.technicians.filter((t) => t.fixedShiftId === s.id).length;
+                                  const nextTechs = state.technicians.map((t) =>
+                                    t.fixedShiftId === s.id ? { ...t, fixedShiftId: '' } : t
+                                  );
                                   setPendingConfirm({
                                     title: 'Konfirmasi Hapus Jam Kerja',
                                     description: `Hapus permanen jam kerja ${s.code} · ${s.name} (${s.start}–${s.end})?`,
@@ -3000,20 +3013,25 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                     currentState: state,
                                     proposedState: {
                                       ...state,
-                                      shifts: state.shifts.filter((x) => x.id !== s.id),
+                                      shifts: remainingShifts,
+                                      technicians: nextTechs,
+                                      scheduleSpanConfig: nextSpanCfg,
                                     },
                                     baseWeek: shiftNav.week,
                                     baseYear: shiftNav.year,
                                     showRotationPreview: deptCount > 0 || techCount > 0,
                                     extraSummaryLines: [
                                       'Histori jadwal yang menyimpan salinan jam khusus tetap aman, namun shift ini tidak tersedia lagi untuk jadwal baru.',
+                                      ...(affectedFixed > 0
+                                        ? [`${affectedFixed} teknisi Fix dengan shift ini akan dikosongkan pilihan shift tetapnya.`]
+                                        : []),
                                     ],
                                     logCategory: 'master',
                                     logAction: 'Hapus Jam Kerja',
                                     logDetail: `${s.code} · ${s.name}`,
                                     successMessage: `Jam kerja ${s.code} dihapus.`,
-                                  })
-                                }
+                                  });
+                                }}
                                 className="rounded p-1.5 text-red-600 hover:bg-red-50"
                                 title="Hapus"
                                 aria-label="Hapus"
@@ -3392,18 +3410,28 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          const removedSkills = new Set(state.skillCategories[cat] || []);
                           const next = { ...state.skillCategories };
                           delete next[cat];
+                          const fallbackSpec = Object.keys(next)[0] || '';
+                          const nextTechs = state.technicians.map((t) => ({
+                            ...t,
+                            specialty: t.specialty === cat ? fallbackSpec : t.specialty,
+                            skills: (t.skills || []).filter((item) => !removedSkills.has(item)),
+                          }));
                           setPendingConfirm({
                             title: 'Konfirmasi Hapus Kategori Skill',
                             description: `Hapus kategori skill "${cat}" beserta seluruh item keterampilan di dalamnya?`,
                             confirmLabel: 'Ya, Hapus Kategori',
                             variant: 'danger',
                             currentState: state,
-                            proposedState: { ...state, skillCategories: next },
+                            proposedState: { ...state, skillCategories: next, technicians: nextTechs },
                             baseWeek: techNav.week,
                             baseYear: techNav.year,
                             showRotationPreview: false,
+                            extraSummaryLines: [
+                              'Skill terkait pada profil teknisi ikut dibersihkan agar tidak menyisakan referensi usang.',
+                            ],
                             logCategory: 'master',
                             logAction: 'Hapus Kategori Skill',
                             logDetail: cat,
@@ -3439,6 +3467,10 @@ export const MasterRotationTab: React.FC<MasterRotationTabProps> = ({
                                     ...state.skillCategories,
                                     [cat]: state.skillCategories[cat].filter((x) => x !== sk),
                                   },
+                                  technicians: state.technicians.map((t) => ({
+                                    ...t,
+                                    skills: (t.skills || []).filter((item) => item !== sk),
+                                  })),
                                 },
                                 baseWeek: techNav.week,
                                 baseYear: techNav.year,
