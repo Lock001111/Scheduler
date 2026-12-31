@@ -372,6 +372,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
       swaps: editingSch.swaps || [],
       generalNote: editingSch.generalNote || '',
       generalNoteColumns: editingSch.generalNoteColumns,
+      generalNotePosition: editingSch.generalNotePosition,
       manualNotes: editingSch.manualNotes || {},
       autoCustomShiftNoteKeys: editingSch.autoCustomShiftNoteKeys,
     });

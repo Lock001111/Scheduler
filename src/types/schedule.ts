@@ -9,6 +9,8 @@ export type OutputTextCase = 'normal' | 'capitalize' | 'uppercase';
 export type OutputPeriodFontSize = 'sm' | 'md' | 'lg' | 'xl';
 export type OutputPeriodPosition = 'left' | 'center' | 'right';
 export type OutputPeriodWeight = 'normal' | 'semibold' | 'bold';
+export type OutputTableFitMode = 'scale_to_container' | 'fit_container';
+export type GeneralNotePosition = 'bottom' | 'right';
 export type TechLevelCategory = 'senior' | 'middle' | 'entry' | 'neutral';
 
 export interface TechLevelDefinition {
@@ -43,6 +45,7 @@ export interface OutputTableStyleConfig {
   periodShowBox: boolean;
   tableScaleWidth?: number; // 60..140 (percent)
   tableScaleHeight?: number; // 60..160 (percent)
+  tableFitMode?: OutputTableFitMode; // 'scale_to_container' | 'fit_container'
   tableColWidths?: OutputTableColWidths;
 }
 
@@ -232,6 +235,7 @@ export interface ScheduleRecord {
   swaps: SwapRecord[];
   generalNote: string;
   generalNoteColumns?: string[];
+  generalNotePosition?: GeneralNotePosition;
   manualNotes: Record<string, string>; // keyed by stableKey (fallback slotId)
   autoCustomShiftNoteKeys?: string[];
   createdAt: string;

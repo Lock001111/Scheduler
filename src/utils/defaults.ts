@@ -116,6 +116,7 @@ export const DEFAULT_OUTPUT_STYLE_CONFIG: OutputTableStyleConfig = {
   periodShowBox: true,
   tableScaleWidth: 100,
   tableScaleHeight: 100,
+  tableFitMode: 'scale_to_container',
 };
 
 export function normalizeOutputStyleConfig(raw: unknown): OutputTableStyleConfig {
@@ -177,6 +178,7 @@ export function normalizeOutputStyleConfig(raw: unknown): OutputTableStyleConfig
     periodShowBox: typeof r.periodShowBox === 'boolean' ? r.periodShowBox : true,
     tableScaleWidth: clampNum(r.tableScaleWidth, 60, 140, 100),
     tableScaleHeight: clampNum(r.tableScaleHeight, 60, 160, 100),
+    tableFitMode: r.tableFitMode === 'fit_container' ? 'fit_container' : 'scale_to_container',
     ...(cleanedCw && Object.keys(cleanedCw).length > 0 ? { tableColWidths: cleanedCw } : {}),
   };
 }
@@ -742,6 +744,7 @@ export function normalizeStateData(raw: unknown): AppState {
       ...(Array.isArray(rec.generalNoteColumns)
         ? { generalNoteColumns: rec.generalNoteColumns.map((c) => (typeof c === 'string' ? c : '')) }
         : {}),
+      ...(rec.generalNotePosition === 'right' ? { generalNotePosition: 'right' as const } : {}),
       manualNotes: rec.manualNotes || {},
       ...(Array.isArray(rec.autoCustomShiftNoteKeys)
         ? { autoCustomShiftNoteKeys: rec.autoCustomShiftNoteKeys.filter((k): k is string => typeof k === 'string') }

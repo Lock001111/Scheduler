@@ -485,6 +485,7 @@ interface BuildScheduleParams {
   swaps?: ScheduleRecord['swaps'];
   generalNote?: string;
   generalNoteColumns?: string[];
+  generalNotePosition?: 'bottom' | 'right';
   manualNotes?: Record<string, string>;
   autoCustomShiftNoteKeys?: string[];
 }
@@ -2180,6 +2181,7 @@ export function buildScheduleRecord(rawStateRef: AppState, params: BuildSchedule
     ...(Array.isArray(params.generalNoteColumns) && params.generalNoteColumns.length > 1
       ? { generalNoteColumns: [...params.generalNoteColumns] }
       : {}),
+    ...(params.generalNotePosition === 'right' ? { generalNotePosition: 'right' } : {}),
     manualNotes: params.manualNotes ? JSON.parse(JSON.stringify(params.manualNotes)) : {},
     ...(Array.isArray(params.autoCustomShiftNoteKeys) && params.autoCustomShiftNoteKeys.length > 0
       ? { autoCustomShiftNoteKeys: [...params.autoCustomShiftNoteKeys] }

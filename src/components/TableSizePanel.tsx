@@ -1,33 +1,46 @@
 import React from 'react';
-import { RotateCcw, SlidersHorizontal, X } from 'lucide-react';
-import type { AppState, OutputMode, OutputTableStyleConfig, ScheduleRecord } from '../types/schedule';
+import { Check, Maximize2, Minimize2, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import type {
+  AppState,
+  OutputMode,
+  OutputTableFitMode,
+  OutputTableStyleConfig,
+  ScheduleRecord,
+} from '../types/schedule';
 import { normalizeOutputStyleConfig } from '../utils/defaults';
 import { buildModeDeptStructure } from '../utils/outputView';
 
 interface TableSizePanelProps {
   open: boolean;
-  onClose: () => void;
   schedule: ScheduleRecord | null;
   state: AppState;
   outputMode: OutputMode;
   isCompact: boolean;
-  onUpdateStyle: (patch: Partial<OutputTableStyleConfig>) => void;
+  draftStyle: OutputTableStyleConfig;
+  hasChanges: boolean;
+  onChangeDraft: (patch: Partial<OutputTableStyleConfig>) => void;
+  onSave: () => void;
+  onCancel: () => void;
 }
 
 export const TableSizePanel: React.FC<TableSizePanelProps> = ({
   open,
-  onClose,
   schedule,
   state,
   outputMode,
   isCompact,
-  onUpdateStyle,
+  draftStyle,
+  hasChanges,
+  onChangeDraft,
+  onSave,
+  onCancel,
 }) => {
   if (!open) return null;
 
-  const cfg = normalizeOutputStyleConfig(state.outputStyleConfig);
+  const cfg = normalizeOutputStyleConfig(draftStyle);
   const widthPct = cfg.tableScaleWidth ?? 100;
   const heightPct = cfg.tableScaleHeight ?? 100;
+  const fitMode: OutputTableFitMode = cfg.tableFitMode === 'fit_container' ? 'fit_container' : 'scale_to_container';
   const colWidths = cfg.tableColWidths || {};
 
   const bData = schedule ? buildModeDeptStructure(schedule, state, isCompact) : [];
@@ -85,7 +98,7 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
     const nextMatrix = { ...(colWidths.matrix || {}) };
     if (px <= 0) delete nextMatrix[key];
     else nextMatrix[key] = px;
-    onUpdateStyle({
+    onChangeDraft({
       tableColWidths: {
         ...colWidths,
         matrix: Object.keys(nextMatrix).length > 0 ? nextMatrix : undefined,
@@ -96,7 +109,7 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
   const updateListCol = (idx: number, px: number) => {
     const next = listCols.map((c, i) => currentListArr[i] || c.defaultPx);
     next[idx] = px;
-    onUpdateStyle({
+    onChangeDraft({
       tableColWidths: {
         ...colWidths,
         [listKey]: next,
@@ -105,9 +118,10 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
   };
 
   const resetAll = () => {
-    onUpdateStyle({
+    onChangeDraft({
       tableScaleWidth: 100,
       tableScaleHeight: 100,
+      tableFitMode: 'scale_to_container',
       tableColWidths: undefined,
     });
   };
@@ -116,51 +130,95 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
     if (outputMode === 'matrix') {
       const nextCw = { ...colWidths };
       delete nextCw.matrix;
-      onUpdateStyle({ tableColWidths: Object.keys(nextCw).length > 0 ? nextCw : undefined });
+      onChangeDraft({ tableColWidths: Object.keys(nextCw).length > 0 ? nextCw : undefined });
     } else {
       const nextCw = { ...colWidths };
       delete nextCw[listKey];
-      onUpdateStyle({ tableColWidths: Object.keys(nextCw).length > 0 ? nextCw : undefined });
+      onChangeDraft({ tableColWidths: Object.keys(nextCw).length > 0 ? nextCw : undefined });
     }
   };
 
   return (
     <div className="no-export mb-3.5 rounded-xl border border-blue-200 bg-blue-50/45 p-3 sm:p-4 text-xs space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/80 pb-2">
-        <div className="flex items-center gap-2 font-bold text-blue-950">
-          <SlidersHorizontal className="h-4 w-4 text-blue-800" />
+        <div className="flex flex-wrap items-center gap-2 font-bold text-blue-950">
+          <SlidersHorizontal className="h-4 w-4 text-blue-800 shrink-0" />
           <span>Pengaturan Ukuran Tabel &amp; Lebar Kolom</span>
-          <span className="text-[10.5px] font-medium text-slate-600">
-            (Tersimpan otomatis &amp; ikut diterapkan pada Export Excel/PNG)
-          </span>
+          {hasChanges ? (
+            <span className="text-[10.5px] font-semibold text-amber-800">
+              • Preview aktif (belum disimpan)
+            </span>
+          ) : (
+            <span className="text-[10.5px] font-medium text-slate-600">
+              (Klik Simpan untuk menerapkan ke tampilan &amp; Export Excel/PNG)
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={resetAll}
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-            title="Kembalikan lebar, tinggi, dan semua kolom ke default"
+            title="Kembalikan draf lebar, tinggi, mode skala, dan semua kolom ke default"
           >
             <RotateCcw className="h-3 w-3" />
-            Reset Semua
+            Reset Default
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={onCancel}
             className="rounded-md p-1 text-slate-500 hover:bg-white hover:text-slate-900"
-            title="Tutup panel ukuran"
-            aria-label="Tutup panel ukuran"
+            title="Batal & tutup panel ukuran"
+            aria-label="Batal & tutup panel ukuran"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
       </div>
 
+      {/* Container Fit / Proportional Scaling Mode */}
+      <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-slate-700">Penyesuaian Ukuran Tabel &amp; Kontainer</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => onChangeDraft({ tableFitMode: 'scale_to_container' })}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                fitMode === 'scale_to_container'
+                  ? 'border-blue-700 bg-blue-800 text-white'
+                  : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Skala Tabel ke Kontainer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeDraft({ tableFitMode: 'fit_container' })}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                fitMode === 'fit_container'
+                  ? 'border-blue-700 bg-blue-800 text-white'
+                  : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Minimize2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Kontainer Mengikuti Tabel</span>
+            </button>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-500">
+          {fitMode === 'scale_to_container'
+            ? 'Lebar kolom, tinggi baris, dan ukuran font diskalakan proporsional dengan rasio yang sama agar memenuhi kontainer tanpa ruang kosong.'
+            : 'Ukuran kontainer (dan PNG) menyesuaikan ukuran asli tabel secara rapat tanpa ruang kosong berlebih.'}
+        </p>
+      </div>
+
       {/* Global Table Width & Row Height */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 space-y-1.5">
           <div className="flex items-center justify-between">
-            <label className="font-semibold text-slate-700">Lebar Seluruh Tabel (Skala Kolom)</label>
+            <label className="font-semibold text-slate-700">Rasio Lebar Seluruh Tabel</label>
             <span className="font-mono-data font-bold text-blue-900">{widthPct}%</span>
           </div>
           <div className="flex items-center gap-2">
@@ -170,7 +228,7 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
               max={140}
               step={5}
               value={widthPct}
-              onChange={(e) => onUpdateStyle({ tableScaleWidth: Number(e.target.value) })}
+              onChange={(e) => onChangeDraft({ tableScaleWidth: Number(e.target.value) })}
               className="flex-1 accent-blue-700"
             />
             <input
@@ -178,7 +236,9 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
               min={60}
               max={140}
               value={widthPct}
-              onChange={(e) => onUpdateStyle({ tableScaleWidth: Math.min(140, Math.max(60, Number(e.target.value) || 100)) })}
+              onChange={(e) =>
+                onChangeDraft({ tableScaleWidth: Math.min(140, Math.max(60, Number(e.target.value) || 100)) })
+              }
               className="w-16 rounded border border-slate-300 px-2 py-1 text-right font-mono-data text-[11px]"
             />
           </div>
@@ -186,7 +246,7 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
 
         <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 space-y-1.5">
           <div className="flex items-center justify-between">
-            <label className="font-semibold text-slate-700">Tinggi Baris Tabel (Padding Otomatis)</label>
+            <label className="font-semibold text-slate-700">Rasio Tinggi Baris Tabel</label>
             <span className="font-mono-data font-bold text-blue-900">{heightPct}%</span>
           </div>
           <div className="flex items-center gap-2">
@@ -196,7 +256,7 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
               max={160}
               step={5}
               value={heightPct}
-              onChange={(e) => onUpdateStyle({ tableScaleHeight: Number(e.target.value) })}
+              onChange={(e) => onChangeDraft({ tableScaleHeight: Number(e.target.value) })}
               className="flex-1 accent-blue-700"
             />
             <input
@@ -204,7 +264,9 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
               min={60}
               max={160}
               value={heightPct}
-              onChange={(e) => onUpdateStyle({ tableScaleHeight: Math.min(160, Math.max(60, Number(e.target.value) || 100)) })}
+              onChange={(e) =>
+                onChangeDraft({ tableScaleHeight: Math.min(160, Math.max(60, Number(e.target.value) || 100)) })
+              }
               className="w-16 rounded border border-slate-300 px-2 py-1 text-right font-mono-data text-[11px]"
             />
           </div>
@@ -215,7 +277,7 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
       <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-semibold text-slate-700">
-            Lebar Kolom Individual — Mode{' '}
+            Rasio Lebar Kolom Individual — Mode{' '}
             <span className="text-blue-900">
               {outputMode === 'matrix' ? 'Matriks Shift' : outputMode === 'dept' ? 'Per Bagian' : 'Per Jam Kerja'}
               {isCompact ? ' (Compact)' : ' (Standar)'}
@@ -294,6 +356,25 @@ export const TableSizePanel: React.FC<TableSizePanelProps> = ({
             ))}
           </div>
         )}
+      </div>
+
+      {/* Explicit Save / Cancel Bar */}
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-blue-200/80 pt-2.5">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+        >
+          Batal
+        </button>
+        <button
+          type="button"
+          onClick={onSave}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-900 shadow-xs"
+        >
+          <Check className="h-3.5 w-3.5" />
+          Simpan Pengaturan
+        </button>
       </div>
     </div>
   );

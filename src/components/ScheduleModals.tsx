@@ -3,6 +3,7 @@ import { Columns2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
   AppState,
   EffectiveAssignment,
+  GeneralNotePosition,
   OutputMode,
   ScheduleAssignment,
   ScheduleRecord,
@@ -26,6 +27,8 @@ import {
   getSlotNote,
   makeStableKey,
 } from '../utils/scheduler';
+import { getGeneralNoteColumns } from '../utils/outputView';
+import { normalizeOutputStyleConfig } from '../utils/defaults';
 import { GeneralNoteBlock } from './GeneralNoteBlock';
 import { Modal } from './Modal';
 import { OutputHeaderBanner } from './OutputHeaderBanner';
@@ -818,7 +821,12 @@ interface ManualNotesModalProps {
   onClose: () => void;
   schedule: ScheduleRecord | null;
   state: AppState;
-  onSaveNotes: (generalNote: string, slotNotes: Record<string, string>, generalNoteColumns?: string[]) => void;
+  onSaveNotes: (
+    generalNote: string,
+    slotNotes: Record<string, string>,
+    generalNoteColumns?: string[],
+    generalNotePosition?: GeneralNotePosition
+  ) => void;
 }
 
 interface GroupedTechEntry {
@@ -908,6 +916,7 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
   const [isMultiCol, setIsMultiCol] = useState(false);
   const [colCount, setColCount] = useState<2 | 3>(2);
   const [noteCols, setNoteCols] = useState<string[]>(['', '']);
+  const [notePosition, setNotePosition] = useState<GeneralNotePosition>('bottom');
   const [techNotes, setTechNotes] = useState<Record<string, string>>({});
   const [initialTechNotes, setInitialTechNotes] = useState<Record<string, string>>({});
   const [initialNoteKeysByTech, setInitialNoteKeysByTech] = useState<Record<string, string[]>>({});
@@ -1031,6 +1040,7 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
         setNoteCols([schedule.generalNote || '', '']);
         setGeneralNote(schedule.generalNote || '');
       }
+      setNotePosition(schedule.generalNotePosition === 'right' ? 'right' : 'bottom');
 
       const initial: Record<string, string> = {};
       const initialKeys: Record<string, string[]> = {};
@@ -1121,9 +1131,9 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
       const trimmedCols = noteCols.slice(0, colCount).map((c) => c.replace(/\s+$/, ''));
       const nonEmpty = trimmedCols.filter((c) => c.trim().length > 0);
       const joined = nonEmpty.join('\n\n');
-      onSaveNotes(joined, cleanedSlots, nonEmpty.length > 1 ? trimmedCols : undefined);
+      onSaveNotes(joined, cleanedSlots, nonEmpty.length > 1 ? trimmedCols : undefined, notePosition);
     } else {
-      onSaveNotes(generalNote.replace(/\s+$/, ''), cleanedSlots, undefined);
+      onSaveNotes(generalNote.replace(/\s+$/, ''), cleanedSlots, undefined, notePosition);
     }
     onClose();
   };
@@ -1246,7 +1256,11 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <label className="block text-xs font-bold text-slate-800">
-                Catatan Tambahan Umum (Muncul di Bawah Tabel, Excel &amp; PNG)
+                Catatan Tambahan Umum (
+                {notePosition === 'right'
+                  ? 'Sisi Kanan Tabel — kolom menjadi baris'
+                  : 'Di Bawah Tabel'}
+                , Excel &amp; PNG)
               </label>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 Tekan <kbd className="rounded border border-slate-300 bg-slate-100 px-1 py-0.5 font-mono text-[10px]">Tab</kbd> untuk indentasi sejajar ·{' '}
@@ -1254,6 +1268,28 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setNotePosition('bottom')}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    notePosition === 'bottom' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  title="Tampilkan catatan di bawah tabel jadwal (multi-kolom ke samping)"
+                >
+                  Bawah Tabel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNotePosition('right')}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    notePosition === 'right' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  title="Tampilkan catatan di sisi kanan tabel (kolom otomatis menjadi baris)"
+                >
+                  Sisi Kanan
+                </button>
+              </div>
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                 <input
                   type="checkbox"
@@ -1321,6 +1357,23 @@ export const ManualNotesModal: React.FC<ManualNotesModalProps> = ({
                 ) : (
                   <div className="text-xs italic text-slate-400">Belum ada catatan umum.</div>
                 )
+              ) : notePosition === 'right' ? (
+                <div className="flex flex-col gap-2.5 max-w-[260px] rounded-md border border-slate-200 bg-white p-2.5">
+                  {Array.from({ length: colCount }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className={`whitespace-pre-wrap break-words font-mono-data text-[11px] leading-relaxed text-slate-800 ${
+                        idx > 0 ? 'border-t border-slate-200 pt-2.5' : ''
+                      }`}
+                    >
+                      {(noteCols[idx] || '').trim() ? (
+                        <RichText text={(noteCols[idx] || '').replace(/\s+$/, '')} tabSize={4} />
+                      ) : (
+                        <span className="italic text-slate-400">(Baris {idx + 1} kosong)</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <div className={`grid grid-cols-1 gap-3 sm:gap-0 ${colCount === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
                   {Array.from({ length: colCount }).map((_, idx) => (
@@ -1762,41 +1815,64 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4">
-          <OutputHeaderBanner
-            schedule={schedule}
-            state={state}
-            fallbackWeek={schedule.weekNumber}
-            fallbackYear={schedule.year}
-            titleClassName="text-sm sm:text-base font-extrabold text-blue-950"
-            borderClassName="border-b-2 border-blue-950 pb-3 mb-3"
-          />
-          <OutputTable
-            schedule={schedule}
-            state={state}
-            outputMode={outputMode}
-            displayOptions={displayOptions}
-            isCompact={isCompact}
-          />
-          {type === 'image' && schedule.swaps.length > 0 && (
-            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-              <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
-              <ul className="list-disc pl-5 space-y-0.5">
-                {schedule.swaps.map((sw) => (
-                  <li key={sw.id}>
-                    <strong>
-                      {sw.participants
-                        .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
-                        .join(' → ')}
-                    </strong>
-                    {sw.note ? ` — ${sw.note}` : ''}
-                  </li>
-                ))}
-              </ul>
+        {(() => {
+          const previewStyleCfg = normalizeOutputStyleConfig(state.outputStyleConfig);
+          const isFitContainer = previewStyleCfg.tableFitMode === 'fit_container';
+          const hasNotes = getGeneralNoteColumns(schedule).length > 0;
+          const isNoteRight = hasNotes && schedule.generalNotePosition === 'right';
+          return (
+            <div className={`rounded-lg border border-slate-200 bg-white p-2.5 sm:p-4 ${isFitContainer ? 'w-fit max-w-full mx-auto' : 'w-full'}`}>
+              <OutputHeaderBanner
+                schedule={schedule}
+                state={state}
+                fallbackWeek={schedule.weekNumber}
+                fallbackYear={schedule.year}
+                titleClassName="text-sm sm:text-base font-extrabold text-blue-950"
+                borderClassName="border-b-2 border-blue-950 pb-3 mb-3"
+              />
+              {isNoteRight ? (
+                <div className="flex flex-col md:flex-row items-stretch gap-3">
+                  <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+                    <OutputTable
+                      schedule={schedule}
+                      state={state}
+                      outputMode={outputMode}
+                      displayOptions={displayOptions}
+                      isCompact={isCompact}
+                    />
+                  </div>
+                  <GeneralNoteBlock schedule={schedule} position="right" />
+                </div>
+              ) : (
+                <OutputTable
+                  schedule={schedule}
+                  state={state}
+                  outputMode={outputMode}
+                  displayOptions={displayOptions}
+                  isCompact={isCompact}
+                />
+              )}
+              {type === 'image' && schedule.swaps.length > 0 && (
+                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                  <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+                  <ul className="list-disc pl-5 space-y-0.5">
+                    {schedule.swaps.map((sw) => (
+                      <li key={sw.id}>
+                        <strong>
+                          {sw.participants
+                            .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                            .join(' → ')}
+                        </strong>
+                        {sw.note ? ` — ${sw.note}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {!isNoteRight && <GeneralNoteBlock schedule={schedule} position="bottom" />}
             </div>
-          )}
-          <GeneralNoteBlock schedule={schedule} />
-        </div>
+          );
+        })()}
       </div>
     </Modal>
   );

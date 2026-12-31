@@ -22,6 +22,7 @@ import {
 import type {
   ActivityLogCategory,
   AppState,
+  GeneralNotePosition,
   OutputDisplayOptions,
   OutputMode,
   OutputTableStyleConfig,
@@ -36,7 +37,7 @@ import { appendActivityLog } from '../utils/activityLogger';
 import { computeSpanDatesForWeek, formatDateID, getActualWeekInfo, getDayName, getWeekDiff, stepWeekPair, uid } from '../utils/dates';
 import { normalizeOutputStyleConfig } from '../utils/defaults';
 import { exportElementToPng, exportScheduleToExcel } from '../utils/exportUtils';
-import { buildModeDeptStructure } from '../utils/outputView';
+import { buildModeDeptStructure, getGeneralNoteColumns } from '../utils/outputView';
 import {
   applyAutoCustomShiftNotes,
   buildScheduleRecord,
@@ -166,18 +167,62 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const [exportPreviewType, setExportPreviewType] = useState<'excel' | 'image' | null>(null);
   const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
   const [showTableSizePanel, setShowTableSizePanel] = useState(false);
+  const [draftTableStyle, setDraftTableStyle] = useState<OutputTableStyleConfig | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{
     modal: PendingConfirmedAction;
     after?: () => void;
   } | null>(null);
 
-  const handleUpdateOutputStyle = (patch: Partial<OutputTableStyleConfig>) => {
-    const current = normalizeOutputStyleConfig(state.outputStyleConfig);
-    const nextStyle: OutputTableStyleConfig = { ...current, ...patch };
-    onSaveState({
-      ...state,
-      outputStyleConfig: nextStyle,
-    });
+  const savedTableStyle = normalizeOutputStyleConfig(state.outputStyleConfig);
+  const effectiveTableStyle = showTableSizePanel && draftTableStyle ? draftTableStyle : savedTableStyle;
+  const hasTableStyleChanges = Boolean(
+    draftTableStyle && JSON.stringify(draftTableStyle) !== JSON.stringify(savedTableStyle)
+  );
+  const isFitContainer = effectiveTableStyle.tableFitMode === 'fit_container';
+
+  const handleToggleTableSizePanel = () => {
+    if (showTableSizePanel) {
+      setDraftTableStyle(null);
+      setShowTableSizePanel(false);
+    } else {
+      setDraftTableStyle(savedTableStyle);
+      setShowTableSizePanel(true);
+    }
+  };
+
+  const handleChangeDraftTableStyle = (patch: Partial<OutputTableStyleConfig>) => {
+    setDraftTableStyle((prev) => ({ ...(prev ?? savedTableStyle), ...patch }));
+  };
+
+  const handleSaveTableStyle = () => {
+    if (!draftTableStyle) {
+      setShowTableSizePanel(false);
+      return;
+    }
+    const normalized = normalizeOutputStyleConfig(draftTableStyle);
+    onSaveState(
+      appendActivityLog(
+        {
+          ...state,
+          outputStyleConfig: normalized,
+        },
+        'pengaturan',
+        'Simpan Ukuran Tabel Output',
+        `Menyimpan ukuran tabel (mode: ${
+          normalized.tableFitMode === 'fit_container'
+            ? 'Kontainer Mengikuti Tabel'
+            : 'Skala ke Kontainer'
+        }, lebar: ${normalized.tableScaleWidth}%, tinggi: ${normalized.tableScaleHeight}%).`
+      )
+    );
+    setDraftTableStyle(null);
+    setShowTableSizePanel(false);
+    onNotify('Pengaturan ukuran tabel disimpan.', 'success');
+  };
+
+  const handleCancelTableSizePanel = () => {
+    setDraftTableStyle(null);
+    setShowTableSizePanel(false);
   };
 
   // Weekly custom shift builder form state
@@ -834,10 +879,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const handleSaveManualNotes = (
     generalNote: string,
     manualNotes: Record<string, string>,
-    generalNoteColumns?: string[]
+    generalNoteColumns?: string[],
+    generalNotePosition?: GeneralNotePosition
   ) => {
     if (!activeSchedule) return;
-    const { generalNoteColumns: _oldCols, ...restSch } = activeSchedule;
+    const {
+      generalNoteColumns: _oldCols,
+      generalNotePosition: _oldPos,
+      ...restSch
+    } = activeSchedule;
     const updatedSch: ScheduleRecord = {
       ...restSch,
       generalNote,
@@ -845,6 +895,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       ...(Array.isArray(generalNoteColumns) && generalNoteColumns.length > 1
         ? { generalNoteColumns }
         : {}),
+      ...(generalNotePosition === 'right' ? { generalNotePosition: 'right' } : {}),
     };
     onSaveState(
       appendActivityLog(
@@ -1646,7 +1697,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setShowTableSizePanel((v) => !v)}
+              onClick={handleToggleTableSizePanel}
               className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 showTableSizePanel
                   ? 'border-blue-700 bg-blue-800 text-white hover:bg-blue-900'
@@ -1747,102 +1798,142 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         {/* Live Table Size & Column Width Controls (no-export) */}
         <TableSizePanel
           open={showTableSizePanel}
-          onClose={() => setShowTableSizePanel(false)}
+          draftStyle={effectiveTableStyle}
+          hasChanges={hasTableStyleChanges}
           schedule={activeSchedule}
           state={state}
           outputMode={outputMode}
           isCompact={isCompactOutput}
-          onUpdateStyle={handleUpdateOutputStyle}
+          onChangeDraft={handleChangeDraftTableStyle}
+          onSave={handleSaveTableStyle}
+          onCancel={handleCancelTableSizePanel}
         />
 
         {/* Exportable Printable Banner + Table WITH Right-Side Icon Action Rail */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-start gap-2.5 sm:gap-3">
-          <div ref={exportAreaRef} className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-[#f8fafd] p-2.5 sm:p-4">
-            <OutputHeaderBanner
-              schedule={activeSchedule}
-              state={state}
-              fallbackWeek={dashboard.weekNumber}
-              fallbackYear={dashboard.year}
-              showSavedTimestamp
-              rightControls={
-                <div className="inline-flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={activeHistIdx <= 0}
-                    onClick={() => activeHistIdx > 0 && onSelectSchedule(sortedHistoryAsc[activeHistIdx - 1])}
-                    className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
-                    title="Jadwal Tersimpan Sebelumnya"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-                  {(() => {
-                    const outW = activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber;
-                    const outY = activeSchedule ? activeSchedule.year : dashboard.year;
-                    const isOutCur = outW === actual.week && outY === actual.year;
-                    const isOutNxt = outW === nextActual.week && outY === nextActual.year;
-                    return (
-                      <span
-                        className={`rounded-md border px-2.5 sm:px-3 py-1 text-xs font-bold font-mono-data tabular-nums ${
-                          isOutCur
-                            ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
-                            : isOutNxt
-                              ? 'bg-sky-100 border-sky-300 text-sky-900'
-                              : 'bg-[#eef3fa] border-slate-200 text-slate-800'
-                        }`}
-                      >
-                        Week #{outW} ({outY})
-                      </span>
-                    );
-                  })()}
-                  <button
-                    type="button"
-                    disabled={activeHistIdx === -1 || activeHistIdx >= sortedHistoryAsc.length - 1}
-                    onClick={() =>
-                      activeHistIdx !== -1 &&
-                      activeHistIdx < sortedHistoryAsc.length - 1 &&
-                      onSelectSchedule(sortedHistoryAsc[activeHistIdx + 1])
-                    }
-                    className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
-                    title="Jadwal Tersimpan Berikutnya"
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
+        {(() => {
+          const hasGeneralNotes = Boolean(
+            activeSchedule && getGeneralNoteColumns(activeSchedule).length > 0
+          );
+          const isNoteRight = Boolean(
+            hasGeneralNotes && activeSchedule?.generalNotePosition === 'right'
+          );
+          return (
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-start justify-between gap-2.5 sm:gap-3">
+          <div className={isFitContainer ? 'flex-1 min-w-0 overflow-x-auto' : 'flex-1 min-w-0'}>
+            <div
+              ref={exportAreaRef}
+              className={`${
+                isFitContainer ? 'w-fit max-w-full' : 'w-full'
+              } rounded-lg border border-slate-200 bg-[#f8fafd] p-2.5 sm:p-4`}
+            >
+              <OutputHeaderBanner
+                schedule={activeSchedule}
+                state={state}
+                fallbackWeek={dashboard.weekNumber}
+                fallbackYear={dashboard.year}
+                showSavedTimestamp
+                rightControls={
+                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={activeHistIdx <= 0}
+                      onClick={() => activeHistIdx > 0 && onSelectSchedule(sortedHistoryAsc[activeHistIdx - 1])}
+                      className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                      title="Jadwal Tersimpan Sebelumnya"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    {(() => {
+                      const outW = activeSchedule ? activeSchedule.weekNumber : dashboard.weekNumber;
+                      const outY = activeSchedule ? activeSchedule.year : dashboard.year;
+                      const isOutCur = outW === actual.week && outY === actual.year;
+                      const isOutNxt = outW === nextActual.week && outY === nextActual.year;
+                      return (
+                        <span
+                          className={`rounded-md border px-2.5 sm:px-3 py-1 text-xs font-bold font-mono-data tabular-nums ${
+                            isOutCur
+                              ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                              : isOutNxt
+                                ? 'bg-sky-100 border-sky-300 text-sky-900'
+                                : 'bg-[#eef3fa] border-slate-200 text-slate-800'
+                          }`}
+                        >
+                          Week #{outW} ({outY})
+                        </span>
+                      );
+                    })()}
+                    <button
+                      type="button"
+                      disabled={activeHistIdx === -1 || activeHistIdx >= sortedHistoryAsc.length - 1}
+                      onClick={() =>
+                        activeHistIdx !== -1 &&
+                        activeHistIdx < sortedHistoryAsc.length - 1 &&
+                        onSelectSchedule(sortedHistoryAsc[activeHistIdx + 1])
+                      }
+                      className="no-export rounded-md border border-slate-300 bg-white p-1.5 sm:p-1 text-slate-800 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                      title="Jadwal Tersimpan Berikutnya"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                }
+              />
+
+              {isNoteRight ? (
+                <div className="flex flex-col md:flex-row items-stretch gap-3">
+                  <div className={isFitContainer ? 'min-w-0 max-w-full' : 'flex-1 min-w-0'}>
+                    <OutputTable
+                      schedule={activeSchedule}
+                      state={state}
+                      outputMode={outputMode}
+                      isCompact={isCompactOutput}
+                      techFilterUid={techFilterUid}
+                      displayOptions={displayOptions}
+                      styleConfigOverride={effectiveTableStyle}
+                      canQuickEdit={Boolean(activeSchedule)}
+                      onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
+                        shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
+                      }
+                    />
+                  </div>
+                  <GeneralNoteBlock schedule={activeSchedule} position="right" />
                 </div>
-              }
-            />
+              ) : (
+                <OutputTable
+                  schedule={activeSchedule}
+                  state={state}
+                  outputMode={outputMode}
+                  isCompact={isCompactOutput}
+                  techFilterUid={techFilterUid}
+                  displayOptions={displayOptions}
+                  styleConfigOverride={effectiveTableStyle}
+                  canQuickEdit={Boolean(activeSchedule)}
+                  onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
+                    shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
+                  }
+                />
+              )}
 
-            <OutputTable
-              schedule={activeSchedule}
-              state={state}
-              outputMode={outputMode}
-              isCompact={isCompactOutput}
-              techFilterUid={techFilterUid}
-              displayOptions={displayOptions}
-              canQuickEdit={Boolean(activeSchedule)}
-              onQuickEditSlot={(deptId, shiftId, deptLabel, shiftLabel) =>
-                shiftId && setQuickEditTarget({ deptId, shiftId, deptLabel, shiftLabel })
-              }
-            />
+              {activeSchedule && activeSchedule.swaps.length > 0 && (
+                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                  <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
+                  <ul className="list-disc pl-5 space-y-0.5">
+                    {activeSchedule.swaps.map((sw) => (
+                      <li key={sw.id}>
+                        <strong>
+                          {sw.participants
+                            .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
+                            .join(' → ')}
+                        </strong>
+                        {sw.note ? ` — ${sw.note}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
-            {activeSchedule && activeSchedule.swaps.length > 0 && (
-              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-                <div className="font-bold mb-1">Keterangan Tukar Shift (⇄):</div>
-                <ul className="list-disc pl-5 space-y-0.5">
-                  {activeSchedule.swaps.map((sw) => (
-                    <li key={sw.id}>
-                      <strong>
-                        {sw.participants
-                          .map((id) => `⇄ ${state.technicians.find((t) => t.uid === id)?.name || '-'}`)
-                          .join(' → ')}
-                      </strong>
-                      {sw.note ? ` — ${sw.note}` : ''}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            <GeneralNoteBlock schedule={activeSchedule} />
+              {!isNoteRight && <GeneralNoteBlock schedule={activeSchedule} position="bottom" />}
+            </div>
           </div>
 
           {/* Right-Side Vertical Icon Action Rail (strictly outside exportAreaRef & marked no-export) */}
@@ -1944,6 +2035,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             </div>
           </aside>
         </div>
+          );
+        })()}
       </section>
 
       {/* MODALS */}

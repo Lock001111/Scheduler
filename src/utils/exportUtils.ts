@@ -806,16 +806,25 @@ export async function exportScheduleToExcel(
 }
 
 export async function exportElementToPng(element: HTMLElement, fileName: string): Promise<void> {
-  const fullWidth = Math.max(element.scrollWidth, element.offsetWidth);
-  const fullHeight = Math.max(element.scrollHeight, element.offsetHeight);
+  const rect = element.getBoundingClientRect();
+  const isFitContent = element.classList.contains('w-fit');
+  const fullWidth = isFitContent
+    ? Math.ceil(Math.max(rect.width, element.scrollWidth))
+    : Math.ceil(Math.max(element.offsetWidth, rect.width));
+  const fullHeight = Math.ceil(Math.max(element.scrollHeight, rect.height));
+  const captureWinW = Math.max(document.documentElement.scrollWidth, fullWidth + 48);
+  const captureWinH = Math.max(document.documentElement.scrollHeight, fullHeight + 120);
+
   const canvas = await html2canvas(element, {
     scale: 2,
     backgroundColor: '#ffffff',
     useCORS: true,
     scrollX: 0,
     scrollY: 0,
-    windowWidth: Math.max(document.documentElement.scrollWidth, fullWidth + 40),
-    windowHeight: Math.max(document.documentElement.scrollHeight, fullHeight + 120),
+    width: fullWidth,
+    height: fullHeight,
+    windowWidth: captureWinW,
+    windowHeight: captureWinH,
     ignoreElements: (el) => Boolean(el.classList && el.classList.contains('no-export')),
     onclone: (clonedDoc, clonedEl) => {
       // Clear Modal body scroll-lock styles so bottom sections (e.g. Catatan Tambahan) are never clipped
@@ -825,7 +834,7 @@ export async function exportElementToPng(element: HTMLElement, fileName: string)
       clonedDoc.body.style.top = '0px';
       clonedDoc.body.style.left = '0px';
       clonedDoc.body.style.right = 'auto';
-      clonedDoc.body.style.width = 'auto';
+      clonedDoc.body.style.width = `${captureWinW}px`;
       let cur: HTMLElement | null = clonedEl;
       while (cur && cur !== clonedDoc.body) {
         if (cur.style.overflow && cur.style.overflow !== 'visible') {
@@ -838,6 +847,10 @@ export async function exportElementToPng(element: HTMLElement, fileName: string)
       }
       clonedEl.style.overflow = 'visible';
       clonedEl.style.maxHeight = 'none';
+      clonedEl.style.width = `${fullWidth}px`;
+      clonedEl.style.maxWidth = 'none';
+      clonedEl.style.boxSizing = 'border-box';
+      clonedEl.style.flex = 'none';
     },
   });
   const a = document.createElement('a');

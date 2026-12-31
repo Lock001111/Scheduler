@@ -1,16 +1,48 @@
 import React from 'react';
-import type { ScheduleRecord } from '../types/schedule';
+import type { GeneralNotePosition, ScheduleRecord } from '../types/schedule';
 import { getGeneralNoteColumns } from '../utils/outputView';
 import { RichText } from './RichText';
 
 interface GeneralNoteBlockProps {
   schedule: ScheduleRecord | null | undefined;
+  position?: GeneralNotePosition;
   className?: string;
 }
 
-export const GeneralNoteBlock: React.FC<GeneralNoteBlockProps> = ({ schedule, className = '' }) => {
+export const GeneralNoteBlock: React.FC<GeneralNoteBlockProps> = ({
+  schedule,
+  position,
+  className = '',
+}) => {
   const columns = getGeneralNoteColumns(schedule);
   if (columns.length === 0) return null;
+
+  const effPosition: GeneralNotePosition =
+    position || (schedule?.generalNotePosition === 'right' ? 'right' : 'bottom');
+
+  if (effPosition === 'right') {
+    return (
+      <div
+        className={`flex flex-col rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-800 self-stretch w-full md:w-[235px] lg:w-[260px] shrink-0 ${className}`}
+      >
+        <div className="font-bold text-blue-950 pb-1.5 mb-2 border-b border-slate-200/90">
+          Catatan Tambahan:
+        </div>
+        <div className="flex flex-col gap-2.5 flex-1">
+          {columns.map((col, idx) => (
+            <div
+              key={idx}
+              className={`whitespace-pre-wrap break-words font-mono-data text-[11px] leading-relaxed text-slate-800 ${
+                idx > 0 ? 'border-t border-slate-200 pt-2.5' : ''
+              }`}
+            >
+              <RichText text={col} tabSize={4} />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   const gridClass =
     columns.length >= 3
@@ -20,7 +52,9 @@ export const GeneralNoteBlock: React.FC<GeneralNoteBlockProps> = ({ schedule, cl
         : 'block';
 
   return (
-    <div className={`mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800 ${className}`}>
+    <div
+      className={`mt-3 w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800 ${className}`}
+    >
       <div className="font-bold text-blue-950 mb-1.5">Catatan Tambahan:</div>
       <div className={gridClass}>
         {columns.map((col, idx) => {
