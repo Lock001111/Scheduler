@@ -216,6 +216,23 @@ export interface ManualRotationSlotEntry {
   scope: 'this_week' | 'future';
 }
 
+export type ScheduleChangeCategory =
+  | 'generate'
+  | 'edit_jadwal'
+  | 'quick_edit'
+  | 'tukar_shift'
+  | 'lembur'
+  | 'catatan'
+  | 'histori';
+
+export interface ScheduleChangeLogEntry {
+  id: string;
+  timestamp: string;
+  category: ScheduleChangeCategory;
+  action: string;
+  detail: string;
+}
+
 export interface ScheduleRecord {
   id: string;
   weekNumber: number;
@@ -239,6 +256,8 @@ export interface ScheduleRecord {
   manualNotes: Record<string, string>; // keyed by stableKey (fallback slotId)
   autoCustomShiftNoteKeys?: string[];
   createdAt: string;
+  updatedAt?: string;
+  changeLog?: ScheduleChangeLogEntry[];
   warnings?: string[];
   canonicalRotation?: Record<string, {
     logicalShiftGroup: 'shift1' | 'shift2' | 'shift3' | 'nonshift';
@@ -375,6 +394,7 @@ export interface OvertimeLogEntry {
   sourceScheduleId?: string;
   sourceOvertimePlanId?: string;
   sourceOvertimeAssignmentId?: string;
+  sourceOvertimeAssignmentIds?: string[];
 }
 
 export type ActivityLogCategory =

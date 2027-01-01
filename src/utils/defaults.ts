@@ -768,6 +768,35 @@ export function normalizeStateData(raw: unknown): AppState {
         ? { autoCustomShiftNoteKeys: rec.autoCustomShiftNoteKeys.filter((k): k is string => typeof k === 'string') }
         : {}),
       createdAt: rec.createdAt || new Date().toISOString(),
+      ...(rec.updatedAt ? { updatedAt: String(rec.updatedAt) } : {}),
+      ...(Array.isArray(rec.changeLog)
+        ? {
+            changeLog: rec.changeLog
+              .filter((c) => c && typeof c === 'object')
+              .map((c, cIdx) => {
+                const ce = c as unknown as Record<string, unknown>;
+                const validCats = [
+                  'generate',
+                  'edit_jadwal',
+                  'quick_edit',
+                  'tukar_shift',
+                  'lembur',
+                  'catatan',
+                  'histori',
+                ];
+                const cat = validCats.includes(String(ce.category))
+                  ? (String(ce.category) as NonNullable<ScheduleRecord['changeLog']>[number]['category'])
+                  : 'edit_jadwal';
+                return {
+                  id: String(ce.id || `chg-${cIdx}-${Math.random().toString(36).slice(2, 6)}`),
+                  timestamp: String(ce.timestamp || rec.createdAt || new Date().toISOString()),
+                  category: cat,
+                  action: String(ce.action || 'Perubahan Jadwal'),
+                  detail: String(ce.detail || ''),
+                };
+              }),
+          }
+        : {}),
       warnings: Array.isArray(rec.warnings) ? rec.warnings : [],
       ...(rec.canonicalRotation && typeof rec.canonicalRotation === 'object'
         ? { canonicalRotation: rec.canonicalRotation }
@@ -954,6 +983,9 @@ export function normalizeStateData(raw: unknown): AppState {
             ...(ol.sourceOvertimePlanId ? { sourceOvertimePlanId: String(ol.sourceOvertimePlanId) } : {}),
             ...(ol.sourceOvertimeAssignmentId
               ? { sourceOvertimeAssignmentId: String(ol.sourceOvertimeAssignmentId) }
+              : {}),
+            ...(Array.isArray(ol.sourceOvertimeAssignmentIds) && ol.sourceOvertimeAssignmentIds.length > 0
+              ? { sourceOvertimeAssignmentIds: ol.sourceOvertimeAssignmentIds.map(String) }
               : {}),
           };
         })

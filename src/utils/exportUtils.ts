@@ -17,7 +17,11 @@ import {
   splitShiftLabelAndTime,
 } from './outputView';
 import { getEffectiveAssignments } from './scheduler';
-import { formatOvertimePlanPeriod, getDistinctShiftKeysFromPlan } from './overtimeSync';
+import {
+  formatOvertimePlanPeriod,
+  getDistinctShiftKeysFromPlan,
+  groupOvertimeAssignmentsForDisplay,
+} from './overtimeSync';
 import { buildTechTransitionLogs } from './transitions';
 import { sanitizeWorksheetStrings, stripRichText, toExcelRichTextOrPlain } from './richText';
 
@@ -1069,8 +1073,9 @@ export function buildScheduleWorksheet(
 
       const distinctShifts = getDistinctShiftKeysFromPlan(plan);
       const isSingleShift = distinctShifts.length <= 1;
+      const groupedAssignments = groupOvertimeAssignmentsForDisplay(plan);
 
-      if (!plan.assignments || plan.assignments.length === 0) {
+      if (groupedAssignments.length === 0) {
         mergeRange(cRow, 1, cRow, tCols);
         for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
         const emptyCell = ws.getCell(cRow, 1);
@@ -1082,24 +1087,22 @@ export function buildScheduleWorksheet(
       }
 
       if (isSingleShift) {
-        const firstAsg = plan.assignments[0];
-        if (firstAsg) {
+        const firstGrp = groupedAssignments[0];
+        if (firstGrp) {
           mergeRange(cRow, 1, cRow, tCols);
           for (let c = 1; c <= tCols; c++) ws.getCell(cRow, c).border = bThin;
           const shCell = ws.getCell(cRow, 1);
-          shCell.value = `Jam Kerja: ${firstAsg.shiftLabel}`;
+          shCell.value = `Jam Kerja: ${firstGrp.shiftLabel}`;
           shCell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF1E3A8A' } };
           shCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
           shCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
           cRow++;
         }
 
-        plan.assignments.forEach((asg, aIdx) => {
-          const tech = state.technicians.find((t) => t.uid === asg.techUid);
+        groupedAssignments.forEach((grp, aIdx) => {
+          const tech = state.technicians.find((t) => t.uid === grp.techUid);
           const techName = tech?.name || '(Teknisi Dihapus)';
-          const areaText = asg.isMergedBuildingSlot
-            ? `${asg.buildingName} (Gabungan)`
-            : `${asg.buildingName} · ${asg.deptLabel}`;
+          const areaText = grp.inlineAreaText;
           const baseFont: Partial<ExcelJS.Font> = {
             name: 'Calibri',
             size: 10.5,
@@ -1113,7 +1116,7 @@ export function buildScheduleWorksheet(
             { text: `${techName}`, font: { ...baseFont, bold: true, color: { argb: 'FF1E3A8A' } } },
             { text: '   |   Catatan: ', font: { ...baseFont, color: { argb: 'FF475569' } } },
           ];
-          const trimmedNote = asg.note?.trim() || '';
+          const trimmedNote = grp.note?.trim() || '';
           if (trimmedNote) {
             const noteRt = toExcelRichTextOrPlain(trimmedNote, baseFont, 4);
             if (typeof noteRt === 'string') {
@@ -1177,14 +1180,12 @@ export function buildScheduleWorksheet(
         });
         cRow++;
 
-        plan.assignments.forEach((asg, aIdx) => {
-          const tech = state.technicians.find((t) => t.uid === asg.techUid);
+        groupedAssignments.forEach((grp, aIdx) => {
+          const tech = state.technicians.find((t) => t.uid === grp.techUid);
           const techName = tech?.name || '(Teknisi Dihapus)';
-          const areaText = asg.isMergedBuildingSlot
-            ? `${asg.buildingName} (Gabungan)`
-            : `${asg.buildingName} · ${asg.deptLabel}`;
+          const areaText = grp.tableAreaLines.join('\n') || '-';
           const rowFill = aIdx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
-          const trimmedNote = asg.note?.trim() || '';
+          const trimmedNote = grp.note?.trim() || '';
           const cellFont: Partial<ExcelJS.Font> = {
             name: 'Calibri',
             size: 10.5,
@@ -1204,7 +1205,7 @@ export function buildScheduleWorksheet(
           };
 
           if (tCols >= 4) {
-            setSpanCell(0, asg.shiftLabel, true, 'FF1E3A8A');
+            setSpanCell(0, grp.shiftLabel, true, 'FF1E3A8A');
             setSpanCell(1, areaText, true, 'FF1E293B');
             setSpanCell(2, techName, true, 'FF0F172A');
             setSpanCell(
@@ -1214,7 +1215,7 @@ export function buildScheduleWorksheet(
               trimmedNote ? 'FF334155' : 'FF94A3B8'
             );
           } else if (tCols === 3) {
-            setSpanCell(0, asg.shiftLabel, true, 'FF1E3A8A');
+            setSpanCell(0, grp.shiftLabel, true, 'FF1E3A8A');
             setSpanCell(1, areaText, true, 'FF1E293B');
             setSpanCell(
               2,
@@ -1225,7 +1226,7 @@ export function buildScheduleWorksheet(
               'FF0F172A'
             );
           } else {
-            setSpanCell(0, `${asg.shiftLabel}\n${areaText}`, true, 'FF1E3A8A');
+            setSpanCell(0, `${grp.shiftLabel}\n${areaText}`, true, 'FF1E3A8A');
             setSpanCell(
               1,
               trimmedNote

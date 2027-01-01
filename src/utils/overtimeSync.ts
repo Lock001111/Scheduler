@@ -3,10 +3,12 @@ import type {
   OvertimeDayType,
   OvertimeLogEntry,
   PriorityTier,
+  ScheduleOvertimeAssignment,
   ScheduleOvertimePlan,
   ScheduleRecord,
   ShiftDefinition,
 } from '../types/schedule';
+import { appendScheduleChangeLog } from './activityLogger';
 import {
   addDaysISO,
   computeDurationHours,
@@ -154,6 +156,161 @@ export function getDistinctShiftKeysFromPlan(plan: ScheduleOvertimePlan): string
   return [...keys];
 }
 
+function joinListWithAmpersand(items: string[]): string {
+  if (items.length <= 1) return items[0] || '';
+  if (items.length === 2) return `${items[0]} & ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')} & ${items[items.length - 1]}`;
+}
+
+export interface GroupedOvertimeBuildingArea {
+  buildingName: string;
+  deptLabels: string[];
+  hasMergedSlot: boolean;
+  lineText: string;
+}
+
+export interface GroupedOvertimeAssignment {
+  key: string;
+  shiftKey: string;
+  shiftId: string;
+  shiftLabel: string;
+  startTime: string;
+  endTime: string;
+  techUid: string;
+  assignmentIds: string[];
+  logIds: string[];
+  buildingAreas: GroupedOvertimeBuildingArea[];
+  isMultiBuilding: boolean;
+  isRangkap: boolean;
+  inlineAreaText: string;
+  tableAreaLines: string[];
+  singleDeptId: string;
+  logBuilding: string;
+  note: string;
+  assignments: ScheduleOvertimeAssignment[];
+}
+
+export function groupOvertimeAssignmentsForDisplay(
+  plan: ScheduleOvertimePlan
+): GroupedOvertimeAssignment[] {
+  const groups = new Map<string, ScheduleOvertimeAssignment[]>();
+  const order: string[] = [];
+
+  (plan.assignments || []).forEach((asg) => {
+    const shiftKey = asg.shiftId || `${asg.shiftLabel}::${asg.startTime}-${asg.endTime}`;
+    const techKey = asg.techUid || `__empty__:${asg.id}`;
+    const key = `${shiftKey}::${techKey}`;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+      order.push(key);
+    }
+    groups.get(key)!.push(asg);
+  });
+
+  return order.map((key) => {
+    const list = groups.get(key)!;
+    const first = list[0];
+    const shiftKey = first.shiftId || `${first.shiftLabel}::${first.startTime}-${first.endTime}`;
+
+    // Group by building preserving first-seen order
+    const bldgMap = new Map<string, { deptLabels: string[]; hasMergedSlot: boolean }>();
+    const bldgOrder: string[] = [];
+    list.forEach((asg) => {
+      const bName = (asg.buildingName || '-').trim() || '-';
+      if (!bldgMap.has(bName)) {
+        bldgMap.set(bName, { deptLabels: [], hasMergedSlot: false });
+        bldgOrder.push(bName);
+      }
+      const bucket = bldgMap.get(bName)!;
+      if (asg.isMergedBuildingSlot) {
+        bucket.hasMergedSlot = true;
+        if (!bucket.deptLabels.includes('Gabungan')) {
+          bucket.deptLabels.push('Gabungan');
+        }
+      } else {
+        const dLabel = (asg.deptLabel || '-').trim() || '-';
+        if (!bucket.deptLabels.includes(dLabel)) {
+          bucket.deptLabels.push(dLabel);
+        }
+      }
+    });
+
+    const buildingAreas: GroupedOvertimeBuildingArea[] = bldgOrder.map((bName) => {
+      const bucket = bldgMap.get(bName)!;
+      const onlyMerged = bucket.hasMergedSlot && bucket.deptLabels.length === 1 && bucket.deptLabels[0] === 'Gabungan';
+      const lineText = onlyMerged
+        ? `${bName} (Gabungan)`
+        : `${bName} - ${joinListWithAmpersand(bucket.deptLabels)}`;
+      return {
+        buildingName: bName,
+        deptLabels: bucket.deptLabels,
+        hasMergedSlot: bucket.hasMergedSlot,
+        lineText,
+      };
+    });
+
+    const isMultiBuilding = buildingAreas.length > 1;
+    const totalDepts = buildingAreas.reduce((sum, ba) => sum + ba.deptLabels.length, 0);
+    const isRangkap = list.length > 1 || totalDepts > 1;
+
+    // Single-line text (for non-table mode): join buildings with ' & '
+    const inlineAreaText = isMultiBuilding
+      ? buildingAreas
+          .map((ba) => {
+            const onlyMerged =
+              ba.hasMergedSlot && ba.deptLabels.length === 1 && ba.deptLabels[0] === 'Gabungan';
+            return onlyMerged
+              ? `${ba.buildingName} (Gabungan)`
+              : `${ba.buildingName} (${joinListWithAmpersand(ba.deptLabels)})`;
+          })
+          .join(' & ')
+      : buildingAreas[0]?.lineText || '-';
+
+    // Multi-line text (for table mode cell): one line per building
+    const tableAreaLines = buildingAreas.map((ba) => ba.lineText);
+
+    // Deduplicate notes preserving rich text if single unique note
+    const seenPlain = new Set<string>();
+    const uniqueNotes: string[] = [];
+    list.forEach((asg) => {
+      const raw = asg.note?.trim() || '';
+      if (!raw) return;
+      const plain = stripRichText(raw).trim();
+      if (!plain || seenPlain.has(plain)) return;
+      seenPlain.add(plain);
+      uniqueNotes.push(raw);
+    });
+    const note = uniqueNotes.length <= 1 ? uniqueNotes[0] || '' : uniqueNotes.join('\n');
+
+    const singleAsg = list.length === 1 ? list[0] : null;
+    const singleDeptId = singleAsg && !singleAsg.isMergedBuildingSlot ? singleAsg.deptId : '';
+    const logBuilding = isMultiBuilding
+      ? buildingAreas.map((ba) => ba.buildingName).join(' & ')
+      : buildingAreas[0]?.buildingName || '-';
+
+    return {
+      key,
+      shiftKey,
+      shiftId: first.shiftId,
+      shiftLabel: first.shiftLabel,
+      startTime: first.startTime,
+      endTime: first.endTime,
+      techUid: first.techUid,
+      assignmentIds: list.map((a) => a.id),
+      logIds: list.map((a) => a.logId).filter(Boolean),
+      buildingAreas,
+      isMultiBuilding,
+      isRangkap,
+      inlineAreaText,
+      tableAreaLines,
+      singleDeptId,
+      logBuilding,
+      note,
+      assignments: list,
+    };
+  });
+}
+
 export function buildOvertimeSlotDescriptors(
   deptSelections: Record<string, string[]>,
   shiftPool: ShiftDefinition[],
@@ -245,11 +402,16 @@ export function syncScheduleOvertimesToLogs(
   currentLogs: OvertimeLogEntry[] = []
 ): OvertimeLogEntry[] {
   const existingById = new Map(currentLogs.map((l) => [l.id, l]));
-  const existingByAsgId = new Map(
-    currentLogs
-      .filter((l) => l.sourceScheduleId === schedule.id && l.sourceOvertimeAssignmentId)
-      .map((l) => [l.sourceOvertimeAssignmentId!, l])
-  );
+  const existingByAsgId = new Map<string, OvertimeLogEntry>();
+  currentLogs.forEach((l) => {
+    if (l.sourceScheduleId !== schedule.id) return;
+    if (l.sourceOvertimeAssignmentId) {
+      existingByAsgId.set(l.sourceOvertimeAssignmentId, l);
+    }
+    if (Array.isArray(l.sourceOvertimeAssignmentIds)) {
+      l.sourceOvertimeAssignmentIds.forEach((aid) => existingByAsgId.set(aid, l));
+    }
+  });
 
   const nonScheduleLogs = currentLogs.filter((l) => l.sourceScheduleId !== schedule.id);
   const generatedLogs: OvertimeLogEntry[] = [];
@@ -258,35 +420,41 @@ export function syncScheduleOvertimesToLogs(
   (schedule.overtimes || []).forEach((plan) => {
     // Anchor log date to plan.startDate so date matches plan.dayType (even for cross-midnight spans)
     const targetDate = plan.startDate || plan.endDate;
-    plan.assignments.forEach((asg) => {
-      if (!asg.techUid) return;
-      const logId = asg.logId || uid('ot');
-      const prev = existingById.get(logId) || existingByAsgId.get(asg.id);
-      const startTime = asg.startTime || plan.startTime || '07:00';
-      const endTime = asg.endTime || plan.endTime || '15:30';
+    const grouped = groupOvertimeAssignmentsForDisplay(plan);
+
+    grouped.forEach((grp) => {
+      if (!grp.techUid) return;
+      const firstAsg = grp.assignments[0];
+      const prev =
+        grp.logIds.map((lid) => existingById.get(lid)).find(Boolean) ||
+        grp.assignmentIds.map((aid) => existingByAsgId.get(aid)).find(Boolean);
+      const logId = prev?.id || grp.logIds[0] || firstAsg?.logId || uid('ot');
+      const startTime = grp.startTime || plan.startTime || '07:00';
+      const endTime = grp.endTime || plan.endTime || '15:30';
       const durationHours = computeDurationHours(startTime, endTime);
-      const plainNote = stripRichText(asg.note || '').trim();
+      const plainNote = stripRichText(grp.note || '').trim();
 
       generatedLogs.push({
         id: logId,
-        techUid: asg.techUid,
+        techUid: grp.techUid,
         date: targetDate,
         dayType: plan.dayType,
         weekNumber: schedule.weekNumber,
         year: schedule.year,
-        deptId: asg.isMergedBuildingSlot ? '' : asg.deptId,
-        building: asg.buildingName || '-',
+        deptId: grp.singleDeptId,
+        building: grp.logBuilding,
         startTime,
         endTime,
         durationHours,
-        reason: plan.reason?.trim() || `Lembur ${plan.dayType} (${asg.shiftLabel})`,
+        reason: plan.reason?.trim() || `Lembur ${plan.dayType} (${grp.shiftLabel})`,
         note: plainNote,
         status: prev?.status || 'Terjadwal',
         createdAt: prev?.createdAt || plan.createdAt || nowIso,
         updatedAt: prev ? nowIso : undefined,
         sourceScheduleId: schedule.id,
         sourceOvertimePlanId: plan.id,
-        sourceOvertimeAssignmentId: asg.id,
+        sourceOvertimeAssignmentId: grp.assignmentIds[0],
+        ...(grp.assignmentIds.length > 1 ? { sourceOvertimeAssignmentIds: grp.assignmentIds } : {}),
       });
     });
   });
@@ -365,6 +533,17 @@ export function syncLogEntryUpdateToSchedule(
   } | null = null;
   const nowIso = new Date().toISOString();
 
+  const matchedAsgIds = new Set<string>(
+    [
+      normalizedEntry.sourceOvertimeAssignmentId,
+      ...(Array.isArray(normalizedEntry.sourceOvertimeAssignmentIds)
+        ? normalizedEntry.sourceOvertimeAssignmentIds
+        : []),
+    ].filter((x): x is string => Boolean(x))
+  );
+  const isGroupedUpdate = matchedAsgIds.size > 1;
+  const techName = state.technicians.find((t) => t.uid === normalizedEntry.techUid)?.name || '-';
+
   const nextHistory = state.history.map((sch) => {
     if (sch.id !== normalizedEntry.sourceScheduleId || !Array.isArray(sch.overtimes)) return sch;
     let changed = false;
@@ -379,10 +558,7 @@ export function syncLogEntryUpdateToSchedule(
       ];
       let planChanged = false;
       const nextAsgs = plan.assignments.map((asg) => {
-        if (
-          asg.id === normalizedEntry.sourceOvertimeAssignmentId ||
-          asg.logId === normalizedEntry.id
-        ) {
+        if (matchedAsgIds.has(asg.id) || asg.logId === normalizedEntry.id) {
           planChanged = true;
           changed = true;
 
@@ -395,6 +571,25 @@ export function syncLogEntryUpdateToSchedule(
             normalizedEntry.endTime,
             shiftPool
           );
+
+          const existingPlainNote = stripRichText(asg.note || '').trim();
+          const nextRichOrPlainNote =
+            existingPlainNote === (normalizedEntry.note || '').trim() && asg.note
+              ? asg.note
+              : normalizedEntry.note;
+
+          // For grouped rangkap entries, preserve each assignment's own department/building
+          if (isGroupedUpdate) {
+            return {
+              ...asg,
+              techUid: normalizedEntry.techUid,
+              shiftId: shiftInfo.shiftId,
+              shiftLabel: shiftInfo.shiftLabel,
+              startTime: normalizedEntry.startTime,
+              endTime: normalizedEntry.endTime,
+              note: nextRichOrPlainNote,
+            };
+          }
 
           const keepMergedSlot =
             Boolean(asg.isMergedBuildingSlot) &&
@@ -418,12 +613,6 @@ export function syncLogEntryUpdateToSchedule(
             : keepMergedSlot
               ? asg.buildingName
               : normalizedEntry.building || '-';
-
-          const existingPlainNote = stripRichText(asg.note || '').trim();
-          const nextRichOrPlainNote =
-            existingPlainNote === (normalizedEntry.note || '').trim() && asg.note
-              ? asg.note
-              : normalizedEntry.note;
 
           return {
             ...asg,
@@ -470,7 +659,14 @@ export function syncLogEntryUpdateToSchedule(
         updatedAt: nowIso,
       };
     });
-    return changed ? { ...sch, overtimes: nextPlans } : sch;
+    if (!changed) return sch;
+    return appendScheduleChangeLog(
+      { ...sch, overtimes: nextPlans },
+      'lembur',
+      'Edit Lembur dari Log Lembur',
+      `${techName} · ${normalizedEntry.dayType} (${normalizedEntry.startTime}–${normalizedEntry.endTime}).`,
+      nowIso
+    );
   });
 
   const nextLogs = currentLogs.map((l) => {
@@ -506,23 +702,38 @@ export function syncLogEntryDeleteToSchedule(
     return { nextHistory: state.history, nextOvertimeLogs: nextLogs };
   }
 
+  const matchedAsgIds = new Set<string>(
+    [
+      entry.sourceOvertimeAssignmentId,
+      ...(Array.isArray(entry.sourceOvertimeAssignmentIds) ? entry.sourceOvertimeAssignmentIds : []),
+    ].filter((x): x is string => Boolean(x))
+  );
+  const techName = state.technicians.find((t) => t.uid === entry.techUid)?.name || '-';
+  const nowIso = new Date().toISOString();
+
   const nextHistory = state.history.map((sch) => {
     if (sch.id !== entry.sourceScheduleId || !Array.isArray(sch.overtimes)) return sch;
+    let changed = false;
     const nextPlans = sch.overtimes
       .map((plan) => {
         if (entry.sourceOvertimePlanId && plan.id !== entry.sourceOvertimePlanId) return plan;
         const filteredAsgs = plan.assignments.filter(
-          (asg) => asg.id !== entry.sourceOvertimeAssignmentId && asg.logId !== entry.id
+          (asg) => !matchedAsgIds.has(asg.id) && asg.logId !== entry.id
         );
         if (filteredAsgs.length === plan.assignments.length) return plan;
-        return { ...plan, assignments: filteredAsgs, updatedAt: new Date().toISOString() };
+        changed = true;
+        return { ...plan, assignments: filteredAsgs, updatedAt: nowIso };
       })
       .filter((plan) => plan.assignments.length > 0);
 
-    return {
-      ...sch,
-      overtimes: nextPlans,
-    };
+    if (!changed) return sch;
+    return appendScheduleChangeLog(
+      { ...sch, overtimes: nextPlans },
+      'lembur',
+      'Hapus Lembur dari Log Lembur',
+      `${techName} · ${entry.dayType} (${formatDateID(entry.date)}).`,
+      nowIso
+    );
   });
 
   return { nextHistory, nextOvertimeLogs: nextLogs };

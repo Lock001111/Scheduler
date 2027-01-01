@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { AppState, OutputMode, OvertimeLogEntry, ScheduleRecord, SpecialLogEntry, SwapLogEntry } from '../types/schedule';
-import { appendActivityLog } from '../utils/activityLogger';
+import { appendActivityLog, appendScheduleChangeLog } from '../utils/activityLogger';
 import {
   addDaysISO,
   computeSpanDatesForWeek,
@@ -446,6 +446,19 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           })
         : editingSch.overtimes;
     }
+
+    updated = appendScheduleChangeLog(
+      {
+        ...updated,
+        createdAt: editingSch.createdAt,
+        ...(editingSch.changeLog ? { changeLog: editingSch.changeLog } : {}),
+      },
+      'histori',
+      'Edit dari Tab Histori',
+      editWeek !== editingSch.weekNumber || editYear !== editingSch.year
+        ? `Dipindahkan dari W#${editingSch.weekNumber}/${editingSch.year} ke W#${editWeek}/${editYear}.`
+        : `Memperbarui jam kerja jadwal W#${editWeek}/${editYear}.`
+    );
 
     const nextHistory = state.history.map((h) => (h.id === editingSch.id ? updated : h));
     const nextOvertimeLogs = updated.overtimes?.length

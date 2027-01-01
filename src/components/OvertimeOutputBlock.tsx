@@ -8,7 +8,11 @@ import type {
   ScheduleRecord,
 } from '../types/schedule';
 import { normalizeOutputStyleConfig } from '../utils/defaults';
-import { formatOvertimePlanPeriod, getDistinctShiftKeysFromPlan } from '../utils/overtimeSync';
+import {
+  formatOvertimePlanPeriod,
+  getDistinctShiftKeysFromPlan,
+  groupOvertimeAssignmentsForDisplay,
+} from '../utils/overtimeSync';
 import { RichText } from './RichText';
 
 interface OvertimeOutputBlockProps {
@@ -74,7 +78,8 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
       {sortedPlans.map((plan) => {
         const distinctShifts = getDistinctShiftKeysFromPlan(plan);
         const isSingleShift = distinctShifts.length <= 1;
-        const firstAsg = plan.assignments[0];
+        const groupedAssignments = groupOvertimeAssignmentsForDisplay(plan);
+        const firstGrp = groupedAssignments[0];
 
         return (
           <div
@@ -106,7 +111,7 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
                     <button
                       type="button"
                       onClick={() => onEditPlan(plan)}
-                      className="rounded border border-amber-300 bg-white p-1 text-slate-700 hover:bg-blue-50 hover:text-blue-900"
+                      className="rounded border border-violet-300 bg-white p-1 text-violet-700 hover:bg-violet-50 hover:text-violet-900"
                       title={`Edit Jadwal Lembur ${plan.dayType}`}
                       aria-label={`Edit Jadwal Lembur ${plan.dayType}`}
                     >
@@ -129,33 +134,30 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
             </div>
 
             {/* Body: Single-Shift compact summary rows OR Multi-Shift table */}
-            {plan.assignments.length === 0 ? (
+            {groupedAssignments.length === 0 ? (
               <div className="px-3 py-2 text-xs italic text-slate-500">
                 Belum ada teknisi lembur pada jadwal ini.
               </div>
             ) : isSingleShift ? (
               <div className="px-3 py-2 bg-white/90 space-y-1.5">
-                {firstAsg && (
+                {firstGrp && (
                   <div className={`flex flex-wrap items-center gap-x-2 text-slate-700 ${fCls.row}`}>
                     <span className="font-bold text-blue-950">Jam Kerja:</span>
                     <span className="font-mono-data font-bold text-blue-900">
-                      {firstAsg.shiftLabel}
+                      {firstGrp.shiftLabel}
                     </span>
                   </div>
                 )}
                 <div className="space-y-1">
-                  {plan.assignments.map((asg) => {
-                    const tech = state.technicians.find((t) => t.uid === asg.techUid);
+                  {groupedAssignments.map((grp) => {
+                    const tech = state.technicians.find((t) => t.uid === grp.techUid);
                     const techName = tech?.name || '(Teknisi Dihapus)';
-                    const areaText = asg.isMergedBuildingSlot
-                      ? `${asg.buildingName} (Gabungan)`
-                      : `${asg.buildingName} · ${asg.deptLabel}`;
-                    const isHighlighted = Boolean(techFilterUid && techFilterUid === asg.techUid);
-                    const isDimmed = Boolean(techFilterUid && techFilterUid !== asg.techUid);
+                    const isHighlighted = Boolean(techFilterUid && techFilterUid === grp.techUid);
+                    const isDimmed = Boolean(techFilterUid && techFilterUid !== grp.techUid);
 
                     return (
                       <div
-                        key={asg.id}
+                        key={grp.key}
                         className={`flex flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded px-2 py-1 leading-snug ${fCls.row} ${
                           isHighlighted
                             ? 'bg-blue-50 ring-1 ring-blue-300'
@@ -166,7 +168,7 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
                       >
                         <span className="text-slate-700">
                           <span className="font-semibold text-slate-500">Bagian:</span>{' '}
-                          <span className="font-semibold text-slate-900">{areaText}</span>
+                          <span className="font-semibold text-slate-900">{grp.inlineAreaText}</span>
                         </span>
                         <span className="text-slate-300">|</span>
                         <span className="text-slate-800">
@@ -176,8 +178,8 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
                         <span className="text-slate-300">|</span>
                         <span className="text-slate-700">
                           <span className="font-semibold text-slate-500">Catatan:</span>{' '}
-                          {asg.note?.trim() ? (
-                            <RichText text={asg.note} tabSize={4} />
+                          {grp.note?.trim() ? (
+                            <RichText text={grp.note} tabSize={4} />
                           ) : (
                             <span className="text-slate-400">-</span>
                           )}
@@ -207,18 +209,15 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {plan.assignments.map((asg, idx) => {
-                      const tech = state.technicians.find((t) => t.uid === asg.techUid);
+                    {groupedAssignments.map((grp, idx) => {
+                      const tech = state.technicians.find((t) => t.uid === grp.techUid);
                       const techName = tech?.name || '(Teknisi Dihapus)';
-                      const areaText = asg.isMergedBuildingSlot
-                        ? `${asg.buildingName} (Gabungan)`
-                        : `${asg.buildingName} · ${asg.deptLabel}`;
-                      const isHighlighted = Boolean(techFilterUid && techFilterUid === asg.techUid);
-                      const isDimmed = Boolean(techFilterUid && techFilterUid !== asg.techUid);
+                      const isHighlighted = Boolean(techFilterUid && techFilterUid === grp.techUid);
+                      const isDimmed = Boolean(techFilterUid && techFilterUid !== grp.techUid);
 
                       return (
                         <tr
-                          key={asg.id}
+                          key={grp.key}
                           className={
                             isHighlighted
                               ? 'bg-blue-50'
@@ -229,18 +228,26 @@ export const OvertimeOutputBlock: React.FC<OvertimeOutputBlockProps> = ({
                                   : 'bg-slate-50/75'
                           }
                         >
-                          <td className="border border-slate-300 px-2.5 py-1.5 font-mono-data font-semibold text-blue-950 whitespace-nowrap">
-                            {asg.shiftLabel}
+                          <td className="border border-slate-300 px-2.5 py-1.5 font-mono-data font-semibold text-blue-950 whitespace-nowrap align-top">
+                            {grp.shiftLabel}
                           </td>
-                          <td className="border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-800">
-                            {areaText}
+                          <td className="border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-800 align-top">
+                            {grp.tableAreaLines.length > 1 ? (
+                              <div className="space-y-0.5 leading-snug">
+                                {grp.tableAreaLines.map((line, lIdx) => (
+                                  <div key={lIdx}>{line}</div>
+                                ))}
+                              </div>
+                            ) : (
+                              grp.tableAreaLines[0] || '-'
+                            )}
                           </td>
-                          <td className="border border-slate-300 px-2.5 py-1.5 font-bold text-slate-900">
+                          <td className="border border-slate-300 px-2.5 py-1.5 font-bold text-slate-900 align-top">
                             {techName}
                           </td>
-                          <td className="border border-slate-300 px-2.5 py-1.5 text-slate-700">
-                            {asg.note?.trim() ? (
-                              <RichText text={asg.note} tabSize={4} />
+                          <td className="border border-slate-300 px-2.5 py-1.5 text-slate-700 align-top">
+                            {grp.note?.trim() ? (
+                              <RichText text={grp.note} tabSize={4} />
                             ) : (
                               <span className="text-slate-400">-</span>
                             )}

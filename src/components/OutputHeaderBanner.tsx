@@ -1,4 +1,5 @@
 import React from 'react';
+import { History } from 'lucide-react';
 import type {
   AppState,
   OutputPeriodFontSize,
@@ -16,6 +17,7 @@ interface OutputHeaderBannerProps {
   weekBadgeClassName?: string;
   rightControls?: React.ReactNode;
   showSavedTimestamp?: boolean;
+  onClickSavedTimestamp?: () => void;
   borderClassName?: string;
   titleClassName?: string;
   scopeBadge?: string;
@@ -42,6 +44,7 @@ export const OutputHeaderBanner: React.FC<OutputHeaderBannerProps> = ({
   weekBadgeClassName = 'text-xs font-bold font-mono-data text-blue-900',
   rightControls,
   showSavedTimestamp = false,
+  onClickSavedTimestamp,
   borderClassName = 'border-b-2 border-slate-800 pb-3 mb-3',
   titleClassName = 'text-base sm:text-lg font-extrabold text-slate-900',
   scopeBadge,
@@ -93,7 +96,33 @@ export const OutputHeaderBanner: React.FC<OutputHeaderBannerProps> = ({
           )}
           {showSavedTimestamp && (
             <div className="mt-1 text-[11px] text-slate-500">
-              {schedule ? `Disimpan: ${new Date(schedule.createdAt).toLocaleString('id-ID')}` : '-'}
+              {schedule ? (() => {
+                const displayTs = schedule.updatedAt || schedule.createdAt;
+                const formatted = new Date(displayTs).toLocaleString('id-ID');
+                const totalEntries = schedule.changeLog?.length || 1;
+                const changeCount = Math.max(0, totalEntries - 1);
+                if (onClickSavedTimestamp) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={onClickSavedTimestamp}
+                      title="Klik untuk melihat riwayat perubahan jadwal minggu ini"
+                      className="inline-flex items-center gap-1 rounded px-1 -mr-1 text-[11px] text-slate-500 hover:bg-blue-50 hover:text-blue-900 transition-colors cursor-pointer"
+                    >
+                      <History className="no-export h-3 w-3 shrink-0 opacity-75" />
+                      <span className="decoration-dotted hover:underline underline-offset-2">
+                        Disimpan: {formatted}
+                      </span>
+                      {changeCount > 0 && (
+                        <span className="no-export font-mono-data text-[10px] font-semibold text-blue-800">
+                          ({changeCount} perubahan)
+                        </span>
+                      )}
+                    </button>
+                  );
+                }
+                return `Disimpan: ${formatted}`;
+              })() : '-'}
             </div>
           )}
         </div>

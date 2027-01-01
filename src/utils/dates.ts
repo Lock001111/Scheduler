@@ -203,11 +203,25 @@ export function computeSpanDurationHours(
   return Math.round(((endTotalMins - startTotalMins) / 60) * 10) / 10;
 }
 
-export function computeDurationHours(start: string, end: string): number {
+export function computeGrossDurationHours(start: string, end: string): number {
   const s = parseTimeMins(start);
   let e = parseTimeMins(end);
   if (e <= s) e += 1440;
-  return Math.round(((e - s) / 60) * 10) / 10;
+  return Math.round(((e - s) / 60) * 100) / 100;
+}
+
+export function getWorkBreakHours(grossHours: number): number {
+  if (grossHours <= 0) return 0;
+  if (Math.abs(grossHours - 8.5) < 0.001) return 0.5;
+  if (Math.abs(grossHours - 9) < 0.001) return 1;
+  if (grossHours > 8.5) return 0.5;
+  return 0;
+}
+
+export function computeDurationHours(start: string, end: string): number {
+  const gross = computeGrossDurationHours(start, end);
+  const breakHours = getWorkBreakHours(gross);
+  return Math.round(Math.max(0, gross - breakHours) * 10) / 10;
 }
 
 

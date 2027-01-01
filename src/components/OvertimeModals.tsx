@@ -8,10 +8,12 @@ import type {
 } from '../types/schedule';
 import {
   computeDurationHours,
+  computeGrossDurationHours,
   formatDateID,
   getActualWeekInfo,
   getISOWeekInfoFromDate,
   getWeekendDateForWeek,
+  getWorkBreakHours,
   uid,
 } from '../utils/dates';
 import {
@@ -186,6 +188,9 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
       ...(editingEntry?.sourceOvertimePlanId ? { sourceOvertimePlanId: editingEntry.sourceOvertimePlanId } : {}),
       ...(editingEntry?.sourceOvertimeAssignmentId
         ? { sourceOvertimeAssignmentId: editingEntry.sourceOvertimeAssignmentId }
+        : {}),
+      ...(editingEntry?.sourceOvertimeAssignmentIds?.length
+        ? { sourceOvertimeAssignmentIds: editingEntry.sourceOvertimeAssignmentIds }
         : {}),
     };
     onSave(entry, Boolean(editingEntry));
@@ -410,6 +415,19 @@ export const OvertimeFormModal: React.FC<OvertimeFormModalProps> = ({
             />
           </div>
         </div>
+        {startTime && endTime && (() => {
+          const gross = computeGrossDurationHours(startTime, endTime);
+          const breakH = getWorkBreakHours(gross);
+          const net = computeDurationHours(startTime, endTime);
+          if (breakH <= 0) return null;
+          return (
+            <p className="text-[11px] text-slate-500 -mt-1">
+              Rentang <span className="font-mono-data font-semibold text-slate-700">{gross} jam</span> − istirahat{' '}
+              <span className="font-semibold text-slate-700">{breakH === 1 ? '1 jam' : '30 menit'}</span> ={' '}
+              <span className="font-mono-data font-bold text-blue-900">{net} jam kerja efektif</span>.
+            </p>
+          );
+        })()}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>

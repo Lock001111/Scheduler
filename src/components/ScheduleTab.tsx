@@ -37,7 +37,7 @@ import type {
   SwapStepDetail,
   VacantSlotInfo,
 } from '../types/schedule';
-import { appendActivityLog } from '../utils/activityLogger';
+import { appendActivityLog, appendScheduleChangeLog } from '../utils/activityLogger';
 import {
   computeSpanDatesForWeek,
   computeSpanDurationHours,
@@ -85,6 +85,7 @@ import { OutputTable, type QuickSlotEditTarget } from './OutputTable';
 import { OvertimeOutputBlock } from './OvertimeOutputBlock';
 import { RotationChangeConfirmModal, type PendingConfirmedAction } from './RotationChangeConfirmModal';
 import { RotationDiagramModal } from './RotationDiagramModal';
+import { ScheduleChangeLogModal } from './ScheduleChangeLogModal';
 import { OvertimeAssignModal, OvertimeEditModal } from './ScheduleOvertimeModals';
 import { TableSizePanel } from './TableSizePanel';
 import {
@@ -194,6 +195,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const [exportPreviewType, setExportPreviewType] = useState<'excel' | 'image' | null>(null);
   const [pngCaptureScope, setPngCaptureScope] = useState<PngExportScope>('both');
   const [rotDiagramOpen, setRotDiagramOpen] = useState(false);
+  const [changeLogModalOpen, setChangeLogModalOpen] = useState(false);
   const [showTableSizePanel, setShowTableSizePanel] = useState(false);
   const [draftTableStyle, setDraftTableStyle] = useState<OutputTableStyleConfig | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{
@@ -836,6 +838,14 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     let rec = existingRecord?.overtimes && !rawRec.overtimes
       ? { ...rawRec, overtimes: existingRecord.overtimes }
       : rawRec;
+    if (existingRecord) {
+      rec = {
+        ...rec,
+        createdAt: existingRecord.createdAt,
+        ...(existingRecord.changeLog ? { changeLog: existingRecord.changeLog } : {}),
+        ...(existingRecord.updatedAt ? { updatedAt: existingRecord.updatedAt } : {}),
+      };
+    }
     let autoNoteAddedCount = 0;
     if (outputMode === 'matrix') {
       const autoRes = applyAutoCustomShiftNotes(rec, prevAutoKeys);
@@ -844,6 +854,17 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     } else if (prevAutoKeys?.length) {
       rec = { ...rec, autoCustomShiftNoteKeys: [...prevAutoKeys] };
     }
+
+    const totalShiftsSelected = Object.values(rec.deptSelections || {}).reduce(
+      (sum, arr) => sum + (arr ? arr.length : 0),
+      0
+    );
+    rec = appendScheduleChangeLog(
+      rec,
+      existsIdx !== -1 ? 'edit_jadwal' : 'generate',
+      existsIdx !== -1 ? 'Edit & Simpan Ulang Jadwal' : 'Generate & Simpan Jadwal Awal',
+      `W#${rec.weekNumber}/${rec.year} (${rec.startDate} s/d ${rec.endDate}) · ${totalShiftsSelected} centang shift · ${rec.baseAssignments.length} penempatan.`
+    );
 
     const nextHistory =
       existsIdx !== -1 ? state.history.map((h, i) => (i === existsIdx ? rec : h)) : [...state.history, rec];
@@ -1015,10 +1036,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     };
 
     const targetSch = state.history.find((h) => h.id === existingForWeek.id) || existingForWeek;
-    const updatedSch: ScheduleRecord = {
-      ...targetSch,
-      overtimes: [...(targetSch.overtimes || []), newPlan],
-    };
+    const updatedSch: ScheduleRecord = appendScheduleChangeLog(
+      {
+        ...targetSch,
+        overtimes: [...(targetSch.overtimes || []), newPlan],
+      },
+      'lembur',
+      'Tambah Jadwal Lembur',
+      `${newPlan.dayType} (${formatDateID(newPlan.startDate)}) · ${newPlan.assignments.length} penugasan${newPlan.reason ? ` — ${newPlan.reason}` : ''}.`,
+      nowIso
+    );
 
     const nextHistory = state.history.map((h) => (h.id === updatedSch.id ? updatedSch : h));
     const nextOvertimeLogs = syncScheduleOvertimesToLogs(updatedSch, state.overtimeLogs || []);
@@ -1047,10 +1074,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
   const handleSaveEditedOvertimePlan = (updatedPlan: ScheduleOvertimePlan) => {
     if (!activeSchedule) return;
-    const updatedSch: ScheduleRecord = {
-      ...activeSchedule,
-      overtimes: (activeSchedule.overtimes || []).map((p) => (p.id === updatedPlan.id ? updatedPlan : p)),
-    };
+    const updatedSch: ScheduleRecord = appendScheduleChangeLog(
+      {
+        ...activeSchedule,
+        overtimes: (activeSchedule.overtimes || []).map((p) => (p.id === updatedPlan.id ? updatedPlan : p)),
+      },
+      'lembur',
+      'Edit Jadwal Lembur',
+      `${updatedPlan.dayType} (${formatDateID(updatedPlan.startDate)})${updatedPlan.reason ? ` — ${updatedPlan.reason}` : ''}.`
+    );
     const nextHistory = state.history.map((h) => (h.id === updatedSch.id ? updatedSch : h));
     const nextOvertimeLogs = syncScheduleOvertimesToLogs(updatedSch, state.overtimeLogs || []);
     onSaveState(
@@ -1072,10 +1104,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const handleConfirmDeleteOvertimePlan = () => {
     if (!activeSchedule || !confirmDeleteOvertimePlan) return;
     const target = confirmDeleteOvertimePlan;
-    const updatedSch: ScheduleRecord = {
-      ...activeSchedule,
-      overtimes: (activeSchedule.overtimes || []).filter((p) => p.id !== target.id),
-    };
+    const updatedSch: ScheduleRecord = appendScheduleChangeLog(
+      {
+        ...activeSchedule,
+        overtimes: (activeSchedule.overtimes || []).filter((p) => p.id !== target.id),
+      },
+      'lembur',
+      'Hapus Jadwal Lembur',
+      `Menghapus lembur ${target.dayType} (${formatDateID(target.startDate)}).`
+    );
     const nextHistory = state.history.map((h) => (h.id === updatedSch.id ? updatedSch : h));
     const nextOvertimeLogs = syncScheduleOvertimesToLogs(updatedSch, state.overtimeLogs || []);
     onSaveState(
@@ -1128,10 +1165,19 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     if (!activeSchedule) return;
     const swId = uid('sw');
     const now = new Date().toISOString();
-    const updatedSch: ScheduleRecord = {
-      ...activeSchedule,
-      swaps: [...activeSchedule.swaps, { id: swId, participants, note, timestamp: now }],
-    };
+    const participantNamesPreview = participants
+      .map((id) => state.technicians.find((t) => t.uid === id)?.name || '-')
+      .join(' ↔ ');
+    const updatedSch: ScheduleRecord = appendScheduleChangeLog(
+      {
+        ...activeSchedule,
+        swaps: [...activeSchedule.swaps, { id: swId, participants, note, timestamp: now }],
+      },
+      'tukar_shift',
+      'Tukar Shift',
+      `${participantNamesPreview}${note ? ` (${note})` : ''}.`,
+      now
+    );
     const nextHistory = state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h));
     const nextSwapLogs = [
       ...state.swapLogs,
@@ -1179,10 +1225,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           .filter(Boolean),
       ]),
     ];
-    const updatedSch: ScheduleRecord = {
-      ...activeSchedule,
-      swaps: activeSchedule.swaps.filter((s) => s.id !== swId),
-    };
+    const updatedSch: ScheduleRecord = appendScheduleChangeLog(
+      {
+        ...activeSchedule,
+        swaps: activeSchedule.swaps.filter((s) => s.id !== swId),
+      },
+      'tukar_shift',
+      'Batalkan Tukar Shift',
+      `Membatalkan tukar shift (${participantNames}).`
+    );
     const nextHistory = state.history.map((h) => (h.id === activeSchedule.id ? updatedSch : h));
     const nextSwapLogs = state.swapLogs.map((l) => (l.id === swId ? { ...l, status: 'Dibatalkan' as const } : l));
     const proposedState: AppState = {
@@ -1239,16 +1290,25 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           ),
         }))
       : activeSchedule.overtimes;
-    const updatedSch: ScheduleRecord = {
-      ...restSch,
-      generalNote,
-      manualNotes,
-      ...(updatedOvertimes ? { overtimes: updatedOvertimes } : {}),
-      ...(Array.isArray(generalNoteColumns) && generalNoteColumns.length > 1
-        ? { generalNoteColumns }
-        : {}),
-      ...(generalNotePosition === 'right' ? { generalNotePosition: 'right' } : {}),
-    };
+    const noteParts: string[] = [];
+    if (generalNote !== (activeSchedule.generalNote || '')) noteParts.push('keterangan umum');
+    if (JSON.stringify(manualNotes) !== JSON.stringify(activeSchedule.manualNotes || {})) noteParts.push('catatan jadwal');
+    if (overtimeNotes && Object.keys(overtimeNotes).length > 0) noteParts.push('catatan lembur');
+    const updatedSch: ScheduleRecord = appendScheduleChangeLog(
+      {
+        ...restSch,
+        generalNote,
+        manualNotes,
+        ...(updatedOvertimes ? { overtimes: updatedOvertimes } : {}),
+        ...(Array.isArray(generalNoteColumns) && generalNoteColumns.length > 1
+          ? { generalNoteColumns }
+          : {}),
+        ...(generalNotePosition === 'right' ? { generalNotePosition: 'right' } : {}),
+      },
+      'catatan',
+      'Perbarui Keterangan Manual',
+      noteParts.length > 0 ? `Memperbarui ${noteParts.join(', ')}.` : 'Menyimpan ulang keterangan manual.'
+    );
     const nextOvertimeLogs = updatedSch.overtimes?.length
       ? syncScheduleOvertimesToLogs(updatedSch, state.overtimeLogs || [])
       : state.overtimeLogs || [];
@@ -1268,15 +1328,21 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   };
 
   const handleUpdateScheduleDirect = (updated: ScheduleRecord) => {
+    const logged = appendScheduleChangeLog(
+      updated,
+      'quick_edit',
+      'Edit Cepat Sel Jadwal',
+      `Mengubah penempatan teknisi langsung pada W#${updated.weekNumber}/${updated.year}.`
+    );
     onSaveState(
       appendActivityLog(
         {
           ...state,
-          history: state.history.map((h) => (h.id === updated.id ? updated : h)),
+          history: state.history.map((h) => (h.id === logged.id ? logged : h)),
         },
         'jadwal',
         'Edit Cepat Sel Jadwal',
-        `Mengubah penempatan teknisi pada W#${updated.weekNumber}/${updated.year}.`
+        `Mengubah penempatan teknisi pada W#${logged.weekNumber}/${logged.year}.`
       )
     );
   };
@@ -1344,7 +1410,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 <button
                   type="button"
                   onClick={handleEnterOvertimeMode}
-                  className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-3 sm:px-3.5 py-2 text-xs font-semibold text-orange-950 hover:bg-orange-100 whitespace-nowrap shrink-0"
+                  className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3 sm:px-3.5 py-2 text-xs font-semibold text-violet-900 hover:bg-violet-100 whitespace-nowrap shrink-0"
                 >
                   <CalendarClock className="h-3.5 w-3.5" />
                   Input Lembur
@@ -1966,12 +2032,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         {!isOvertimeMode ? (
           <>
             <div className="mt-4">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-teal-950 cursor-pointer">
+              <label
+                className={`inline-flex items-center gap-2 text-xs font-semibold text-teal-950 ${
+                  ro ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                }`}
+              >
                 <input
                   type="checkbox"
+                  disabled={ro}
                   checked={showSpecialPanel}
-                  onChange={(e) => setShowSpecialPanel(e.target.checked)}
-                  className="h-4 w-4 accent-teal-700"
+                  onChange={(e) => {
+                    if (ro) return;
+                    setShowSpecialPanel(e.target.checked);
+                  }}
+                  className="h-4 w-4 accent-teal-700 disabled:cursor-not-allowed"
                 />
                 <span>Penugasan Khusus &amp; Cuti / Izin Teknisi</span>
                 {dashboard.specialAssignments.length > 0 && (
@@ -2131,7 +2205,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               <button
                 type="button"
                 onClick={handleGenerateOvertime}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-5 py-2 text-xs font-bold text-white hover:bg-amber-700 text-center"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-violet-700 px-5 py-2 text-xs font-bold text-white hover:bg-violet-800 text-center"
               >
                 <CalendarClock className="h-3.5 w-3.5" />
                 Generate Lembur
@@ -2357,6 +2431,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 fallbackWeek={dashboard.weekNumber}
                 fallbackYear={dashboard.year}
                 showSavedTimestamp
+                onClickSavedTimestamp={activeSchedule ? () => setChangeLogModalOpen(true) : undefined}
                 scopeBadge={pngCaptureScope === 'overtime' ? 'KHUSUS JADWAL LEMBUR' : undefined}
                 rightControls={
                   <div className="inline-flex flex-wrap items-center gap-1.5">
@@ -2861,6 +2936,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           afterFn?.();
           onNotify(act.successMessage, 'info');
         }}
+      />
+      <ScheduleChangeLogModal
+        open={changeLogModalOpen}
+        onClose={() => setChangeLogModalOpen(false)}
+        schedule={activeSchedule}
       />
     </div>
   );
