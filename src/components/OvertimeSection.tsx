@@ -208,17 +208,17 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
   return (
     <div className="space-y-4 sm:space-y-6">
       {/* Header & Toolbar */}
-      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3">
-          <div>
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <h2 className="text-sm sm:text-base font-bold text-slate-900">
               Log &amp; Analisa Lembur Teknisi — Tahun {selectedYear}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Catat lembur teknisi (Senin–Minggu) dari jadwal maupun input manual dan pantau frekuensi lembur sepanjang tahun untuk bahan kajian beban kerja.
+              Pantau frekuensi &amp; jam lembur teknisi (Senin–Minggu) dari jadwal maupun input manual.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <select
               value={selectedYear}
               onChange={(e) => {
@@ -226,7 +226,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
                 setPage(1);
               }}
               aria-label="Pilih Tahun Analisa Lembur"
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold font-mono-data"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold font-mono-data"
             >
               {availableYears.map((y) => (
                 <option key={y} value={y}>
@@ -237,7 +237,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
             <button
               type="button"
               onClick={() => setShowThresholdBar((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>Batas Kajian ({analysis.thresholdCount}× / {analysis.thresholdHours}j)</span>
@@ -248,7 +248,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
                 setEditingEntry(null);
                 setFormOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>Input Lembur Manual</span>
@@ -257,7 +257,7 @@ export const OvertimeSection: React.FC<OvertimeSectionProps> = ({
               type="button"
               disabled={analysis.yearEntries.length === 0}
               onClick={() => setExportPreviewOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               <span>Export (.xlsx)</span>

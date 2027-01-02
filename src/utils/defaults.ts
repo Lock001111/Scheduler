@@ -936,10 +936,12 @@ export function normalizeStateData(raw: unknown): AppState {
     history,
     swapLogs,
     specialLogs: Array.isArray(p.specialLogs)
-      ? (p.specialLogs as AppState['specialLogs']).map((sl) => ({
-          ...sl,
-          kind: sl.kind === 'leave' ? ('leave' as const) : ('special' as const),
-        }))
+      ? (p.specialLogs as AppState['specialLogs'])
+          .filter((sl) => sl && sl.status !== 'Dihapus')
+          .map((sl) => ({
+            ...sl,
+            kind: sl.kind === 'leave' ? ('leave' as const) : ('special' as const),
+          }))
       : [],
     overtimeLogs: Array.isArray(p.overtimeLogs)
       ? (p.overtimeLogs as Partial<OvertimeLogEntry>[]).map((ol, idx) => {

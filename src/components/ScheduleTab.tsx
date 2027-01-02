@@ -790,7 +790,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const kindLabel = target.kind === 'leave' ? 'Cuti/Izin' : 'Penugasan Khusus';
     const nextSpecials = dashboard.specialAssignments.filter((x) => x.id !== saId);
     const nextRecurring = state.recurringSpecials.filter((x) => x.id !== saId);
-    const nextLogs = state.specialLogs.map((l) => (l.saId === saId ? { ...l, status: 'Dihapus' as const } : l));
+    const nextLogs = state.specialLogs.filter((l) => l.saId !== saId);
     const proposedState: AppState = {
       ...state,
       recurringSpecials: nextRecurring,
@@ -868,7 +868,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
     const nextHistory =
       existsIdx !== -1 ? state.history.map((h, i) => (i === existsIdx ? rec : h)) : [...state.history, rec];
-    let nextSpecialLogs = [...state.specialLogs];
+    const remainingSaIds = new Set<string>();
+    nextHistory.forEach((h) => (h.specialAssignments || []).forEach((sa) => remainingSaIds.add(sa.id)));
+    (state.recurringSpecials || []).forEach((sa) => remainingSaIds.add(sa.id));
+    let nextSpecialLogs = state.specialLogs.filter(
+      (l) => l.status !== 'Dihapus' && remainingSaIds.has(l.saId)
+    );
     rec.specialAssignments.forEach((sa) => {
       nextSpecialLogs = upsertSpecialLog(sa, nextSpecialLogs);
     });

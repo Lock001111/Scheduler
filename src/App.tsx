@@ -125,7 +125,7 @@ export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [activeTab, setActiveTab] = useState<MainTab>('schedule');
   const [masterSubTab, setMasterSubTab] = useState<MasterSubTab>('rotation');
-  const [transitionsSubTab, setTransitionsSubTab] = useState<TransitionsSubTab>('logs');
+  const [transitionsSubTab, setTransitionsSubTab] = useState<TransitionsSubTab>('yearly');
   const [outputMode, setOutputMode] = useState<OutputMode>('matrix');
   const [dashboard, setDashboard] = useState<DashboardDraft | null>(null);
   const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);

@@ -94,8 +94,8 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
     [state.history, dashboardYear, actual.year]
   );
 
-  // Sub-tab switcher: Transition Logs vs Weekly Schedule Analysis vs Weekend Overtime
-  const [internalSubTab, setInternalSubTab] = useState<TransitionsSubTab>('logs');
+  // Sub-tab switcher: Yearly Schedule vs Transition Logs vs Overtime vs Weekly Analysis
+  const [internalSubTab, setInternalSubTab] = useState<TransitionsSubTab>('yearly');
   const subTab = activeSubTab ?? internalSubTab;
   const setSubTab = onChangeSubTab ?? setInternalSubTab;
 
@@ -344,8 +344,20 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
   return (
     <div className="space-y-4 sm:space-y-6">
       {/* Sub-navigation bar */}
-      <div className="rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 lg:inline-flex gap-1.5 w-full lg:w-auto">
+      <div className="rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 lg:inline-flex gap-1.5 w-full lg:w-auto shrink-0">
+          <button
+            type="button"
+            onClick={() => setSubTab('yearly')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              subTab === 'yearly'
+                ? 'bg-blue-800 text-white'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <CalendarRange className="h-3.5 w-3.5 shrink-0" />
+            <span>Jadwal Tahunan</span>
+          </button>
           <button
             type="button"
             onClick={() => setSubTab('logs')}
@@ -357,6 +369,28 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
           >
             <Users className="h-3.5 w-3.5 shrink-0" />
             <span>Log Rotasi</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('overtime')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              subTab === 'overtime'
+                ? 'bg-blue-800 text-white'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+            <span>Log &amp; Analisa Lembur</span>
+            {overtimeReviewBadgeCount > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                  subTab === 'overtime' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800'
+                }`}
+                title={`${overtimeReviewBadgeCount} teknisi perlu dikaji`}
+              >
+                {overtimeReviewBadgeCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -383,54 +417,20 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
               </span>
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('overtime')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-              subTab === 'overtime'
-                ? 'bg-blue-800 text-white'
-                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-            <span>Log &amp; Analisa Lembur</span>
-            {overtimeReviewBadgeCount > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                  subTab === 'overtime' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800'
-                }`}
-                title={`${overtimeReviewBadgeCount} teknisi perlu dikaji`}
-              >
-                {overtimeReviewBadgeCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('yearly')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-              subTab === 'yearly'
-                ? 'bg-blue-800 text-white'
-                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <CalendarRange className="h-3.5 w-3.5 shrink-0" />
-            <span>Jadwal Tahunan</span>
-          </button>
         </div>
-        {subTab === 'analysis' && weeklyAnalysis && (
-          <div className="text-[11px] font-medium text-slate-500 hidden md:block">
-            Menganalisa kecukupan teknisi, sebaran spesialisasi, level &amp; skill per shift untuk W#{anNav.week}/{anNav.year}.
+        {subTab === 'yearly' && (
+          <div className="text-[11px] font-medium text-slate-500 hidden xl:block text-right">
+            Matriks jadwal aktual &amp; prediksi rotasi tahunan (S1, S2, S3, NS) dengan ekspor Excel, PNG &amp; PDF.
           </div>
         )}
         {subTab === 'overtime' && (
-          <div className="text-[11px] font-medium text-slate-500 hidden md:block">
+          <div className="text-[11px] font-medium text-slate-500 hidden xl:block text-right">
             Monitoring log lembur teknisi (Senin–Minggu) &amp; evaluasi teknisi yang paling sering lembur sepanjang tahun.
           </div>
         )}
-        {subTab === 'yearly' && (
-          <div className="text-[11px] font-medium text-slate-500 hidden md:block">
-            Matriks jadwal aktual &amp; prediksi rotasi tahunan (S1, S2, S3, NS) dengan ekspor Excel, PNG &amp; PDF.
+        {subTab === 'analysis' && weeklyAnalysis && (
+          <div className="text-[11px] font-medium text-slate-500 hidden xl:block text-right">
+            Menganalisa kecukupan teknisi, sebaran spesialisasi, level &amp; skill per shift untuk W#{anNav.week}/{anNav.year}.
           </div>
         )}
       </div>
@@ -438,17 +438,17 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
       {subTab === 'logs' && (
         <>
           {/* Log Pergeseran Mingguan (Grouped Compact View + Detail Modal) */}
-          <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
-        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3.5 mb-4">
-          <div>
+          <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 space-y-3.5">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+          <div className="min-w-0 flex-1">
             <h2 className="text-sm sm:text-base font-bold text-slate-900">
               Log Histori Pergeseran Shift per Minggu
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Dikelompokkan per minggu agar ringkas. Klik baris minggu atau <strong>Lihat Detail</strong> untuk membuka rincian pergeseran tiap teknisi aktif &amp; terjadwal.
+              Klik baris minggu atau <strong>Lihat Detail</strong> untuk rincian pergeseran tiap teknisi aktif &amp; terjadwal.
             </p>
           </div>
-          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full lg:w-auto lg:ml-auto">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
             <WeekNavigator
               week={logNav.week}
               year={logNav.year}
@@ -480,7 +480,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
                   scopeLabel: logShowAll ? `Semua Minggu Tahun ${logNav.year}` : `Week #${logNav.week} (${logNav.year})`,
                 });
               }}
-              className="w-full sm:w-auto sm:ml-auto lg:ml-0 justify-center inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               Export Log (.xlsx)
@@ -489,7 +489,7 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
         </div>
 
         {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">Teknisi / Leader (Aktif)</label>
             <select
@@ -684,29 +684,31 @@ export const TransitionsTab: React.FC<TransitionsTabProps> = ({
       </section>
 
       {/* Rekap Keadilan & Beban Kerja Teknisi */}
-      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
-        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3 mb-4">
-          <div>
+      <section className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5 space-y-3.5">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+          <div className="min-w-0 flex-1">
             <h2 className="text-sm sm:text-base font-bold text-slate-900">
               Rekap Distribusi Shift &amp; Keadilan Rotasi Teknisi
               {fairShowAll ? ` (Semua Minggu ${fairNav.year})` : ` (W#${fairNav.week}/${fairNav.year})`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Menampilkan status mingguan atau akumulasi tahun terpilih untuk memastikan pembagian shift dan tugas rangkap merata (hanya teknisi aktif).
+              Status mingguan atau akumulasi tahun terpilih untuk memantau pemerataan shift &amp; tugas rangkap (teknisi aktif).
             </p>
           </div>
-          <WeekNavigator
-            week={fairNav.week}
-            year={fairNav.year}
-            onChange={setFairNav}
-            dashboardWeek={dashboardWeek}
-            dashboardYear={dashboardYear}
-            availableYears={availableYears}
-            showAllToggle
-            showAll={fairShowAll}
-            onToggleShowAll={setFairShowAll}
-            hasSavedSchedule={fairHasSaved}
-          />
+          <div className="shrink-0">
+            <WeekNavigator
+              week={fairNav.week}
+              year={fairNav.year}
+              onChange={setFairNav}
+              dashboardWeek={dashboardWeek}
+              dashboardYear={dashboardYear}
+              availableYears={availableYears}
+              showAllToggle
+              showAll={fairShowAll}
+              onToggleShowAll={setFairShowAll}
+              hasSavedSchedule={fairHasSaved}
+            />
+          </div>
         </div>
 
         <div className="overflow-x-auto rounded-lg border border-slate-200">

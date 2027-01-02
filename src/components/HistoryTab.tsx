@@ -159,7 +159,16 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   );
 
   const specialWeeklyGroups = useMemo<WeeklySpecialGroup[]>(() => {
-    const rev = [...state.specialLogs].reverse();
+    const existingSaIds = new Set<string>();
+    state.history.forEach((sch) => {
+      (sch.specialAssignments || []).forEach((sa) => existingSaIds.add(sa.id));
+    });
+    (state.recurringSpecials || []).forEach((sa) => existingSaIds.add(sa.id));
+
+    const rev = [...state.specialLogs]
+      .reverse()
+      .filter((l) => l.status === 'Aktif' && existingSaIds.has(l.saId));
+
     if (!specialShowAll) {
       const activeForWeek = rev.filter((l) => {
         const diff = getWeekDiff(l.startWeek, l.startYear, specialNav.week, specialNav.year);
@@ -175,7 +184,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
           entries: activeForWeek,
           specialCount: activeForWeek.filter((l) => l.kind !== 'leave').length,
           leaveCount: activeForWeek.filter((l) => l.kind === 'leave').length,
-          activeCount: activeForWeek.filter((l) => l.status === 'Aktif').length,
+          activeCount: activeForWeek.length,
         },
       ];
     }
@@ -193,10 +202,6 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
     const groups: WeeklySpecialGroup[] = [];
     map.forEach((entries, key) => {
       const { startWeek, startYear } = entries[0];
-      const activeCount = entries.filter((l) => {
-        if (l.status !== 'Aktif') return false;
-        return getWeekDiff(l.startWeek, l.startYear, actual.week, actual.year) < l.durationWeeks;
-      }).length;
       groups.push({
         key,
         weekNumber: startWeek,
@@ -205,12 +210,12 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
         entries,
         specialCount: entries.filter((l) => l.kind !== 'leave').length,
         leaveCount: entries.filter((l) => l.kind === 'leave').length,
-        activeCount,
+        activeCount: entries.length,
       });
     });
 
     return groups.sort((a, b) => b.year - a.year || b.weekNumber - a.weekNumber);
-  }, [state.specialLogs, state.history, state.scheduleSpanConfig, state.shifts, specialShowAll, specialNav, actual.week, actual.year]);
+  }, [state.specialLogs, state.recurringSpecials, state.history, state.scheduleSpanConfig, state.shifts, specialShowAll, specialNav]);
 
   const totalSpecialPages = Math.max(1, Math.ceil(specialWeeklyGroups.length / specialPageSize));
   const safeSpecialPage = Math.min(specialPage, totalSpecialPages);
@@ -479,13 +484,25 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   const handleDeleteHistory = () => {
     if (!confirmDelete) return;
     const nextHistory = state.history.filter((h) => h.id !== confirmDelete.id);
+    const remainingSaIds = new Set<string>();
+    nextHistory.forEach((h) => (h.specialAssignments || []).forEach((sa) => remainingSaIds.add(sa.id)));
+    (state.recurringSpecials || []).forEach((sa) => remainingSaIds.add(sa.id));
+    const nextSpecialLogs = state.specialLogs.filter(
+      (l) => l.status === 'Aktif' && remainingSaIds.has(l.saId)
+    );
     const nextOvertimeLogs = removeLinkedOvertimeLogsForSchedule(confirmDelete.id, state.overtimeLogs || []);
     const nextActiveId =
       state.activeScheduleId === confirmDelete.id ? nextHistory[nextHistory.length - 1]?.id || null : state.activeScheduleId;
     if (detailScheduleId === confirmDelete.id) setDetailScheduleId(null);
     onSaveState(
       appendActivityLog(
-        { ...state, history: nextHistory, overtimeLogs: nextOvertimeLogs, activeScheduleId: nextActiveId },
+        {
+          ...state,
+          history: nextHistory,
+          specialLogs: nextSpecialLogs,
+          overtimeLogs: nextOvertimeLogs,
+          activeScheduleId: nextActiveId,
+        },
         'jadwal',
         'Hapus Histori Jadwal',
         `Menghapus jadwal tersimpan W#${confirmDelete.weekNumber}/${confirmDelete.year}.`
@@ -772,8 +789,8 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                       <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-semibold text-rose-700">
                         {g.leaveCount ? `${g.leaveCount} cuti` : '-'}
                       </td>
-                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data text-slate-700">
-                        {g.activeCount > 0 ? `${g.activeCount} Aktif` : 'Selesai / Nonaktif'}
+                      <td className="border border-slate-200 px-3 py-2.5 text-center font-mono-data font-semibold text-emerald-700">
+                        {g.activeCount} Aktif
                       </td>
                       <td className="border border-slate-200 px-3 py-2.5 text-center whitespace-nowrap">
                         <button
