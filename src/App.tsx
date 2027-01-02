@@ -936,6 +936,7 @@ export default function App() {
               switchMasterSubTab('skills');
               switchMainTab('master');
             }}
+            onOpenScheduleInTab={(sch) => void handleSelectSchedule(sch)}
             onLogActivity={(cat, act, det) => void handleLogActivity(cat, act, det)}
             onNotify={notify}
           />
